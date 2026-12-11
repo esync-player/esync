@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, InputAdornment, LinearProgress, List, ListItem, ListItemIcon,
+  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, InputAdornment, LinearProgress, List, ListItem, ListItemIcon,
   ListItemText, Menu, MenuItem, Stack, Tab, Tabs, TextField, Typography,
 } from "@mui/material";
 import EditIcon from "@mui/icons-material/Edit";
@@ -18,9 +18,11 @@ import PlaylistAddIcon from "@mui/icons-material/PlaylistAdd";
 import { NameDialog } from "./PlaylistsPage";
 import { DupesDialog, TidyDialog } from "../components/OrganizeDialogs";
 import { StandardDialog } from "../components/StandardDialog";
+import { RipDialog } from "../components/RipDialog";
+import AlbumOutlinedIcon from "@mui/icons-material/AlbumOutlined";
 import DriveFileMoveIcon from "@mui/icons-material/DriveFileMove";
 import RuleIcon from "@mui/icons-material/Rule";
-import type { MoveResult, StandardResult } from "../api";
+import type { HealPlan, HealResult, MoveResult, PendingRip, StandardResult } from "../api";
 import { usePlayer } from "../player/PlayerContext";
 import Stars from "../components/Stars";
 import TagEditor from "../components/TagEditor";
@@ -118,6 +120,9 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
   const [tidy, setTidy] = useState<string[] | null>(null);
   const [dupes, setDupes] = useState(false);
   const [standard, setStandard] = useState<string[] | null>(null);
+  // New CD rips waiting for review, and the album folder being reviewed.
+  const [rips, setRips] = useState<PendingRip[]>([]);
+  const [ripFolder, setRipFolder] = useState<{ folder: string; pending: boolean } | null>(null);
   const [missingArt, setMissingArt] = useState<Set<string> | null>(null);
   const [checkingArt, setCheckingArt] = useState(false);
   const [addMenu, setAddMenu] = useState<{ x: number; y: number; rels: string[]; lists: PlaylistInfo[] } | null>(null);
@@ -377,6 +382,36 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
     }
   };
 
+  useEffect(() => {
+    api.ripsPending().then(setRips).catch(() => {});
+    const un = api.onRipsPending(setRips);
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+
+  const ripDone = (r: HealResult, plan: HealPlan) => {
+    setRipFolder(null);
+    setTracks(r.tracks);
+    clearArtCache();
+    setSelected(new Set());
+    setRips((list) => list.filter((x) => x.folder !== plan.folder));
+    const parts = [`Fixed ${plan.album || "the album"}`];
+    if (r.set_aside) parts.push(`set aside ${r.set_aside} older ${r.set_aside === 1 ? "copy" : "copies"} in ${r.set_aside_dir}`);
+    if (r.renamed) parts.push(`renamed ${r.renamed} ${r.renamed === 1 ? "file" : "files"}`);
+    if (r.retagged) parts.push(`fixed tags in ${r.retagged} ${r.retagged === 1 ? "song" : "songs"}`);
+    if (r.cover) parts.push("made cover.jpg");
+    const paused = r.paused.length ? ` ${r.paused.join(" and ")} paused during the fix and started again.` : "";
+    const msg = `${parts.join(", ")}.${paused}`;
+    if (r.skipped.length) {
+      notify(`${msg} ${r.skipped.length} couldn't be changed: ${r.skipped[0][0].split("/").pop()} (${r.skipped[0][1]}).`, "warning");
+    } else {
+      notify(msg, "success");
+    }
+  };
+
+  const ripFolderOf = (rel: string) => rel.split("/").slice(0, -1).join("/");
+
   const standardDone = (r: StandardResult) => {
     setStandard(null);
     setTracks(r.tracks);
@@ -482,6 +517,15 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
             {scan.total ? `Reading tags: ${scan.done.toLocaleString()} of ${scan.total.toLocaleString()} new or changed files` : "Checking your music folder for changes…"}
           </Typography>
         </Box>
+      )}
+
+      {rips.length > 0 && (
+        <Alert severity="info" icon={<AlbumOutlinedIcon />} sx={{ alignItems: "center", flexShrink: 0 }}
+          action={<Button color="inherit" size="small" onClick={() => setRipFolder({ folder: rips[0].folder, pending: true })}>Review</Button>}>
+          New CD rip: <b>{rips[0].artist ? `${rips[0].artist} – ` : ""}{rips[0].album || rips[0].folder}</b>.
+          {rips[0].verdict === "problems" ? " The rip log reports errors." : ""} eSync can fit it into the album and fix names, tags and cover.
+          {rips.length > 1 ? ` (${rips.length - 1} more after this one.)` : ""}
+        </Alert>
       )}
 
       {view === "songs" && filter?.kind === "album" && visible.length > 0 && (
@@ -637,6 +681,9 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
         <MenuItem onClick={() => { if (menu) setStandard(menu.rels); setMenu(null); }}>
           <ListItemIcon><RuleIcon fontSize="small" /></ListItemIcon>Fix to library standard…
         </MenuItem>
+        <MenuItem onClick={() => { if (menu) setRipFolder({ folder: ripFolderOf(menu.rels[0]), pending: false }); setMenu(null); }}>
+          <ListItemIcon><AlbumOutlinedIcon fontSize="small" /></ListItemIcon>Fix album after a CD rip…
+        </MenuItem>
         <MenuItem onClick={() => { if (menu) setTidy(menu.rels); setMenu(null); }}>
           <ListItemIcon><DriveFileMoveIcon fontSize="small" /></ListItemIcon>Tidy file names…
         </MenuItem>
@@ -688,6 +735,17 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
       )}
 
       {tidy && <TidyDialog rels={tidy} onClose={() => setTidy(null)} onDone={(r) => movedDone(r, "Renamed")} />}
+      {ripFolder && (
+        <RipDialog folder={ripFolder.folder} onClose={() => setRipFolder(null)} onDone={ripDone}
+          onDismiss={ripFolder.pending ? async () => {
+            try {
+              setRips(await api.ripDismiss(ripFolder.folder));
+            } catch (e) {
+              notify(String(e), "error");
+            }
+            setRipFolder(null);
+          } : undefined} />
+      )}
       {standard && <StandardDialog rels={standard} onClose={() => setStandard(null)} onDone={standardDone} />}
       {dupes && <DupesDialog byRel={player.byRel} onClose={() => setDupes(false)} onDone={(r) => movedDone(r, "Set aside")} />}
 

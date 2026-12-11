@@ -21,6 +21,8 @@ pub mod organize;
 pub mod pathmap;
 pub mod pc_playlists;
 pub mod plan;
+pub mod rip;
+pub mod riplog;
 pub mod playlist;
 pub mod playlist_sync;
 pub mod roku;

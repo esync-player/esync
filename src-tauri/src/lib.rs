@@ -23,7 +23,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod cloud;
 mod dj;
+mod heal;
 mod news;
 mod sound;
 mod voice;
@@ -79,6 +81,17 @@ pub struct Settings {
     /// existed had already been set up).
     #[serde(default = "yes")]
     pub welcomed: bool,
+    /// Watch the library folder for new CD rips and offer to fix their
+    /// albums.
+    #[serde(default = "yes")]
+    pub rip_watch: bool,
+    /// Where songs replaced by a CD rip are set aside ("" = a folder next
+    /// to the library, named after it with "-Set-Aside").
+    pub set_aside_dir: String,
+    /// Close cloud backup apps (Google Drive, OneDrive, Dropbox) while an
+    /// album is being fixed, and start them again afterwards.
+    #[serde(default = "yes")]
+    pub pause_cloud: bool,
 }
 
 fn yes() -> bool {
@@ -103,6 +116,9 @@ impl Default for Settings {
             batch_gb: 0,
             ipod: false,
             welcomed: false,
+            rip_watch: true,
+            set_aside_dir: String::new(),
+            pause_cloud: true,
         }
     }
 }
@@ -833,6 +849,8 @@ pub fn run() {
             app.manage(tv::TvState::default());
             app.manage(voice::VoiceState::default());
             sound::start(app.handle());
+            app.manage(heal::HealState::default());
+            heal::start(app.handle());
             // Testing aid: RBSYNC_TV_TEST=1 presses "Send to TV" after start-up.
             // RBSYNC_TV_CALIBRATE=<wav> then also plays that file with the TV
             // in flash-on-beep mode (see TvWindow), for camera calibration.
@@ -927,6 +945,10 @@ pub fn run() {
             manage::tidy_apply,
             manage::standard_check,
             manage::standard_apply,
+            heal::rip_check,
+            heal::rip_apply,
+            heal::rips_pending,
+            heal::rip_dismiss,
             manage::dupes_find,
             manage::dupes_set_aside,
             manage::moves_history,

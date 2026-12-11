@@ -38,6 +38,17 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
           helperText="Big syncs run in smaller batches. Whatever is left is copied by the next sync." sx={{ maxWidth: 360 }} />
       </Section>
 
+      <Section title="CD rips">
+        <Toggle label="Watch for new CD rips and offer to fix their albums" checked={settings.rip_watch ?? true} onChange={(v) => set("rip_watch", v)} />
+        <Typography variant="body2" color="text.secondary">
+          When a rip finishes in your library folder (for example with Exact Audio Copy), eSync checks the rip log and offers to fit the CD into
+          the album: CD tracks first, songs only on the other copy after them, file names, tags and a cover. Nothing changes until you approve it.
+        </Typography>
+        <Toggle label="Pause Google Drive, OneDrive and Dropbox while an album is being fixed (they start again afterwards)" checked={settings.pause_cloud ?? true} onChange={(v) => set("pause_cloud", v)} />
+        <FolderField label="Set-aside folder" value={settings.set_aside_dir ?? ""} onChange={(v) => set("set_aside_dir", v)}
+          helperText={settings.set_aside_dir ? "Older copies replaced by a CD go here, nothing is deleted." : "Older copies replaced by a CD go here, nothing is deleted. Empty: a folder next to your library, named after it with \"-Set-Aside\"."} />
+      </Section>
+
       <Section title="Album art">
         <Toggle label="Add cover art for Rockbox (cover.jpg in each album folder)" checked={settings.art_enabled} onChange={(v) => set("art_enabled", v)} />
         {settings.art_enabled && (

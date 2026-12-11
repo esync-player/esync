@@ -20,6 +20,12 @@ export interface Settings {
   ipod: boolean;
   /** The first-run welcome has been shown. */
   welcomed: boolean;
+  /** Watch the library folder for new CD rips. */
+  rip_watch: boolean;
+  /** Where songs replaced by a CD rip go ("" = next to the library). */
+  set_aside_dir: string;
+  /** Close cloud backup apps while an album is being fixed. */
+  pause_cloud: boolean;
 }
 
 export interface StatsReport {
@@ -361,6 +367,58 @@ export interface SongFix {
   to: string | null;
 }
 
+export type RipVerdict = "verified" | "clean" | "problems" | "incomplete";
+
+export interface PendingRip {
+  folder: string;
+  artist: string;
+  album: string;
+  verdict: RipVerdict | null;
+}
+
+export interface HealSong {
+  rel: string;
+  title: string;
+  artist: string;
+  from_cd: boolean;
+  old_track: number | null;
+  new_track: number;
+  to: string | null;
+  changes: string[];
+}
+
+export interface HealPlan {
+  folder: string;
+  artist: string;
+  album: string;
+  logs: { name: string; verdict: RipVerdict; summary: string }[];
+  cd_tracks: number;
+  bonus_tracks: number;
+  songs: HealSong[];
+  set_aside: { rel: string; title: string; replaced_by: string }[];
+  tag_changes: TagChange[];
+  file_fixes: Record<string, { strip_id3: boolean; total_tracks: number | null; total_discs: number | null; embed_cover: boolean }>;
+  cover: { from: string; from_song: string; width: number; height: number } | null;
+  playlists: string[];
+  carry: [string, string][];
+  warnings: string[];
+  blockers: string[];
+  fingerprint: string;
+}
+
+export interface HealResult {
+  set_aside: number;
+  retagged: number;
+  renamed: number;
+  cover: boolean;
+  playlists: number;
+  carried: number;
+  set_aside_dir: string;
+  paused: string[];
+  skipped: [string, string][];
+  tracks: Track[];
+}
+
 export interface AlbumFix {
   folder: string;
   artist: string;
@@ -553,6 +611,11 @@ export const api = {
   tidyApply: (rels: string[]) => invoke<MoveResult>("tidy_apply", { rels }),
   standardCheck: (rels: string[], overrides: Record<string, number> = {}) => invoke<AlbumFix[]>("standard_check", { rels, overrides }),
   standardApply: (folders: string[], overrides: Record<string, number> = {}) => invoke<StandardResult>("standard_apply", { folders, overrides }),
+  ripCheck: (folder: string) => invoke<HealPlan>("rip_check", { folder }),
+  ripApply: (folder: string, fingerprint: string) => invoke<HealResult>("rip_apply", { folder, fingerprint }),
+  ripsPending: () => invoke<PendingRip[]>("rips_pending"),
+  ripDismiss: (folder: string) => invoke<PendingRip[]>("rip_dismiss", { folder }),
+  onRipsPending: (cb: (r: PendingRip[]) => void): Promise<UnlistenFn> => listen<PendingRip[]>("rips-pending", (e) => cb(e.payload)),
   dupesFind: () => invoke<DupeGroup[]>("dupes_find"),
   dupesSetAside: (pairs: [string, string][]) => invoke<MoveResult>("dupes_set_aside", { pairs }),
   movesHistory: () => invoke<EditBatch[]>("moves_history"),

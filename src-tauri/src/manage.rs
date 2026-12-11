@@ -86,7 +86,7 @@ use rbsync_core::organize::{self, DupeGroup, Move};
 /// counts, and point playlists at the new places.
 /// `playlist_moves` can differ from the file moves (a set-aside duplicate
 /// is replaced in playlists by the copy that was kept).
-fn after_moves(app: &AppHandle, st: &PlayerState, moved: &[Move], playlist_moves: &[(String, String)]) -> CmdResult<Vec<TrackView>> {
+pub(crate) fn after_moves(app: &AppHandle, st: &PlayerState, moved: &[Move], playlist_moves: &[(String, String)]) -> CmdResult<Vec<TrackView>> {
     // Ratings and play counts move with the songs (rename_rels).
     let root = library_root(app)?;
     let mut db = library_db(app)?;
@@ -138,7 +138,7 @@ pub(crate) fn follow_in_sync_records(app: &AppHandle, root: &std::path::Path, mo
 
 /// Renaming or retagging songs while a sync copies them would make it copy
 /// them again (or fail half-way), so these wait for the sync.
-fn refuse_during_sync(app: &AppHandle) -> CmdResult<()> {
+pub(crate) fn refuse_during_sync(app: &AppHandle) -> CmdResult<()> {
     use tauri::Manager;
     if app.state::<crate::AppState>().running.load(std::sync::atomic::Ordering::SeqCst) {
         return Err("Wait for the sync to finish first. Changing songs while they're being copied would copy them again.".into());

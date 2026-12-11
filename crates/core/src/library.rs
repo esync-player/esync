@@ -293,6 +293,58 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// Paths in `folder` (directly) that still have ratings, play counts,
+    /// listens or DJ bans recorded but are no longer in the index: songs
+    /// deleted or replaced outside the app.
+    pub fn orphans_in(&self, folder: &str) -> Result<Vec<String>> {
+        let present: HashSet<String> = {
+            let mut st = self.conn.prepare("SELECT rel FROM tracks")?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?.into_iter().map(|r| r.to_lowercase()).collect()
+        };
+        let want = fold(folder);
+        let mut out: Vec<String> = Vec::new();
+        for table in ["ratings", "plays", "listens", "dj_bans"] {
+            let mut st = self.conn.prepare(&format!("SELECT DISTINCT rel FROM {table}"))?;
+            for rel in st.query_map([], |r| r.get::<_, String>(0))? {
+                let rel = rel?;
+                if fold(parent_of(&rel)) == want && !present.contains(&rel.to_lowercase()) && !out.contains(&rel) {
+                    out.push(rel);
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// Give a song the listening history of an older copy it replaces
+    /// (ratings, play counts, listens, DJ bans), without overwriting any it
+    /// already has. Several old copies of one song: the first one wins.
+    pub fn carry_history(&mut self, pairs: &[(String, String)]) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let mut n = 0;
+        for (from, to) in pairs {
+            if from == to {
+                continue;
+            }
+            for table in ["ratings", "plays", "listens", "dj_bans"] {
+                n += tx.execute(&format!("UPDATE OR IGNORE {table} SET rel = ?2 WHERE rel = ?1"), params![from, to])?;
+            }
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Drop songs from the index (they were moved out of the library).
+    pub fn forget(&mut self, rels: &[String]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for r in rels {
+            tx.execute("DELETE FROM tracks WHERE rel = ?1", [r])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn conn_mut(&mut self) -> &mut Connection {
         &mut self.conn
     }

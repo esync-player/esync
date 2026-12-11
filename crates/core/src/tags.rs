@@ -235,6 +235,25 @@ pub fn apply(conn: &mut Connection, root: &Path, index: &[Track], changes: &[Cha
     Ok(report)
 }
 
+/// Record tag edits made elsewhere (already written to the files) as one
+/// undoable edit.
+pub fn journal(conn: &mut Connection, changes: &[Change], label: &str) -> Result<Option<i64>> {
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    let tx = conn.transaction()?;
+    tx.execute("INSERT INTO tag_batches (at, label) VALUES (?1, ?2)", params![now(), label])?;
+    let id = tx.last_insert_rowid();
+    {
+        let mut ins = tx.prepare("INSERT INTO tag_changes (batch, rel, field, old, new) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+        for c in changes {
+            ins.execute(params![id, c.rel, c.field.key(), c.old, c.new])?;
+        }
+    }
+    tx.commit()?;
+    Ok(Some(id))
+}
+
 /// Recent edits, newest first.
 pub fn history(conn: &Connection, limit: usize) -> Result<Vec<Batch>> {
     let mut st = conn.prepare(

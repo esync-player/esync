@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Box, Button, CssBaseline, IconButton, Snackbar, Stack, ThemeProvider, Tooltip, Typography, useMediaQuery } from "@mui/material";
 import CloseIcon from "@mui/icons-material/Close";
 import SyncIcon from "@mui/icons-material/Sync";
@@ -99,6 +99,21 @@ export default function App() {
   useEffect(() => {
     api.getSettings().then(setSettings).catch((e) => notify(String(e), "error"));
   }, []);
+
+  // A new CD rip finished: say so wherever the listener is. The Library
+  // page shows the review.
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  useEffect(() => {
+    const un = api.onRipsPending((rips) => {
+      if (rips.length === 0 || pageRef.current === "library") return;
+      const r = rips[rips.length - 1];
+      notify(`New CD rip found: ${r.album || r.folder}. eSync can fix the album for you.`, "info", { label: "Review", run: () => setPage("library") });
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, [notify]);
 
   const updateSettings = async (next: Settings) => {
     setSettings(next);
