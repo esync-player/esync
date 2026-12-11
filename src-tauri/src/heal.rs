@@ -31,6 +31,14 @@ pub struct PendingRip {
     pub verdict: Option<Verdict>,
 }
 
+/// One album check or fix at a time: the background look and the window
+/// take turns instead of writing the index at the same moment.
+static BUSY: Mutex<()> = Mutex::new(());
+
+fn take_turn() -> std::sync::MutexGuard<'static, ()> {
+    BUSY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[derive(Default)]
 pub struct HealState {
     pending: Mutex<Vec<PendingRip>>,
@@ -114,9 +122,12 @@ fn check_folder(app: &AppHandle, folder: &str) -> CmdResult<(HealPlan, Vec<Track
 /// The fix for the newest CD rip in a folder (or the folder of a song).
 #[tauri::command]
 pub async fn rip_check(app: AppHandle, folder: String) -> CmdResult<HealPlan> {
-    tauri::async_runtime::spawn_blocking(move || check_folder(&app, &folder).map(|(p, _)| p))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _turn = take_turn();
+        check_folder(&app, &folder).map(|(p, _)| p)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// New rips waiting for the listener to review.
@@ -166,8 +177,15 @@ pub async fn rip_apply(
     tauri::async_runtime::spawn_blocking(move || {
         // Cloud backup apps mirroring the library could upload songs
         // halfway through being renamed, or bring old names back.
-        let paused = if load_settings(&app).pause_cloud { crate::cloud::pause() } else { Vec::new() };
-        let r = apply(&app, &folder, &fingerprint);
+        let paused = if load_settings(&app).pause_cloud {
+            crate::cloud::pause()
+        } else {
+            Vec::new()
+        };
+        let r = {
+            let _turn = take_turn();
+            apply(&app, &folder, &fingerprint)
+        };
         crate::cloud::resume(&paused);
         r.map(|mut r| {
             r.paused = paused.iter().map(|p| p.name.to_string()).collect();
@@ -391,7 +409,18 @@ fn look(app: &AppHandle) -> CmdResult<()> {
         if busy {
             continue;
         }
-        let (plan, _) = check_folder(app, &m.folder)?;
+        // One unreadable folder mustn't stop the look at the others.
+        let checked = {
+            let _turn = take_turn();
+            check_folder(app, &m.folder)
+        };
+        let plan = match checked {
+            Ok((p, _)) => p,
+            Err(e) => {
+                eprintln!("[rips] {}: {e}", m.folder);
+                continue;
+            }
+        };
         if plan.blockers.iter().any(|b| b.contains("isn't finished")) {
             continue;
         }

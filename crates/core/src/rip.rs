@@ -1399,6 +1399,10 @@ pub fn find_new(root: &Path, since: i64) -> Vec<RipMark> {
             if !riplog::looks_like_rip_log(&riplog::decode(&bytes)) {
                 continue;
             }
+        } else if !lists_ripper_names(e.path()) {
+            // A playlist that was only rewritten (an album already put
+            // right lists "01 - Title" names): not a new rip.
+            continue;
         }
         let Ok(rel) = e.path().strip_prefix(root) else {
             continue;
@@ -1435,8 +1439,29 @@ pub fn find_new(root: &Path, since: i64) -> Vec<RipMark> {
             }),
         }
     }
-    out.sort_by(|a, b| a.folder.cmp(&b.folder));
+    // Rips with a log first: they're the ones most likely to need a fix.
+    out.sort_by(|a, b| {
+        let log = |m: &RipMark| !m.file.to_lowercase().ends_with(".log");
+        log(a).cmp(&log(b)).then(a.folder.cmp(&b.folder))
+    });
     out
+}
+
+/// Does a playlist list songs in its folder under a ripper's names
+/// ("1 - Artist - Title.flac")? Only file names are looked at, so this is
+/// quick even for thousands of playlists.
+fn lists_ripper_names(path: &Path) -> bool {
+    let Some(dir) = path.parent() else { return false };
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let text = String::from_utf8_lossy(&bytes);
+    text.lines()
+        .map(|l| l.trim().trim_start_matches('\u{feff}'))
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.rsplit(['/', '\\']).next().unwrap_or(l))
+        .any(|name| {
+            let (_, n, rest) = split_number(stem(name));
+            n.is_some() && rest.contains(" - ") && dir.join(name).is_file()
+        })
 }
 
 #[cfg(test)]
@@ -1880,5 +1905,17 @@ mod tests {
         assert_eq!(found[0].folder, "A/B");
         assert_eq!(found[0].file, "x.log");
         assert!(find_new(dir.path(), i64::MAX - 1).is_empty());
+        // A rewritten playlist of an album already put right isn't a rip;
+        // a ripper's playlist is.
+        let c = dir.path().join("C/D");
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(c.join("01 - Song.flac"), b"x").unwrap();
+        std::fs::write(c.join("x.m3u8"), "#EXTM3U\n01 - Song.flac\n").unwrap();
+        assert_eq!(find_new(dir.path(), 0).len(), 1);
+        std::fs::write(c.join("1 - Band - Song.flac"), b"x").unwrap();
+        std::fs::write(c.join("x.m3u8"), "#EXTM3U\n1 - Band - Song.flac\n").unwrap();
+        let found = find_new(dir.path(), 0);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].folder, "A/B", "logs come first");
     }
 }

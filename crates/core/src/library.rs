@@ -106,6 +106,10 @@ impl LibraryDb {
             std::fs::create_dir_all(p)?;
         }
         let conn = Connection::open(path)?;
+        // Background jobs (the CD rip watcher, the DJ) share the database
+        // with the window: wait for a moment instead of failing with
+        // "database is locked".
+        conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(SCHEMA)?;
         crate::tags::init_journal(&conn)?;
