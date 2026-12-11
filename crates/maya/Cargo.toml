@@ -1,0 +1,12 @@
+[package]
+name = "rbsync_maya"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The DJ's studio voice: turns Maya1's speech tokens into audio with the SNAC 24 kHz decoder (pure Rust, on the processor)"
+
+[dependencies]
+candle-core = "0.11"
+candle-nn = "0.11"
+candle-transformers = "0.11"
+serde_json = "1"

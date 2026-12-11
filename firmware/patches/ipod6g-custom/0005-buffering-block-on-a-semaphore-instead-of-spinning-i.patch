@@ -1,0 +1,95 @@
+From d6713ea736b066d5ea374d9224846c6ae94bcc8d Mon Sep 17 00:00:00 2001
+From: eSync <esync-player@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 07:14:26 +0000
+Subject: [PATCH 5/7] buffering: block on a semaphore instead of spinning in
+ prep_bufdata
+
+A reader waiting for data called sleep(0) in a loop, waking every
+scheduler pass until the buffering thread caught up. Wait on a
+semaphore that is released when data is added, a handle is closed or
+signaled, or a file ends early; keep a 1-tick timeout as a safety net
+and the periodic Q_START_FILL ping.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Vg18xTjQWQ69SQ3jAvE8Tr
+---
+ apps/buffering.c | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/apps/buffering.c b/apps/buffering.c
+index 8b9617e98f..cce33efbea 100644
+--- a/apps/buffering.c
++++ b/apps/buffering.c
+@@ -122,6 +122,10 @@ static int base_handle_id;
+ /* Main lock for adding / removing handles */
+ static struct mutex llist_mutex SHAREDBSS_ATTR;
+ 
++/* Released whenever handle data or state changes, so a reader blocked in
++ * prep_bufdata() wakes up promptly instead of spinning on sleep(0). */
++static struct semaphore data_ready_sem SHAREDBSS_ATTR;
++
+ #define HLIST_HANDLE(node) \
+     ({ struct lld_node *__node = (node); \
+        (struct memory_handle *)__node; })
+@@ -700,12 +704,14 @@ static bool buffer_handle(int handle_id, size_t to_buffer)
+             logf("File ended %lu bytes early\n",
+                  (unsigned long)(h->filesize - h->end));
+             h->filesize = h->end;
++            semaphore_release(&data_ready_sem);
+             break;
+         }
+ 
+         /* Advance buffer and make data available to users */
+         h->widx = ringbuf_add(widx, rc);
+         h->end += rc;
++        semaphore_release(&data_ready_sem);
+ 
+         yield();
+ 
+@@ -743,6 +749,7 @@ static bool close_handle(int handle_id)
+     }
+ 
+     mutex_unlock(&llist_mutex);
++    semaphore_release(&data_ready_sem);
+     return true;
+ }
+ 
+@@ -1346,13 +1353,16 @@ static struct memory_handle *prep_bufdata(int handle_id, size_t *size,
+         do
+         {
+             if (--request == 0) {
+-                request = 100;
++                request = 10; /* about every 100ms of waiting */
+                 /* Data (still) isn't ready; ping buffering thread */
+                 LOGFQUEUE("buffering >| Q_START_FILL %d",handle_id);
+                 queue_send(&buffering_queue, Q_START_FILL, handle_id);
+             }
+ 
+-            sleep(0);
++            /* Block until the buffering thread adds data (or closes or
++             * signals a handle). The 1-tick timeout is a safety net for
++             * changes that don't release the semaphore, e.g. rebuffering. */
++            semaphore_wait(&data_ready_sem, 1);
+             /* it is not safe for a non-buffering thread to sleep while
+              * holding a handle */
+             h = find_handle(handle_id);
+@@ -1527,6 +1537,8 @@ bool buf_signal_handle(int handle_id, bool signal)
+         return false;
+ 
+     h->signaled = signal ? 1 : 0;
++    if (signal)
++        semaphore_release(&data_ready_sem);
+     return true;
+ }
+ 
+@@ -1672,6 +1684,7 @@ static void NORETURN_ATTR buffering_thread(void)
+ void INIT_ATTR buffering_init(void)
+ {
+     mutex_init(&llist_mutex);
++    semaphore_init(&data_ready_sem, 1, 0);
+ 
+     /* Thread should absolutely not respond to USB because if it waits first,
+        then it cannot properly service the handles and leaks will happen -
+-- 
+2.53.0
+

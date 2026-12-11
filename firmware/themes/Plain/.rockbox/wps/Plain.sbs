@@ -1,0 +1,38 @@
+# Plain - status bar and menu layout (320x240)
+%wd
+%Fl(2,14-Adobe-Helvetica-Bold.fnt)
+%xl(P,play.bmp,0,0)
+%xl(S,pause.bmp,0,0)
+#
+# Title bar background + hairline
+%V(0,0,-,22,-)
+%dr(0,0,-,21,ededeb)
+%dr(0,21,-,1,cfcfcb)
+#
+# Play / pause indicator (right, next to battery; top-left kept clear)
+%V(-60,5,12,12,-)
+%?mp<|%xd(P)|%xd(S)|%xd(P)|%xd(P)>
+#
+# Screen title (centre)
+%V(40,3,240,17,2)
+%Vf(202020)
+%Vb(ededeb)
+%ac%?if(%cs,=,2)<Now Playing|%?Lt<%Lt|Rockbox>>
+#
+# Battery (right): outline, nub, fill
+%V(-40,6,32,11,-)
+%dr(0,0,26,11,6b6b6b)
+%dr(1,1,24,9,ededeb)
+%dr(26,3,2,5,6b6b6b)
+%?if(%bl,<,15)<%Vd(L)|%Vd(N)>
+%Vl(N,-38,8,22,7,-)
+%Vf(404040)
+%Vb(ededeb)
+%bl(0,0,22,7,noborder)
+%Vl(L,-38,8,22,7,-)
+%Vf(d64541)
+%Vb(ededeb)
+%bl(0,0,22,7,noborder)
+#
+# Menus and lists use the rest of the screen
+%Vi(-,8,25,304,-,1)

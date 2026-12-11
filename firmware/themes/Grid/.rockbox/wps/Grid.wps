@@ -1,0 +1,41 @@
+# Grid: Now Playing
+%we
+%Fl(4,70-Spartan-Black-Digits.fnt,16)
+%Fl(5,20-Spartan-Bold.fnt,128)
+%Fl(6,16-Lato.fnt,128)
+%Fl(7,18-Lato.fnt,64)
+%Cl(0,0,96,96,c,c)
+%V(180,36,128,56,4)
+%Vf(e3000f)
+%Vb(ffffff)
+%ar%pp
+%V(16,44,160,22,5)
+%Vf(111111)
+%Vb(ffffff)
+%s%?it<%it|%fn>
+%V(16,68,160,20,6)
+%Vf(111111)
+%Vb(ffffff)
+%s%?ia<%ia|%?d(2)<%d(2)|Unknown artist>>
+%V(16,88,160,20,6)
+%Vf(8a8a8a)
+%Vb(ffffff)
+%s%?id<%id|%?d(1)<%d(1)|Unknown album>>
+%V(16,112,96,96,-)
+%Cd
+%V(128,112,176,22,5)
+%Vf(111111)
+%Vb(ffffff)
+%?mv<%pv dB|%pc>
+%V(128,136,176,20,6)
+%Vf(8a8a8a)
+%Vb(ffffff)
+%?mv<volume|of %pt · track %pp/%pe>
+%V(128,160,176,20,6)
+%Vf(8a8a8a)
+%Vb(ffffff)
+%?Fn<%snext: %?It<%It|%Fn>|>
+%V(128,186,176,6,-)
+%Vf(e3000f)
+%Vb(e6e6e6)
+%pb(0,0,176,6,noborder)

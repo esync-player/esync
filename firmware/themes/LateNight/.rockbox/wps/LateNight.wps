@@ -1,0 +1,39 @@
+# Late Night: Now Playing with a spinning record
+%we
+%Fl(4,24-P052-Italic.fnt,128)
+%Fl(5,16-Lato-Light.fnt,128)
+%Fl(6,14-Lato-Light.fnt,96)
+%xl(V,record.bmp,0,0,4)
+%Cl(0,0,58,58,c,c)
+%V(13,54,136,136,-)
+%?mp<%xd(Va)|%t(0.1)%xd(Va);%t(0.1)%xd(Vb);%t(0.1)%xd(Vc);%t(0.1)%xd(Vd)|%xd(Va)|%xd(Va)|%xd(Va)>
+%V(52,93,58,58,-)
+%Cd
+%V(162,62,146,28,4)
+%Vf(efe6d6)
+%Vb(121010)
+%s%?it<%it|%fn>
+%V(162,94,146,20,5)
+%Vf(c9a45c)
+%Vb(121010)
+%s%?ia<%ia|%?d(2)<%d(2)|Unknown artist>>
+%V(162,116,146,18,6)
+%Vf(8c7f6e)
+%Vb(121010)
+%s%?id<%id|%?d(1)<%d(1)|Unknown album>>%?iy< · %iy|>
+%V(162,150,146,2,-)
+%Vf(c9a45c)
+%Vb(3a332a)
+%pb(0,0,146,2,noborder)
+%V(162,158,70,16,6)
+%Vf(8c7f6e)
+%Vb(121010)
+%?mv<vol|%pc>
+%V(236,158,72,16,6)
+%Vf(8c7f6e)
+%Vb(121010)
+%ar%?mv<%pv dB|-%pr>
+%V(162,184,146,16,6)
+%Vf(8c7f6e)
+%Vb(121010)
+%?Fn<%snext · %?It<%It|%Fn>|side %pp of %pe>

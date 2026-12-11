@@ -1,0 +1,139 @@
+From 731ce1305851d2d0036c4c564583e850c3fd16cd Mon Sep 17 00:00:00 2001
+From: eSync <esync-player@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 07:54:37 +0000
+Subject: [PATCH 6/7] Shuffle Radio: say why the database can't be used, and
+ don't stop music first
+
+One 'Database not ready. Initialize it first.' message covered a
+database that was saving an update, still loading at boot, missing, or
+a failed allocation, and suggested re-initializing in every case. Check
+the database state before stopping playback and give a specific message.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Vg18xTjQWQ69SQ3jAvE8Tr
+---
+ apps/shuffle_radio.c | 53 ++++++++++++++++++++++++++++++++++----------
+ 1 file changed, 41 insertions(+), 12 deletions(-)
+
+diff --git a/apps/shuffle_radio.c b/apps/shuffle_radio.c
+index d8d4050cbc..324f0f77c6 100644
+--- a/apps/shuffle_radio.c
++++ b/apps/shuffle_radio.c
+@@ -264,21 +264,25 @@ static int cmp_album_order(const void *a, const void *b)
+ }
+ 
+ /* Read the database into the track table. Called with sr_mutex held. */
+-static bool build_table(void)
++enum { BT_OK = 0, BT_BUSY, BT_NOMEM, BT_EMPTY };
++
++static int build_table(void)
+ {
+     free_tables();
+ 
+     /* The master index size bounds the live entries; deleted ones are
+      * skipped, and the allocation is shrunk to fit afterwards. */
+     int cap = tagcache_get_entry_count();
+-    if (cap <= 0)
+-        return false;
++    if (cap < 0)
++        return BT_BUSY;
++    if (cap == 0)
++        return BT_EMPTY;
+ 
+     sr.tracks_handle = core_alloc_ex(cap * sizeof(struct sr_track), NULL);
+     if (sr.tracks_handle <= 0)
+     {
+         sr.tracks_handle = 0;
+-        return false;
++        return BT_NOMEM;
+     }
+ 
+     struct scan_ctx c = { NULL, 0, cap };
+@@ -289,7 +293,7 @@ static bool build_table(void)
+     if (!ok || c.n == 0)
+     {
+         free_tables();
+-        return false;
++        return ok ? BT_EMPTY : BT_BUSY;
+     }
+ 
+     if (c.n < cap)
+@@ -301,7 +305,7 @@ static bool build_table(void)
+     {
+         sr.cand_handle = 0;
+         free_tables();
+-        return false;
++        return BT_NOMEM;
+     }
+ 
+     /* Derived facts: newest play serial, whether any ratings exist, and
+@@ -339,7 +343,19 @@ static bool build_table(void)
+                 t[cd[k]].flags |= SRF_SINGLE;
+         i = j;
+     }
+-    return true;
++    return BT_OK;
++}
++
++/* Why the database can't be used right now, or NULL if it can. */
++static const char *db_unavailable_reason(void)
++{
++    if (tagcache_get_commit_step() > 0)
++        return "Database is saving an update. Try again in a minute.";
++    if (!tagcache_get_stat()->initialized)
++        return "Database is still loading. Try again in a moment.";
++    if (!tagcache_is_usable())
++        return "No database yet. Go to Settings > General Settings > Database > Initialize Now.";
++    return NULL;
+ }
+ 
+ /* ---- candidate pools ----------------------------------------------------- */
+@@ -856,8 +872,8 @@ static void try_resume(void)
+         playlist_get_track_info(NULL, amount - 1, &info) < 0 ||
+         strcmp(info.filename, h.last_file))
+         goto out;
+-    if (!build_table())
+-        goto out;
++    if (build_table() != BT_OK)
++        goto out;   /* retried on the next track change */
+     load_state(&h, true);
+     sr.mode = h.mode < SR_MODE_COUNT ? h.mode : SR_MODE_RANDOM;
+     sr.target = h.target;
+@@ -926,6 +942,14 @@ bool shuffle_radio_start(enum shuffle_radio_mode mode)
+             strmemccpy(cur_genre, id3->genre_string, sizeof cur_genre);
+     }
+ 
++    /* Check before stopping the music, so a busy database costs nothing. */
++    const char *why = db_unavailable_reason();
++    if (why)
++    {
++        splash(HZ * 3, why);
++        return false;
++    }
++
+     splash(0, "Reading database...");
+     audio_stop();   /* frees the audio buffer so our tables fit */
+ 
+@@ -936,11 +960,16 @@ bool shuffle_radio_start(enum shuffle_radio_mode mode)
+         sr.rng = 1;
+     rnd32();
+ 
+-    bool ok = build_table();
+-    if (!ok)
++    int bt = build_table();
++    if (bt != BT_OK)
+     {
+         mutex_unlock(&sr_mutex);
+-        splash(HZ * 2, "Database not ready. Initialize it first.");
++        why = db_unavailable_reason();
++        if (!why)
++            why = bt == BT_NOMEM ? "Not enough memory. Try again after the database update finishes." :
++                  bt == BT_EMPTY ? "The database has no tracks. Run Database > Update Now." :
++                                   "Database is busy. Try again in a minute.";
++        splash(HZ * 3, why);
+         return false;
+     }
+ 
+-- 
+2.53.0
+

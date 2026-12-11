@@ -1,0 +1,81 @@
+# Builds the iPod Classic firmware packages (rockbox.zip) from firmware/builds.json,
+# for the app's Device page › Firmware › Install firmware.
+name: Firmware
+
+on:
+  push:
+    paths:
+      - "firmware/patches/**"
+      - "firmware/builds.json"
+      - "firmware/scripts/ci-build.sh"
+      - ".github/workflows/firmware.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [custom, usbid]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential texinfo bison flex libgmp-dev libmpfr-dev libmpc-dev \
+            zlib1g-dev zip perl wget curl automake autoconf libtool libtool-bin python3
+
+      - name: Find the toolchain this build needs
+        id: base
+        run: |
+          ref=$(python3 -c "import json; b=[b for b in json.load(open('firmware/builds.json'))['builds'] if b['id']=='${{ matrix.build }}'][0]; print(b.get('toolchain') or b['base'])")
+          curl -fsSL "https://raw.githubusercontent.com/Rockbox/rockbox/$ref/tools/rockboxdev.sh" -o rockboxdev.sh
+          echo "key=rbdev-${{ runner.os }}-$(sha256sum rockboxdev.sh | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the ARM toolchain
+        uses: actions/cache@v4
+        with:
+          path: /opt/rbdev
+          key: ${{ steps.base.outputs.key }}
+
+      - name: Build
+        run: |
+          sudo mkdir -p /opt/rbdev && sudo chown "$USER" /opt/rbdev
+          bash firmware/scripts/ci-build.sh ${{ matrix.build }} "$PWD/out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rockbox-${{ matrix.build }}
+          path: out/
+          retention-days: 90
+
+  # Put the newest packages on the firmware-builds branch, so the PC gets them
+  # with a plain `git fetch` (Update and Run does this) without a download login.
+  # Only reviewed code on main is published: builds from other branches stay as
+  # workflow artifacts and never reach the app's Install button.
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Push to the firmware-builds branch
+        run: |
+          cd out
+          cat > README.md <<MD
+          Firmware packages for the eSync app, built by the Firmware workflow
+          from ${GITHUB_SHA} (${GITHUB_REF_NAME}). Install one from the app's Device page.
+          MD
+          git init -q -b firmware-builds
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Firmware builds from ${GITHUB_SHA::10}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" firmware-builds

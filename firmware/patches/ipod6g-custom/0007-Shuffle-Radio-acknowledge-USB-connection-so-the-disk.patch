@@ -1,0 +1,48 @@
+From 93ffd49e775b320b0296ef65ca8f6eac767ab6d4 Mon Sep 17 00:00:00 2001
+From: eSync <esync-player@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 08:07:19 +0000
+Subject: [PATCH 7/7] Shuffle Radio: acknowledge USB connection so the disk can
+ mount
+
+The Shuffle Radio queue receives system broadcasts, and USB mass
+storage waits for every such queue to acknowledge SYS_USB_CONNECTED.
+The thread never did, so plugging into a computer showed the USB screen
+but the disk never appeared (Windows: Code 10). Acknowledge and wait for
+disconnect like the other background threads.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Vg18xTjQWQ69SQ3jAvE8Tr
+---
+ apps/shuffle_radio.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/apps/shuffle_radio.c b/apps/shuffle_radio.c
+index 324f0f77c6..50d4c37bf3 100644
+--- a/apps/shuffle_radio.c
++++ b/apps/shuffle_radio.c
+@@ -42,6 +42,7 @@
+ #include "core_alloc.h"
+ #include "logf.h"
+ #include "splash.h"
++#include "usb.h"
+ #include "lang.h"
+ #include "menu.h"
+ #include "root_menu.h"
+@@ -905,6 +906,14 @@ static void NORETURN_ATTR sr_thread(void)
+     while (1)
+     {
+         queue_wait(&sr_queue, &ev);
++        if (ev.id == SYS_USB_CONNECTED)
++        {
++            /* Our queue gets system broadcasts: USB mode waits for every
++             * such thread to acknowledge before the disk is handed over. */
++            usb_acknowledge(SYS_USB_CONNECTED_ACK, ev.data);
++            usb_wait_for_disconnect(&sr_queue);
++            continue;
++        }
+         if (ev.id == Q_SR_RESUME)
+             try_resume();
+         if (ev.id == Q_SR_TOPUP || ev.id == Q_SR_RESUME)
+-- 
+2.53.0
+

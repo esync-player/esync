@@ -1,0 +1,30 @@
+From 43f47a6e6eeb4b7a32cf5a009db247ec8f786ec0 Mon Sep 17 00:00:00 2001
+From: eSync <esync-player@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 06:37:26 +0000
+Subject: [PATCH 1/7] ipod6g: use non-Apple USB VID/PID (1209:0001) so car head
+ units mount it as plain mass storage
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Vg18xTjQWQ69SQ3jAvE8Tr
+---
+ firmware/export/config/ipod6g.h | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/firmware/export/config/ipod6g.h b/firmware/export/config/ipod6g.h
+index 65fe52ec45..8d05887576 100644
+--- a/firmware/export/config/ipod6g.h
++++ b/firmware/export/config/ipod6g.h
+@@ -248,8 +248,8 @@
+ //#define USB_ENABLE_SERIAL
+ #define HAVE_USBSTACK
+ #define HAVE_USB_HID_MOUSE
+-#define USB_VENDOR_ID 0x05AC
+-#define USB_PRODUCT_ID 0x1261
++#define USB_VENDOR_ID 0x1209
++#define USB_PRODUCT_ID 0x0001
+ #define USB_DEVBSS_ATTR __attribute__((aligned(32)))
+ #define HAVE_BOOTLOADER_USB_MODE
+ #ifdef BOOTLOADER
+-- 
+2.53.0
+

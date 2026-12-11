@@ -1,0 +1,23 @@
+[package]
+name = "rbsync_player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Audio playback engine: gapless decode, DSP, and WASAPI shared / exclusive bit-perfect output"
+
+[dependencies]
+symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "aac", "isomp4", "alac", "vorbis", "ogg", "wav", "pcm", "adpcm", "mkv"] }
+rand = "0.8"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+thiserror = "1"
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.19"
+
+[dev-dependencies]
+tempfile = "3"
+
+# Other systems (macOS): CoreAudio through cpal.
+[target.'cfg(not(windows))'.dependencies]
+cpal = "0.18"

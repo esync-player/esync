@@ -1,0 +1,37 @@
+[package]
+name = "rockbox-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rockbox iPod sync"
+
+[lib]
+name = "rockbox_sync_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rbsync_core = { path = "../crates/core" }
+rbsync_player = { path = "../crates/player" }
+rbsync_maya = { path = "../crates/maya" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+blake3 = "1"
+base64 = "0.22"
+tiny_http = "0.12"
+include_dir = "0.7"
+tauri-plugin-updater = "2"
+# Launching the app again focuses the window that is already open.
+tauri-plugin-single-instance = "2"
+ureq = { version = "2", features = ["json"] }
+
+# The Roku developer password lives in Windows Credential Manager (Keychain on a Mac).
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }

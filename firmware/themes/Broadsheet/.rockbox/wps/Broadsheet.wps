@@ -1,0 +1,48 @@
+# Broadsheet: Now Playing as a front page
+%we
+%Fl(5,22-DejaVuSerif-Bold.fnt,128)
+%Fl(6,15-PlexSerif.fnt,192)
+%Fl(7,14-PlexSerif-Italic.fnt,96)
+%Cl(0,0,96,96,c,c)
+%V(16,50,288,16,7)
+%Vf(b3261e)
+%Vb(f2ead8)
+Now Playing, track %pp of %pe
+%V(16,68,288,26,5)
+%Vf(1b1916)
+%Vb(f2ead8)
+%s%?it<%it|%fn>
+%V(16,96,288,18,7)
+%Vf(6e665a)
+%Vb(f2ead8)
+%sBy %?ia<%ia|%?d(2)<%d(2)|Unknown artist>>
+%V(16,117,288,1,-)
+%dr(0,0,-,-,1b1916)
+%V(16,124,98,98,-)
+%dr(0,0,-,-,1b1916)
+%V(17,125,96,96,-)
+%Cd
+%V(126,124,178,20,6)
+%Vf(1b1916)
+%Vb(f2ead8)
+%sFrom %?id<%id|%?d(1)<%d(1)|Unknown album>>
+%V(126,144,178,20,6)
+%Vf(6e665a)
+%Vb(f2ead8)
+%?iy<Released %iy|>%?ig< in %ig|>
+%V(126,164,178,20,6)
+%Vf(6e665a)
+%Vb(f2ead8)
+%?Fn<%t(5)%fc %?fb<%fb kbps|>;%t(4)%sNext: %?It<%It|%Fn>|%fc %?fb<%fb kbps|>>
+%V(126,196,178,3,-)
+%Vf(b3261e)
+%Vb(c9bfa9)
+%pb(0,0,178,3,noborder)
+%V(126,204,80,16,7)
+%Vf(1b1916)
+%Vb(f2ead8)
+%?mv<Volume|%pc>
+%V(210,204,94,16,7)
+%Vf(1b1916)
+%Vb(f2ead8)
+%ar%?mv<%pv dB|-%pr>

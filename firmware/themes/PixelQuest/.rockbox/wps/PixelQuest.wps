@@ -1,0 +1,48 @@
+# Pixel Quest: Now Playing
+%we
+%Fl(4,20-Artwiz-Snap.fnt,128)
+%Fl(5,16-Jackash.fnt,128)
+%Cl(0,0,96,96,c,c)
+%V(0,58,320,182,-)
+%dr(0,0,-,-,0b0b1e)
+%dr(16,2,112,112,4a5cff)%dr(18,4,108,108,ffffff)%dr(20,6,104,104,15154a)
+%dr(134,2,170,112,4a5cff)%dr(136,4,166,108,ffffff)%dr(138,6,162,104,15154a)
+%dr(16,118,288,60,4a5cff)%dr(18,120,284,56,ffffff)%dr(20,122,280,52,15154a)
+%V(24,68,96,96,-)
+%Cd
+%V(144,70,150,18,5)
+%Vf(ffd23a)
+%Vb(15154a)
+%sBY
+%V(144,86,150,18,5)
+%Vf(ffffff)
+%Vb(15154a)
+%s%?ia<%ia|%?d(2)<%d(2)|Unknown artist>>
+%V(144,106,150,18,5)
+%Vf(ffd23a)
+%Vb(15154a)
+FROM
+%V(144,122,150,18,5)
+%Vf(ffffff)
+%Vb(15154a)
+%s%?id<%id|%?d(1)<%d(1)|Unknown album>>
+%V(144,144,150,18,5)
+%Vf(9aa0ff)
+%Vb(15154a)
+LV %pp/%pe
+%V(26,184,268,20,4)
+%Vf(ffffff)
+%Vb(15154a)
+%s%?it<%it|%fn>
+%V(26,208,36,16,5)
+%Vf(ffd23a)
+%Vb(15154a)
+EXP
+%V(64,211,150,8,-)
+%Vf(52e05a)
+%Vb(2a2a5a)
+%pb(0,0,150,8,noborder)
+%V(218,208,78,16,5)
+%Vf(ffffff)
+%Vb(15154a)
+%ar%?mv<%pv|-%pr>

@@ -1,0 +1,1410 @@
+From 48eec6e70499039a41ecc9280b595bc99ac3a2d5 Mon Sep 17 00:00:00 2001
+From: eSync <esync-player@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 07:05:39 +0000
+Subject: [PATCH 3/7] Shuffle Radio: endless shuffle modes driven by the
+ database
+
+Shuffling the whole library inserted every track into the playlist
+(written one by one to the control file, capped at "max files in
+playlist", so a random subset of a large library) before playback could
+start. Shuffle Radio keeps only a short queue and appends a new batch of
+15 whenever fewer than 5 tracks remain.
+
+On start it reads the database master index once and keeps a 28-byte
+record per track in a movable buflib allocation; each mode then works in
+RAM and fetches filenames only for the tracks it queues. A background
+thread tops the playlist up on track change, stops when another playlist
+is started, and picks up again after a reboot (state in
+.rockbox/shuffle_radio.dat).
+
+Modes: True Random (no repeats until the whole library has played,
+remembered across reboots), Radio Mix (artist/album spread), Genre
+(current or random), Genre Drift, Decade (current or random), Time
+Machine, Singles & EPs (albums with 3 or fewer tracks), Album Sampler
+(one track per album per round), Album Shuffle (whole albums in order),
+Rediscover (unplayed / long unplayed first) and Favorites (rating and
+play count weighted).
+
+Adds tagcache_for_each_brief() and tagcache_get_entry_count(), and a
+"Shuffle Radio" root menu item.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Vg18xTjQWQ69SQ3jAvE8Tr
+---
+ apps/SOURCES         |    1 +
+ apps/main.c          |    7 +
+ apps/root_menu.c     |    7 +
+ apps/root_menu.h     |    3 +-
+ apps/shuffle_radio.c | 1079 ++++++++++++++++++++++++++++++++++++++++++
+ apps/shuffle_radio.h |   51 ++
+ apps/tagcache.c      |   85 ++++
+ apps/tagcache.h      |   16 +
+ 8 files changed, 1248 insertions(+), 1 deletion(-)
+ create mode 100644 apps/shuffle_radio.c
+ create mode 100644 apps/shuffle_radio.h
+
+diff --git a/apps/SOURCES b/apps/SOURCES
+index c8b21daf3b..95b6fadce7 100644
+--- a/apps/SOURCES
++++ b/apps/SOURCES
+@@ -60,6 +60,7 @@ talk.c
+ tree.c
+ #ifdef HAVE_TAGCACHE
+ tagtree.c
++shuffle_radio.c
+ #endif
+ filetree.c
+ #ifdef IPOD_ACCESSORY_PROTOCOL
+diff --git a/apps/main.c b/apps/main.c
+index 9ce254b912..c2b3430b90 100644
+--- a/apps/main.c
++++ b/apps/main.c
+@@ -65,6 +65,7 @@
+ #ifdef HAVE_TAGCACHE
+ #include "tagcache.h"
+ #include "tagtree.h"
++#include "shuffle_radio.h"
+ #endif
+ #include "lang.h"
+ #include "string.h"
+@@ -463,6 +464,9 @@ static void init(void)
+     playlist_init();
+     shortcuts_init();
+     audio_init();
++#ifdef HAVE_TAGCACHE
++    shuffle_radio_init();
++#endif
+     talk_announce_voice_invalid(); /* notify user w/ voice prompt if voice file invalid */
+     settings_apply_skins();
+ 
+@@ -780,6 +784,9 @@ static void init(void)
+     CHART(">audio_init");
+     audio_init();
+     CHART("<audio_init");
++#ifdef HAVE_TAGCACHE
++    shuffle_radio_init();
++#endif
+     talk_announce_voice_invalid(); /* notify user w/ voice prompt if voice file invalid */
+ 
+ #ifdef HAVE_WIFI
+diff --git a/apps/root_menu.c b/apps/root_menu.c
+index d4d8f2eb4a..4f73bdb745 100644
+--- a/apps/root_menu.c
++++ b/apps/root_menu.c
+@@ -25,6 +25,7 @@
+ #include "appevents.h"
+ #include "menu.h"
+ #include "root_menu.h"
++#include "shuffle_radio.h"
+ #include "lang.h"
+ #include "settings.h"
+ #include "screens.h"
+@@ -500,6 +501,9 @@ static const struct root_items items[] = {
+     [GO_TO_PLAYLIST_VIEWER] = { playlist_view, NULL, &playlist_options },
+     [GO_TO_SYSTEM_SCREEN] = { miscscrn, &info_menu, &system_menu },
+     [GO_TO_SHORTCUTMENU] = { do_shortcut_menu, NULL, NULL },
++#ifdef HAVE_TAGCACHE
++    [GO_TO_SHUFFLE_RADIO] = { shuffle_radio_screen, NULL, NULL },
++#endif
+ 
+ };
+ #define NUM_ITEMS (int)(sizeof(items)/sizeof(*items))
+@@ -516,6 +520,8 @@ MENUITEM_RETURNVALUE(file_browser, ID2P(LANG_DIR_BROWSER), GO_TO_FILEBROWSER,
+ #ifdef HAVE_TAGCACHE
+ MENUITEM_RETURNVALUE(db_browser, ID2P(LANG_TAGCACHE), GO_TO_DBBROWSER,
+                         NULL, Icon_Audio);
++MENUITEM_RETURNVALUE(shuffle_radio_item, "Shuffle Radio", GO_TO_SHUFFLE_RADIO,
++                        NULL, Icon_Playback_menu);
+ #endif
+ MENUITEM_RETURNVALUE(rocks_browser, ID2P(LANG_PLUGINS), GO_TO_BROWSEPLUGINS,
+                         NULL, Icon_Plugin);
+@@ -558,6 +564,7 @@ static struct menu_table menu_table[] = {
+     { "files", &file_browser },
+ #ifdef HAVE_TAGCACHE
+     { "database", &db_browser },
++    { "shuffle radio", &shuffle_radio_item },
+ #endif
+     { "wps", &wps_item },
+     { "settings", &menu_ },
+diff --git a/apps/root_menu.h b/apps/root_menu.h
+index 4c4a81466b..1ac5a5e5c7 100644
+--- a/apps/root_menu.h
++++ b/apps/root_menu.h
+@@ -63,7 +63,8 @@ enum {
+     GO_TO_PLAYLISTS_SCREEN,
+     GO_TO_PLAYLIST_VIEWER,
+     GO_TO_SYSTEM_SCREEN,
+-    GO_TO_SHORTCUTMENU
++    GO_TO_SHORTCUTMENU,
++    GO_TO_SHUFFLE_RADIO,
+ };
+ #ifndef PLUGIN
+ extern struct menu_item_ex root_menu_;
+diff --git a/apps/shuffle_radio.c b/apps/shuffle_radio.c
+new file mode 100644
+index 0000000000..d8d4050cbc
+--- /dev/null
++++ b/apps/shuffle_radio.c
+@@ -0,0 +1,1079 @@
++/***************************************************************************
++ *             __________               __   ___.
++ *   Open      \______   \ ____   ____ |  | _\_ |__   _______  ___
++ *   Source     |       _//  _ \_/ ___\|  |/ /| __ \ /  _ \  \/  /
++ *   Jukebox    |    |   (  <_> )  \___|    < | \_\ (  <_> > <  <
++ *   Firmware   |____|_  /\____/ \___  >__|_ \|___  /\____/__/\_ \
++ *                     \/            \/     \/    \/            \/
++ *
++ * Shuffle Radio: endless shuffle modes driven by the database.
++ *
++ * Instead of inserting the whole library into the playlist and shuffling it
++ * (slow, capped at "max files in playlist", and every entry is written to
++ * the control file), Shuffle Radio keeps only a short queue of upcoming
++ * tracks and appends a new batch whenever playback gets close to the end.
++ *
++ * On start it walks the database master index once (a sequential read of
++ * ~100 bytes per track) and keeps a compact 28-byte record per track in a
++ * movable buflib allocation. Every mode then works in RAM on that table;
++ * filenames are fetched from the database only for the tracks it queues.
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version 2
++ * of the License, or (at your option) any later version.
++ *
++ * This software is distributed on an "AS IS" basis, WITHOUT WARRANTY OF ANY
++ * KIND, either express or implied.
++ *
++ ****************************************************************************/
++#include "config.h"
++
++#ifdef HAVE_TAGCACHE
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++#include <stdlib.h>
++#include "system.h"
++#include "kernel.h"
++#include "thread.h"
++#include "file.h"
++#include "core_alloc.h"
++#include "logf.h"
++#include "splash.h"
++#include "lang.h"
++#include "menu.h"
++#include "root_menu.h"
++#include "playlist.h"
++#include "playback.h"
++#include "audio.h"
++#include "appevents.h"
++#include "tagcache.h"
++#include "metadata.h"
++#include "rbpaths.h"
++#include "string-extra.h"
++#include "shuffle_radio.h"
++
++/* Tunables */
++#define SR_BATCH            15  /* tracks appended per top-up */
++#define SR_LOW_WATER        5   /* top up when fewer than this remain */
++#define SR_ARTIST_SPREAD    8   /* no repeat artist within this many tracks */
++#define SR_ALBUM_SPREAD     20  /* no repeat album within this many tracks */
++#define SR_DRIFT_EVERY      5   /* genre drift / time machine step length */
++#define SR_MIN_GROUP        5   /* smallest genre/decade worth picking */
++#define SR_DRAW_TRIES       24  /* re-draws before giving up on a rule */
++#define SR_GENRE_SLOTS      1024 /* hash table for distinct genres */
++
++#define SR_STATE_FILE       ROCKBOX_DIR "/shuffle_radio.dat"
++#define SR_STATE_MAGIC      0x53523031 /* "SR01" */
++
++/* Per-track flags */
++#define SRF_PLAYED   0x01   /* True Random: played since last full cycle */
++#define SRF_SINGLE   0x02   /* album has <= 3 tracks in the library */
++
++struct sr_track {
++    int32_t idx;        /* database index id */
++    int32_t artist;     /* string ids from tagcache_brief */
++    int32_t album;      /* album + album artist key */
++    int32_t genre;
++    int32_t lastplayed;
++    int16_t year;
++    uint16_t order;     /* disc * 1000 + track number */
++    uint16_t playcount;
++    uint8_t rating;
++    uint8_t flags;
++};
++
++/* Saved so a resumed playlist keeps topping up after a reboot. The True
++ * Random "played" bitmap follows the header. */
++struct sr_state_file {
++    int32_t magic;
++    int32_t mode;
++    int32_t target;
++    int32_t entry_count;    /* database size the bitmap belongs to */
++    int32_t active;
++    char last_file[MAX_PATH];
++};
++
++static struct {
++    int tracks_handle;      /* struct sr_track[count] */
++    int cand_handle;        /* int32 indices into tracks[] */
++    int groups_handle;      /* int32 start offsets of album runs in cand[] */
++    int count;              /* tracks in the table */
++    int max_idx;            /* highest idx_id + 1 */
++    int cand_count;
++    int cand_left;          /* undrawn prefix of cand[] */
++    int group_count;
++    int group_left;         /* undrawn prefix of groups (album modes) */
++    int32_t max_serial;     /* newest "lastplayed" serial seen */
++    bool have_ratings;
++
++    enum shuffle_radio_mode mode;
++    int32_t target;         /* genre id, or decade (year / 10) */
++    int since_change;
++    bool active;
++    unsigned long playlist_tick; /* created_tick of the playlist we feed */
++
++    int32_t hist_artist[SR_ARTIST_SPREAD];
++    int32_t hist_album[SR_ALBUM_SPREAD];
++    unsigned hist_pos;
++
++    uint32_t rng;
++    char last_file[MAX_PATH];
++} sr;
++
++static struct mutex sr_mutex;
++static struct event_queue sr_queue;
++static long sr_stack[(DEFAULT_STACK_SIZE * 2) / sizeof(long)];
++static const char sr_thread_name[] = "shuffle radio";
++static unsigned int sr_thread_id;
++static struct tagcache_search sr_tcs;
++static char sr_pathbuf[MAX_PATH];
++
++enum { Q_SR_TOPUP = 1, Q_SR_RESUME };
++
++static const char * const mode_names[SR_MODE_COUNT] = {
++    [SR_MODE_RANDOM]       = "True Random",
++    [SR_MODE_MIX]          = "Radio Mix",
++    [SR_MODE_GENRE]        = "Genre",
++    [SR_MODE_GENRE_DRIFT]  = "Genre Drift",
++    [SR_MODE_DECADE]       = "Decade",
++    [SR_MODE_TIME_MACHINE] = "Time Machine",
++    [SR_MODE_SINGLES]      = "Singles & EPs",
++    [SR_MODE_SAMPLER]      = "Album Sampler",
++    [SR_MODE_ALBUM]        = "Album Shuffle",
++    [SR_MODE_REDISCOVER]   = "Rediscover",
++    [SR_MODE_FAVORITES]    = "Favorites",
++};
++
++const char *shuffle_radio_mode_name(enum shuffle_radio_mode mode)
++{
++    return (unsigned)mode < SR_MODE_COUNT ? mode_names[mode] : "";
++}
++
++/* ---- small helpers ---------------------------------------------------- */
++
++static uint32_t rnd32(void)
++{
++    /* xorshift32 */
++    uint32_t x = sr.rng;
++    x ^= x << 13;
++    x ^= x >> 17;
++    x ^= x << 5;
++    return sr.rng = x;
++}
++
++/* Uniform in [0, n) */
++static int rnd(int n)
++{
++    return n > 0 ? (int)(((uint64_t)rnd32() * (uint32_t)n) >> 32) : 0;
++}
++
++static struct sr_track *tracks(void)
++{
++    return core_get_data(sr.tracks_handle);
++}
++
++static int32_t *cand(void)
++{
++    return core_get_data(sr.cand_handle);
++}
++
++static int32_t *groups(void)
++{
++    return core_get_data(sr.groups_handle);
++}
++
++static void free_tables(void)
++{
++    if (sr.groups_handle > 0)
++        sr.groups_handle = core_free(sr.groups_handle);
++    if (sr.cand_handle > 0)
++        sr.cand_handle = core_free(sr.cand_handle);
++    if (sr.tracks_handle > 0)
++        sr.tracks_handle = core_free(sr.tracks_handle);
++    sr.count = sr.cand_count = sr.cand_left = 0;
++    sr.group_count = sr.group_left = 0;
++}
++
++static void history_clear(void)
++{
++    memset(sr.hist_artist, 0xff, sizeof sr.hist_artist);
++    memset(sr.hist_album, 0xff, sizeof sr.hist_album);
++    sr.hist_pos = 0;
++}
++
++static void history_add(const struct sr_track *t)
++{
++    sr.hist_artist[sr.hist_pos % SR_ARTIST_SPREAD] = t->artist;
++    sr.hist_album[sr.hist_pos % SR_ALBUM_SPREAD] = t->album;
++    sr.hist_pos++;
++}
++
++static bool history_has(const struct sr_track *t, bool albums_only)
++{
++    for (int i = 0; i < SR_ALBUM_SPREAD; i++)
++        if (sr.hist_album[i] == t->album)
++            return true;
++    if (!albums_only)
++        for (int i = 0; i < SR_ARTIST_SPREAD; i++)
++            if (sr.hist_artist[i] == t->artist)
++                return true;
++    return false;
++}
++
++/* ---- building the track table ---------------------------------------- */
++
++struct scan_ctx {
++    struct sr_track *t;
++    int n, cap;
++};
++
++static bool scan_cb(const struct tagcache_brief *b, void *data)
++{
++    struct scan_ctx *c = data;
++    if (c->n >= c->cap)
++        return false;
++
++    struct sr_track *t = &c->t[c->n++];
++    t->idx        = b->idx_id;
++    t->artist     = b->artist;
++    t->album      = (int32_t)((uint32_t)b->album * 2654435761u ^
++                              (uint32_t)b->albumartist);
++    t->genre      = b->genre;
++    t->lastplayed = b->lastplayed;
++    t->year       = (b->year > 0 && b->year < 3000) ? b->year : 0;
++    t->order      = MIN(b->discnumber, 64) * 1000 + MIN(b->tracknumber, 999);
++    t->playcount  = MIN(b->playcount, 65535);
++    t->rating     = MIN(MAX(b->rating, 0), 10);
++    t->flags      = 0;
++    return true;
++}
++
++static int cmp_album_order(const void *a, const void *b)
++{
++    /* cand[] holds indices; this compares the tracks they point to.
++     * qsort has no user pointer, so use the table directly. */
++    const struct sr_track *t = tracks();
++    const struct sr_track *x = &t[*(const int32_t *)a];
++    const struct sr_track *y = &t[*(const int32_t *)b];
++    if (x->album != y->album)
++        return x->album < y->album ? -1 : 1;
++    return (int)x->order - (int)y->order;
++}
++
++/* Read the database into the track table. Called with sr_mutex held. */
++static bool build_table(void)
++{
++    free_tables();
++
++    /* The master index size bounds the live entries; deleted ones are
++     * skipped, and the allocation is shrunk to fit afterwards. */
++    int cap = tagcache_get_entry_count();
++    if (cap <= 0)
++        return false;
++
++    sr.tracks_handle = core_alloc_ex(cap * sizeof(struct sr_track), NULL);
++    if (sr.tracks_handle <= 0)
++    {
++        sr.tracks_handle = 0;
++        return false;
++    }
++
++    struct scan_ctx c = { NULL, 0, cap };
++    core_pin(sr.tracks_handle);
++    c.t = tracks();
++    bool ok = tagcache_for_each_brief(scan_cb, &c);
++    core_unpin(sr.tracks_handle);
++    if (!ok || c.n == 0)
++    {
++        free_tables();
++        return false;
++    }
++
++    if (c.n < cap)
++        core_shrink(sr.tracks_handle, tracks(), c.n * sizeof(struct sr_track));
++    sr.count = c.n;
++
++    sr.cand_handle = core_alloc_ex(sr.count * sizeof(int32_t), NULL);
++    if (sr.cand_handle <= 0)
++    {
++        sr.cand_handle = 0;
++        free_tables();
++        return false;
++    }
++
++    /* Derived facts: newest play serial, whether any ratings exist, and
++     * which albums are singles/EPs (needs the tracks grouped by album). */
++    struct sr_track *t = tracks();
++    sr.max_serial = 0;
++    sr.have_ratings = false;
++    sr.max_idx = 0;
++    for (int i = 0; i < sr.count; i++)
++    {
++        sr.max_serial = MAX(sr.max_serial, t[i].lastplayed);
++        if (t[i].rating > 0)
++            sr.have_ratings = true;
++        sr.max_idx = MAX(sr.max_idx, t[i].idx + 1);
++    }
++
++    int32_t *cd = cand();
++    for (int i = 0; i < sr.count; i++)
++        cd[i] = i;
++    core_pin(sr.tracks_handle);
++    core_pin(sr.cand_handle);
++    qsort(cand(), sr.count, sizeof(int32_t), cmp_album_order);
++    core_unpin(sr.cand_handle);
++    core_unpin(sr.tracks_handle);
++
++    cd = cand();
++    t = tracks();
++    for (int i = 0; i < sr.count; )
++    {
++        int j = i;
++        while (j < sr.count && t[cd[j]].album == t[cd[i]].album)
++            j++;
++        if (j - i <= 3)
++            for (int k = i; k < j; k++)
++                t[cd[k]].flags |= SRF_SINGLE;
++        i = j;
++    }
++    return true;
++}
++
++/* ---- candidate pools ----------------------------------------------------- */
++
++typedef bool (*sr_filter)(const struct sr_track *t);
++
++static bool f_all(const struct sr_track *t)       { (void)t; return true; }
++static bool f_unplayed(const struct sr_track *t)  { return !(t->flags & SRF_PLAYED); }
++static bool f_single(const struct sr_track *t)    { return t->flags & SRF_SINGLE; }
++static bool f_genre(const struct sr_track *t)     { return t->genre == sr.target; }
++static bool f_decade(const struct sr_track *t)
++{
++    return t->year > 0 && t->year / 10 == sr.target;
++}
++
++static int build_pool(sr_filter f)
++{
++    struct sr_track *t = tracks();
++    int32_t *cd = cand();
++    int n = 0;
++    for (int i = 0; i < sr.count; i++)
++        if (f(&t[i]))
++            cd[n++] = i;
++    sr.cand_count = sr.cand_left = n;
++    return n;
++}
++
++/* Group the current pool into album runs (for sampler / album modes). */
++static bool build_groups(void)
++{
++    if (sr.groups_handle > 0)
++        sr.groups_handle = core_free(sr.groups_handle);
++    sr.group_count = sr.group_left = 0;
++
++    core_pin(sr.tracks_handle);
++    core_pin(sr.cand_handle);
++    qsort(cand(), sr.cand_count, sizeof(int32_t), cmp_album_order);
++    core_unpin(sr.cand_handle);
++    core_unpin(sr.tracks_handle);
++
++    struct sr_track *t = tracks();
++    int32_t *cd = cand();
++    int n = 0;
++    for (int i = 0; i < sr.cand_count; i++)
++        if (i == 0 || t[cd[i]].album != t[cd[i - 1]].album)
++            n++;
++    if (n == 0)
++        return false;
++
++    sr.groups_handle = core_alloc_ex(n * sizeof(int32_t), NULL);
++    if (sr.groups_handle <= 0)
++    {
++        sr.groups_handle = 0;
++        return false;
++    }
++    t = tracks();
++    cd = cand();
++    int32_t *g = groups();
++    n = 0;
++    for (int i = 0; i < sr.cand_count; i++)
++        if (i == 0 || t[cd[i]].album != t[cd[i - 1]].album)
++            g[n++] = i;
++    sr.group_count = sr.group_left = n;
++    return true;
++}
++
++/* 0..255: how much a weighted mode wants this track */
++static int weight(const struct sr_track *t)
++{
++    if (sr.mode == SR_MODE_REDISCOVER)
++    {
++        if (t->playcount == 0)
++            return 255;
++        int32_t age = sr.max_serial - t->lastplayed;
++        int32_t span = MAX(sr.max_serial / 2, 1);
++        int w = 30 + (int)(200LL * MIN(age, span) / span);
++        return MAX(w - 5 * MIN(t->playcount, 10), 10);
++    }
++    /* Favorites */
++    return MIN(20 + t->rating * 20 + MIN(t->playcount, 7) * 5, 255);
++}
++
++/* Draw one track index from the pool without replacement, honouring the
++ * spread and weighting rules where possible. Returns -1 if empty. */
++static int draw(bool spread, bool weighted)
++{
++    if (sr.cand_count == 0)
++        return -1;
++    if (sr.cand_left == 0)
++        sr.cand_left = sr.cand_count;   /* start a new round */
++
++    struct sr_track *t = tracks();
++    int32_t *cd = cand();
++    int pick = -1;
++    for (int tries = 0; tries < SR_DRAW_TRIES; tries++)
++    {
++        int k = rnd(sr.cand_left);
++        const struct sr_track *x = &t[cd[k]];
++        if (weighted && rnd(256) >= weight(x))
++            continue;
++        if (spread && sr.cand_left > SR_ALBUM_SPREAD &&
++            history_has(x, false))
++            continue;
++        pick = k;
++        break;
++    }
++    if (pick < 0)
++        pick = rnd(sr.cand_left);
++
++    int32_t chosen = cd[pick];
++    cd[pick] = cd[sr.cand_left - 1];
++    cd[sr.cand_left - 1] = chosen;
++    sr.cand_left--;
++    return chosen;
++}
++
++/* ---- genres and decades ------------------------------------------------- */
++
++/* Read a string tag of one track into sr_pathbuf. */
++static const char *track_string(int32_t idx, int tag)
++{
++    sr_pathbuf[0] = '\0';
++    if (tagcache_search(&sr_tcs, tag))
++    {
++        tagcache_retrieve(&sr_tcs, idx, tag, sr_pathbuf, sizeof sr_pathbuf);
++        tagcache_search_finish(&sr_tcs);
++    }
++    return sr_pathbuf;
++}
++
++/* A random tagged genre, weighted by how many tracks have it. */
++static int32_t random_genre(int32_t avoid)
++{
++    struct sr_track *t = tracks();
++    for (int tries = 0; tries < 40; tries++)
++    {
++        const struct sr_track *x = &t[rnd(sr.count)];
++        if (x->genre == avoid)
++            continue;
++        const char *name = track_string(x->idx, tag_genre);
++        if (!*name || !strcmp(name, UNTAGGED))
++            continue;
++        int n = 0;
++        t = tracks();
++        for (int i = 0; i < sr.count && n < SR_MIN_GROUP; i++)
++            if (t[i].genre == x->genre)
++                n++;
++        if (n >= SR_MIN_GROUP)
++            return x->genre;
++    }
++    return -1;
++}
++
++/* The genre id whose name matches name (case-insensitive), or -1. Distinct
++ * genres are few, so each genre's name is read from disk only once. */
++static int32_t find_genre_by_name(const char *name)
++{
++    static int32_t tried[SR_GENRE_SLOTS];
++    memset(tried, 0xff, sizeof tried);
++    int distinct = 0;
++    for (int i = 0; i < sr.count && distinct < SR_GENRE_SLOTS / 2; i++)
++    {
++        const struct sr_track *x = &tracks()[i];
++        int32_t gid = x->genre;
++        unsigned h = ((uint32_t)gid * 2654435761u) % SR_GENRE_SLOTS;
++        while (tried[h] != -1 && tried[h] != gid)
++            h = (h + 1) % SR_GENRE_SLOTS;
++        if (tried[h] == gid)
++            continue;
++        tried[h] = gid;
++        distinct++;
++        if (!strcasecmp(track_string(x->idx, tag_genre), name))
++            return gid;
++    }
++    return -1;
++}
++
++static int decade_count(int32_t decade)
++{
++    struct sr_track *t = tracks();
++    int n = 0;
++    for (int i = 0; i < sr.count; i++)
++        if (t[i].year > 0 && t[i].year / 10 == decade)
++            n++;
++    return n;
++}
++
++static int32_t random_decade(int32_t avoid)
++{
++    struct sr_track *t = tracks();
++    for (int tries = 0; tries < 40; tries++)
++    {
++        const struct sr_track *x = &t[rnd(sr.count)];
++        if (x->year <= 0 || x->year / 10 == avoid)
++            continue;
++        if (decade_count(x->year / 10) >= SR_MIN_GROUP)
++            return x->year / 10;
++    }
++    return -1;
++}
++
++/* Next decade (wrapping) that has enough tracks, for Time Machine. */
++static int32_t next_decade(int32_t from)
++{
++    int32_t lo = 9999, hi = -1;
++    struct sr_track *t = tracks();
++    for (int i = 0; i < sr.count; i++)
++        if (t[i].year > 0)
++        {
++            lo = MIN(lo, t[i].year / 10);
++            hi = MAX(hi, t[i].year / 10);
++        }
++    if (hi < 0)
++        return -1;
++    for (int32_t d = (from < 0 ? lo : from + 1); ; d++)
++    {
++        if (d > hi)
++            d = lo;
++        if (decade_count(d) >= SR_MIN_GROUP)
++            return d;
++        if (d == from)
++            return -1;
++    }
++}
++
++/* ---- choosing what comes next ------------------------------------------ */
++
++/* Set up the pool for the current mode/target. Returns false if empty. */
++static bool setup_pool(void)
++{
++    switch (sr.mode)
++    {
++        case SR_MODE_RANDOM:
++            if (build_pool(f_unplayed) == 0)
++            {
++                /* everything played: start a new cycle */
++                struct sr_track *t = tracks();
++                for (int i = 0; i < sr.count; i++)
++                    t[i].flags &= ~SRF_PLAYED;
++                build_pool(f_all);
++            }
++            return sr.cand_count > 0;
++        case SR_MODE_MIX:
++        case SR_MODE_REDISCOVER:
++        case SR_MODE_FAVORITES:
++            return build_pool(f_all) > 0;
++        case SR_MODE_GENRE:
++        case SR_MODE_GENRE_DRIFT:
++            return build_pool(f_genre) > 0;
++        case SR_MODE_DECADE:
++        case SR_MODE_TIME_MACHINE:
++            return build_pool(f_decade) > 0;
++        case SR_MODE_SINGLES:
++            return build_pool(f_single) > 0;
++        case SR_MODE_SAMPLER:
++        case SR_MODE_ALBUM:
++            return build_pool(f_all) > 0 && build_groups();
++        default:
++            return false;
++    }
++}
++
++/* Move to the next genre/decade for the drifting modes. */
++static void maybe_drift(void)
++{
++    if (sr.since_change < SR_DRIFT_EVERY)
++        return;
++    int32_t next = -1;
++    if (sr.mode == SR_MODE_GENRE_DRIFT)
++        next = random_genre(sr.target);
++    else if (sr.mode == SR_MODE_TIME_MACHINE)
++        next = next_decade(sr.target);
++    else
++        return;
++    if (next >= 0)
++    {
++        sr.target = next;
++        setup_pool();
++    }
++    sr.since_change = 0;
++}
++
++/* Fill out[] with up to max track table indices. */
++static int choose_batch(int32_t *out, int max)
++{
++    int n = 0;
++    struct sr_track *t;
++
++    if (sr.mode == SR_MODE_ALBUM || sr.mode == SR_MODE_SAMPLER)
++    {
++        while (n < max)
++        {
++            if (sr.group_count == 0)
++                break;
++            if (sr.group_left == 0)
++                sr.group_left = sr.group_count;   /* every album had a turn */
++
++            /* Draw an album not yet used this round, avoiding recently
++             * played artists where possible. */
++            int32_t *g = groups();
++            int32_t *cd = cand();
++            t = tracks();
++            int k = rnd(sr.group_left);
++            for (int tries = 0; tries < SR_DRAW_TRIES &&
++                 sr.group_left > SR_ARTIST_SPREAD; tries++)
++            {
++                if (!history_has(&t[cd[g[k]]], false))
++                    break;
++                k = rnd(sr.group_left);
++            }
++            int32_t start = g[k];
++            int32_t end = start + 1;
++            while (end < sr.cand_count &&
++                   t[cd[end]].album == t[cd[start]].album)
++                end++;
++
++            /* Move the album to the drawn tail of groups[]. */
++            g[k] = g[sr.group_left - 1];
++            g[sr.group_left - 1] = start;
++            sr.group_left--;
++
++            if (sr.mode == SR_MODE_ALBUM)
++            {
++                for (int i = start; i < end && n < max; i++)
++                    out[n++] = cd[i];
++                history_add(&t[cd[start]]);
++                break;  /* one whole album per batch */
++            }
++            int32_t pick = cd[start + rnd(end - start)];
++            history_add(&t[pick]);
++            out[n++] = pick;
++        }
++        return n;
++    }
++
++    bool spread = sr.mode != SR_MODE_RANDOM;
++    bool weighted = (sr.mode == SR_MODE_REDISCOVER && sr.max_serial > 0) ||
++                    (sr.mode == SR_MODE_FAVORITES &&
++                     (sr.have_ratings || sr.max_serial > 0));
++    while (n < max)
++    {
++        maybe_drift();
++        int i = draw(spread, weighted);
++        if (i < 0)
++            break;
++        t = tracks();
++        history_add(&t[i]);
++        if (sr.mode == SR_MODE_RANDOM)
++            t[i].flags |= SRF_PLAYED;
++        out[n++] = i;
++        sr.since_change++;
++        if (sr.mode == SR_MODE_RANDOM && sr.cand_left == 0)
++            setup_pool();   /* cycle finished: start over */
++    }
++    return n;
++}
++
++/* ---- persistence --------------------------------------------------------- */
++
++static void save_state(void)
++{
++    int fd = open(SR_STATE_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
++    if (fd < 0)
++        return;
++    struct sr_state_file h;
++    memset(&h, 0, sizeof h);
++    h.magic = SR_STATE_MAGIC;
++    h.mode = sr.mode;
++    h.target = sr.target;
++    h.entry_count = sr.max_idx;
++    h.active = sr.active;
++    strmemccpy(h.last_file, sr.last_file, sizeof h.last_file);
++    write(fd, &h, sizeof h);
++
++    if (sr.mode == SR_MODE_RANDOM && sr.count > 0)
++    {
++        /* played bitmap by database index, written in small chunks */
++        uint8_t chunk[256];
++        struct sr_track *t = tracks();
++        for (int base = 0; base < sr.max_idx; base += 8 * sizeof chunk)
++        {
++            memset(chunk, 0, sizeof chunk);
++            for (int i = 0; i < sr.count; i++)
++            {
++                int bit = t[i].idx - base;
++                if ((t[i].flags & SRF_PLAYED) && bit >= 0 &&
++                    bit < (int)(8 * sizeof chunk))
++                    chunk[bit >> 3] |= 1 << (bit & 7);
++            }
++            int len = MIN((int)sizeof chunk, (sr.max_idx - base + 7) / 8);
++            write(fd, chunk, len);
++            yield();
++        }
++    }
++    close(fd);
++}
++
++/* Load header (and, for True Random, the played bitmap into the table). */
++static bool load_state(struct sr_state_file *h, bool bitmap)
++{
++    int fd = open(SR_STATE_FILE, O_RDONLY);
++    if (fd < 0)
++        return false;
++    bool ok = read(fd, h, sizeof *h) == sizeof *h && h->magic == SR_STATE_MAGIC;
++    if (ok && bitmap && h->entry_count == sr.max_idx && sr.count > 0)
++    {
++        uint8_t chunk[256];
++        for (int base = 0; base < sr.max_idx; base += 8 * sizeof chunk)
++        {
++            int len = MIN((int)sizeof chunk, (sr.max_idx - base + 7) / 8);
++            if (read(fd, chunk, len) != len)
++                break;
++            struct sr_track *t = tracks();
++            for (int i = 0; i < sr.count; i++)
++            {
++                int bit = t[i].idx - base;
++                if (bit >= 0 && bit < 8 * len &&
++                    (chunk[bit >> 3] & (1 << (bit & 7))))
++                    t[i].flags |= SRF_PLAYED;
++            }
++        }
++    }
++    close(fd);
++    return ok;
++}
++
++/* ---- feeding the playlist --------------------------------------------- */
++
++static int remaining_tracks(void)
++{
++    int amount = playlist_amount();
++    int pos = playlist_get_display_index();   /* 1-based */
++    return amount - pos;
++}
++
++/* Append a batch to the current playlist. Called with sr_mutex held. */
++static int append_batch(void)
++{
++    int32_t picks[SR_BATCH * 4];  /* Album Shuffle can exceed one batch */
++    int n = choose_batch(picks, sr.mode == SR_MODE_ALBUM ?
++                                (int)ARRAYLEN(picks) : SR_BATCH);
++    if (n <= 0)
++        return 0;
++
++    struct playlist_insert_context ctx;
++    if (playlist_insert_context_create(NULL, &ctx, PLAYLIST_INSERT_LAST,
++                                       false, false) < 0)
++    {
++        playlist_insert_context_release(&ctx);
++        return 0;
++    }
++
++    int added = 0;
++    if (tagcache_search(&sr_tcs, tag_filename))
++    {
++        for (int i = 0; i < n; i++)
++        {
++            int32_t idx = tracks()[picks[i]].idx;
++            if (!tagcache_retrieve(&sr_tcs, idx, tag_filename,
++                                   sr_pathbuf, sizeof sr_pathbuf))
++                continue;
++            if (playlist_insert_context_add(&ctx, sr_pathbuf) < 0)
++                break;
++            strmemccpy(sr.last_file, sr_pathbuf, sizeof sr.last_file);
++            added++;
++        }
++        tagcache_search_finish(&sr_tcs);
++    }
++    playlist_insert_context_release(&ctx);
++    return added;
++}
++
++static bool still_ours(void)
++{
++    return sr.active &&
++           playlist_get_current()->created_tick == sr.playlist_tick;
++}
++
++static void stop_radio(void)
++{
++    sr.active = false;
++    free_tables();
++    save_state();
++}
++
++static void topup(void)
++{
++    mutex_lock(&sr_mutex);
++    if (sr.active && !still_ours())
++    {
++        /* The user started something else. */
++        stop_radio();
++    }
++    else if (sr.active && remaining_tracks() < SR_LOW_WATER)
++    {
++        if (append_batch() > 0)
++            save_state();
++    }
++    mutex_unlock(&sr_mutex);
++}
++
++/* After a reboot the resumed playlist is ours if its last entry is the
++ * last track we queued. Rebuild the table and carry on. */
++static void try_resume(void)
++{
++    struct sr_state_file h;
++    struct playlist_track_info info;
++
++    mutex_lock(&sr_mutex);
++    if (sr.active || !load_state(&h, false) || !h.active)
++        goto out;
++    int amount = playlist_amount();
++    if (amount <= 0 ||
++        playlist_get_track_info(NULL, amount - 1, &info) < 0 ||
++        strcmp(info.filename, h.last_file))
++        goto out;
++    if (!build_table())
++        goto out;
++    load_state(&h, true);
++    sr.mode = h.mode < SR_MODE_COUNT ? h.mode : SR_MODE_RANDOM;
++    sr.target = h.target;
++    sr.since_change = 0;
++    history_clear();
++    strmemccpy(sr.last_file, h.last_file, sizeof sr.last_file);
++    if (!setup_pool())
++    {
++        free_tables();
++        goto out;
++    }
++    sr.playlist_tick = playlist_get_current()->created_tick;
++    sr.active = true;
++    logf("shuffle radio: resumed %s", mode_names[sr.mode]);
++out:
++    mutex_unlock(&sr_mutex);
++}
++
++static void track_change_cb(unsigned short id, void *data)
++{
++    (void)id; (void)data;
++    /* Runs in the audio thread: just hand the work to our thread. */
++    queue_post(&sr_queue, sr.active ? Q_SR_TOPUP : Q_SR_RESUME, 0);
++}
++
++static void NORETURN_ATTR sr_thread(void)
++{
++    struct queue_event ev;
++    while (1)
++    {
++        queue_wait(&sr_queue, &ev);
++        if (ev.id == Q_SR_RESUME)
++            try_resume();
++        if (ev.id == Q_SR_TOPUP || ev.id == Q_SR_RESUME)
++            topup();
++    }
++}
++
++void shuffle_radio_init(void)
++{
++    mutex_init(&sr_mutex);
++    queue_init(&sr_queue, true);
++    sr.rng = 0x9e3779b9u;
++    history_clear();
++    sr_thread_id = create_thread(sr_thread, sr_stack, sizeof sr_stack, 0,
++                                 sr_thread_name IF_PRIO(, PRIORITY_BACKGROUND)
++                                 IF_COP(, CPU));
++    add_event(PLAYBACK_EVENT_TRACK_CHANGE, track_change_cb);
++}
++
++/* ---- starting a mode ------------------------------------------------------ */
++
++bool shuffle_radio_start(enum shuffle_radio_mode mode)
++{
++    if ((unsigned)mode >= SR_MODE_COUNT)
++        return false;
++
++    /* Remember the playing track's genre/decade before stopping it. */
++    int cur_year = 0;
++    char cur_genre[64] = "";
++    struct mp3entry *id3 = audio_status() ? audio_current_track() : NULL;
++    if (id3)
++    {
++        cur_year = id3->year;
++        if (id3->genre_string)
++            strmemccpy(cur_genre, id3->genre_string, sizeof cur_genre);
++    }
++
++    splash(0, "Reading database...");
++    audio_stop();   /* frees the audio buffer so our tables fit */
++
++    mutex_lock(&sr_mutex);
++    sr.active = false;
++    sr.rng ^= current_tick * 2654435761u ^ (uint32_t)(uintptr_t)&mode;
++    if (sr.rng == 0)
++        sr.rng = 1;
++    rnd32();
++
++    bool ok = build_table();
++    if (!ok)
++    {
++        mutex_unlock(&sr_mutex);
++        splash(HZ * 2, "Database not ready. Initialize it first.");
++        return false;
++    }
++
++    sr.mode = mode;
++    sr.since_change = 0;
++    sr.target = -1;
++    history_clear();
++
++    const char *note = NULL;
++    switch (mode)
++    {
++        case SR_MODE_RANDOM:
++        {
++            struct sr_state_file h;
++            load_state(&h, true);   /* keep the no-repeat cycle going */
++            break;
++        }
++        case SR_MODE_GENRE:
++        case SR_MODE_GENRE_DRIFT:
++            if (mode == SR_MODE_GENRE && cur_genre[0])
++                sr.target = find_genre_by_name(cur_genre);
++            if (sr.target < 0)
++                sr.target = random_genre(-1);
++            break;
++        case SR_MODE_DECADE:
++            if (cur_year > 0 && decade_count(cur_year / 10) >= SR_MIN_GROUP)
++                sr.target = cur_year / 10;
++            else
++                sr.target = random_decade(-1);
++            break;
++        case SR_MODE_TIME_MACHINE:
++            sr.target = next_decade(-1);
++            break;
++        case SR_MODE_REDISCOVER:
++            if (sr.max_serial == 0)
++                note = "No play history yet, playing at random";
++            break;
++        case SR_MODE_FAVORITES:
++            if (!sr.have_ratings && sr.max_serial == 0)
++                note = "No ratings or play counts yet, playing at random";
++            break;
++        default:
++            break;
++    }
++
++    if (!setup_pool())
++    {
++        free_tables();
++        mutex_unlock(&sr_mutex);
++        splash(HZ * 2, "Nothing in the database matches this mode");
++        return false;
++    }
++
++    if (playlist_create(NULL, NULL) < 0)
++    {
++        free_tables();
++        mutex_unlock(&sr_mutex);
++        return false;
++    }
++    sr.playlist_tick = playlist_get_current()->created_tick;
++
++    if (append_batch() <= 0)
++    {
++        free_tables();
++        mutex_unlock(&sr_mutex);
++        splash(HZ * 2, "Couldn't queue any tracks");
++        return false;
++    }
++    sr.active = true;
++    save_state();
++    mutex_unlock(&sr_mutex);
++
++    /* Say what's playing for the genre/decade modes. */
++    if (sr.mode == SR_MODE_GENRE || sr.mode == SR_MODE_GENRE_DRIFT)
++    {
++        struct sr_track *t = tracks();
++        for (int i = 0; i < sr.count; i++)
++            if (t[i].genre == sr.target)
++            {
++                splashf(HZ, "%s: %s", mode_names[sr.mode],
++                        track_string(t[i].idx, tag_genre));
++                break;
++            }
++    }
++    else if (sr.mode == SR_MODE_DECADE || sr.mode == SR_MODE_TIME_MACHINE)
++        splashf(HZ, "%s: %ds", mode_names[sr.mode], (int)sr.target * 10);
++    else if (note)
++        splash(HZ * 2, note);
++
++    playlist_start(0, 0, 0);
++    return true;
++}
++
++/* ---- root menu screen ---------------------------------------------------- */
++
++static int start_mode(void *param)
++{
++    return shuffle_radio_start((enum shuffle_radio_mode)(intptr_t)param)
++           ? GO_TO_WPS : 0;
++}
++
++MENUITEM_FUNCTION_W_PARAM(sr_random, MENU_FUNC_CHECK_RETVAL, "True Random",
++    start_mode, (void *)(intptr_t)SR_MODE_RANDOM, NULL, Icon_Audio);
++MENUITEM_FUNCTION_W_PARAM(sr_mix, MENU_FUNC_CHECK_RETVAL, "Radio Mix",
++    start_mode, (void *)(intptr_t)SR_MODE_MIX, NULL, Icon_Audio);
++MENUITEM_FUNCTION_W_PARAM(sr_genre, MENU_FUNC_CHECK_RETVAL, "Genre",
++    start_mode, (void *)(intptr_t)SR_MODE_GENRE, NULL, Icon_Audio);
++MENUITEM_FUNCTION_W_PARAM(sr_drift, MENU_FUNC_CHECK_RETVAL, "Genre Drift",
++    start_mode, (void *)(intptr_t)SR_MODE_GENRE_DRIFT, NULL, Icon_Audio);
++MENUITEM_FUNCTION_W_PARAM(sr_decade, MENU_FUNC_CHECK_RETVAL, "Decade",
++    start_mode, (void *)(intptr_t)SR_MODE_DECADE, NULL, Icon_Audio);
++MENUITEM_FUNCTION_W_PARAM(sr_time, MENU_FUNC_CHECK_RETVAL, "Time Machine",
++    start_mode, (void *)(intptr_t)SR_MODE_TIME_MACHINE, NULL, Icon_Audio);
++MENUITEM_FUNCTION_W_PARAM(sr_singles, MENU_FUNC_CHECK_RETVAL, "Singles & EPs",
++    start_mode, (void *)(intptr_t)SR_MODE_SINGLES, NULL, Icon_Audio);
++MENUITEM_FUNCTION_W_PARAM(sr_sampler, MENU_FUNC_CHECK_RETVAL, "Album Sampler",
++    start_mode, (void *)(intptr_t)SR_MODE_SAMPLER, NULL, Icon_Audio);
++MENUITEM_FUNCTION_W_PARAM(sr_album, MENU_FUNC_CHECK_RETVAL, "Album Shuffle",
++    start_mode, (void *)(intptr_t)SR_MODE_ALBUM, NULL, Icon_Audio);
++MENUITEM_FUNCTION_W_PARAM(sr_redisc, MENU_FUNC_CHECK_RETVAL, "Rediscover",
++    start_mode, (void *)(intptr_t)SR_MODE_REDISCOVER, NULL, Icon_Audio);
++MENUITEM_FUNCTION_W_PARAM(sr_fav, MENU_FUNC_CHECK_RETVAL, "Favorites",
++    start_mode, (void *)(intptr_t)SR_MODE_FAVORITES, NULL, Icon_Audio);
++
++MAKE_MENU(shuffle_radio_menu, "Shuffle Radio", NULL, Icon_Audio,
++          &sr_random, &sr_mix, &sr_genre, &sr_drift, &sr_decade, &sr_time,
++          &sr_singles, &sr_sampler, &sr_album, &sr_redisc, &sr_fav);
++
++int shuffle_radio_screen(void *param)
++{
++    (void)param;
++    int ret = do_menu(&shuffle_radio_menu, NULL, NULL, false);
++    return ret == GO_TO_WPS ? GO_TO_WPS : GO_TO_ROOT;
++}
++
++#endif /* HAVE_TAGCACHE */
+diff --git a/apps/shuffle_radio.h b/apps/shuffle_radio.h
+new file mode 100644
+index 0000000000..d66aed28bd
+--- /dev/null
++++ b/apps/shuffle_radio.h
+@@ -0,0 +1,51 @@
++/***************************************************************************
++ *             __________               __   ___.
++ *   Open      \______   \ ____   ____ |  | _\_ |__   _______  ___
++ *   Source     |       _//  _ \_/ ___\|  |/ /| __ \ /  _ \  \/  /
++ *   Jukebox    |    |   (  <_> )  \___|    < | \_\ (  <_> > <  <
++ *   Firmware   |____|_  /\____/ \___  >__|_ \|___  /\____/__/\_ \
++ *                     \/            \/     \/    \/            \/
++ *
++ * Shuffle Radio: endless shuffle modes driven by the database.
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version 2
++ * of the License, or (at your option) any later version.
++ *
++ * This software is distributed on an "AS IS" basis, WITHOUT WARRANTY OF ANY
++ * KIND, either express or implied.
++ *
++ ****************************************************************************/
++#ifndef _SHUFFLE_RADIO_H_
++#define _SHUFFLE_RADIO_H_
++
++#include <stdbool.h>
++
++enum shuffle_radio_mode {
++    SR_MODE_RANDOM = 0,     /* whole library, no repeats until all played */
++    SR_MODE_MIX,            /* random, spread out artists and albums */
++    SR_MODE_GENRE,          /* current (or a random) genre */
++    SR_MODE_GENRE_DRIFT,    /* a new genre every few tracks */
++    SR_MODE_DECADE,         /* current (or a random) decade */
++    SR_MODE_TIME_MACHINE,   /* walk through the decades in order */
++    SR_MODE_SINGLES,        /* tracks from albums with 3 or fewer tracks */
++    SR_MODE_SAMPLER,        /* one track per album until all albums had one */
++    SR_MODE_ALBUM,          /* whole random albums, in track order */
++    SR_MODE_REDISCOVER,     /* favour unplayed / long-unplayed tracks */
++    SR_MODE_FAVORITES,      /* favour high ratings and play counts */
++    SR_MODE_COUNT
++};
++
++void shuffle_radio_init(void);
++
++/* Start a mode from the UI: builds the first batch and starts playback.
++ * Returns true if playback started. */
++bool shuffle_radio_start(enum shuffle_radio_mode mode);
++
++const char *shuffle_radio_mode_name(enum shuffle_radio_mode mode);
++
++/* Root menu screen. Returns a GO_TO_* value. */
++int shuffle_radio_screen(void *param);
++
++#endif /* _SHUFFLE_RADIO_H_ */
+diff --git a/apps/tagcache.c b/apps/tagcache.c
+index 965f038fa2..a1a89adc86 100644
+--- a/apps/tagcache.c
++++ b/apps/tagcache.c
+@@ -2104,6 +2104,91 @@ bool tagcache_retrieve(struct tagcache_search *tcs, int idxid,
+     return retrieve(tcs, IF_DIRCACHE(idxid,) &idx, tag, buf, size);
+ }
+ 
++#ifndef __PCTOOL__
++static void fill_brief(struct tagcache_brief *b, int idx_id,
++                       const struct index_entry *e)
++{
++    b->idx_id      = idx_id;
++    b->artist      = e->tag_seek[tag_artist];
++    b->album       = e->tag_seek[tag_album];
++    b->albumartist = e->tag_seek[tag_albumartist];
++    b->genre       = e->tag_seek[tag_genre];
++    b->year        = e->tag_seek[tag_year];
++    b->discnumber  = e->tag_seek[tag_discnumber];
++    b->tracknumber = e->tag_seek[tag_tracknumber];
++    b->playcount   = e->tag_seek[tag_playcount];
++    b->rating      = e->tag_seek[tag_rating];
++    b->lastplayed  = e->tag_seek[tag_lastplayed];
++}
++
++int tagcache_get_entry_count(void)
++{
++    struct master_header tcmh;
++    if (read_lock || tc_stat.commit_step > 0)
++        return -1;
++    int fd = open_master_fd(&tcmh, false);
++    if (fd < 0)
++        return -1;
++    close(fd);
++    return tcmh.tch.entry_count;
++}
++
++bool tagcache_for_each_brief(bool (*cb)(const struct tagcache_brief *b,
++                                        void *data), void *data)
++{
++    struct tagcache_brief b;
++
++    if (read_lock || tc_stat.commit_step > 0 || !tc_stat.ready)
++        return false;
++
++#ifdef HAVE_TC_RAMCACHE
++    if (tc_stat.ramcache)
++    {
++        bool go = true;
++        tcrc_buffer_lock();
++        for (int i = 0; go && i < current_tcmh.tch.entry_count; i++)
++        {
++            const struct index_entry *e = &tcramcache.hdr->indices[i];
++            if (e->flag & FLAG_DELETED)
++                continue;
++            fill_brief(&b, i, e);
++            go = cb(&b, data);
++            if ((i & 1023) == 1023)
++                yield();
++        }
++        tcrc_buffer_unlock();
++        return true;
++    }
++#endif /* HAVE_TC_RAMCACHE */
++
++    struct master_header tcmh;
++    int fd = open_master_fd(&tcmh, false);
++    if (fd < 0)
++        return false;
++
++    /* Sequential reads in small batches: ~2 MB for a 20k track library. */
++    static struct index_entry batch[32];
++    bool go = true;
++    for (int i = 0; go && i < tcmh.tch.entry_count; )
++    {
++        int n = MIN((int)ARRAYLEN(batch), tcmh.tch.entry_count - i);
++        if (read_index_entries(fd, batch, n) != (ssize_t)(n * sizeof batch[0]))
++            break;
++        for (int j = 0; go && j < n; j++)
++        {
++            if (batch[j].flag & FLAG_DELETED)
++                continue;
++            fill_brief(&b, i + j, &batch[j]);
++            go = cb(&b, data);
++        }
++        i += n;
++        yield();
++    }
++    close(fd);
++    return true;
++}
++#endif /* !__PCTOOL__ */
++
+ void tagcache_search_finish(struct tagcache_search *tcs)
+ {
+     int i;
+diff --git a/apps/tagcache.h b/apps/tagcache.h
+index 29ad8bd0d8..d1f9fd9c11 100644
+--- a/apps/tagcache.h
++++ b/apps/tagcache.h
+@@ -177,6 +177,22 @@ bool tagcache_search_add_filter(struct tagcache_search *tcs,
+ bool tagcache_search_add_clause(struct tagcache_search *tcs,
+                                 struct tagcache_search_clause *clause);
+ bool tagcache_get_next(struct tagcache_search *tcs, char *buf, long size);
++/* Compact view of one database entry, for code that walks the whole
++ * library (e.g. Shuffle Radio). String tags are given as ids: two entries
++ * share a value exactly when their ids are equal (unique tags only). */
++struct tagcache_brief {
++    int32_t idx_id;
++    int32_t artist, album, albumartist, genre;     /* string ids */
++    int32_t year, discnumber, tracknumber;
++    int32_t playcount, rating, lastplayed;
++};
++/* Call cb for every live entry; stops early if cb returns false. Reads the
++ * master index sequentially (or from RAM). Returns false if the database
++ * is not usable right now. */
++/* Number of entries (including deleted ones) in the master index, or -1. */
++int tagcache_get_entry_count(void);
++bool tagcache_for_each_brief(bool (*cb)(const struct tagcache_brief *b,
++                                        void *data), void *data);
+ bool tagcache_retrieve(struct tagcache_search *tcs, int idxid, 
+                        int tag, char *buf, long size);
+ void tagcache_search_finish(struct tagcache_search *tcs);
+-- 
+2.53.0
+

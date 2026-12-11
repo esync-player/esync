@@ -1,0 +1,52 @@
+# Plain - Now Playing (320x240)
+%we
+%Fl(3,18-Adobe-Helvetica-Bold.fnt)
+%Fl(4,16-Adobe-Helvetica.fnt)
+%Fl(5,12-Adobe-Helvetica.fnt)
+%Cl(0,0,124,124,c,c)
+%?C<%Vd(a)|%Vd(n)>
+#
+# Cover art, or a quiet placeholder
+%Vl(a,16,38,124,124,-)
+%Cd
+%Vl(n,16,38,124,124,-)
+%dr(0,0,-,-,e4e4e0)
+%Vl(n,16,93,124,16,5)
+%Vf(8a8a86)
+%Vb(e4e4e0)
+%acNo Artwork
+#
+# Title / artist / album
+%V(152,44,156,22,3)
+%Vf(202020)
+%s%?it<%it|%fn>
+%V(152,72,156,20,4)
+%Vf(55554f)
+%s%?ia<%ia|%?d(2)<%d(2)|Unknown Artist>>
+%V(152,96,156,20,4)
+%Vf(55554f)
+%s%?id<%id|%?d(1)<%d(1)|Unknown Album>>
+%V(152,132,156,16,5)
+%Vf(8a8a86)
+%?Fn<%t(5)%pp of %pe;%t(4)Next: %s%?It<%It|%Fn>|%pp of %pe>
+#
+# Progress track + fill (or volume while it changes)
+%V(16,186,288,6,-)
+%dr(0,0,-,-,dcdcd8)
+%?mv<%Vd(v)|%Vd(p)>
+%Vl(p,16,186,288,6,-)
+%Vf(3a7bd5)
+%Vb(dcdcd8)
+%pb(0,0,288,6,noborder)
+%Vl(v,16,186,288,6,-)
+%Vf(3a7bd5)
+%Vb(dcdcd8)
+%pv(0,0,288,6,noborder)
+#
+# Times
+%V(16,198,140,16,5)
+%Vf(6b6b6b)
+%?mv<Volume|%pc>
+%V(164,198,140,16,5)
+%Vf(6b6b6b)
+%ar%?mv<%pv dB|-%pr>

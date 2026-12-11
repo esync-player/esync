@@ -1,0 +1,200 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, Box, Button, CssBaseline, IconButton, Snackbar, Stack, ThemeProvider, Tooltip, Typography, useMediaQuery } from "@mui/material";
+import CloseIcon from "@mui/icons-material/Close";
+import SyncIcon from "@mui/icons-material/Sync";
+import UsbIcon from "@mui/icons-material/Usb";
+import QueueMusicIcon from "@mui/icons-material/QueueMusic";
+import PaletteIcon from "@mui/icons-material/Palette";
+import SettingsIcon from "@mui/icons-material/Settings";
+import LibraryMusicIcon from "@mui/icons-material/LibraryMusic";
+import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
+import RadioIcon from "@mui/icons-material/Radio";
+import DarkModeIcon from "@mui/icons-material/DarkModeOutlined";
+import LightModeIcon from "@mui/icons-material/LightModeOutlined";
+import { makeTheme } from "./theme";
+import { api, Preview, Settings } from "./api";
+import DevicePage from "./pages/DevicePage";
+import SyncPage from "./pages/SyncPage";
+import PlaylistsPage from "./pages/PlaylistsPage";
+import SettingsPage from "./pages/SettingsPage";
+import ThemesPage from "./pages/ThemesPage";
+import LibraryPage from "./pages/LibraryPage";
+import VisualizerPage from "./pages/VisualizerPage";
+import DjPage from "./pages/DjPage";
+import { PlayerProvider, usePlayer } from "./player/PlayerContext";
+import NowPlayingBar from "./components/NowPlayingBar";
+import QueueDrawer from "./components/QueueDrawer";
+import SoundDialog from "./components/SoundDialog";
+import { UpdateBanner } from "./components/Updates";
+import WelcomeDialog from "./components/WelcomeDialog";
+
+// Pages only for syncing an iPod.
+const IPOD_PAGES: Page[] = ["device", "sync", "themes"];
+
+type Page = "library" | "dj" | "visualizer" | "device" | "sync" | "playlists" | "themes" | "settings";
+
+// Pages that lay themselves out to fill the window, with their own list scrolling
+// inside. Every other page is a column of cards that scrolls as one page.
+const FILL_PAGES: Page[] = ["library", "visualizer", "playlists", "sync"];
+
+const NAV: { id: Page; label: string; icon: JSX.Element }[] = [
+  { id: "library", label: "Library", icon: <LibraryMusicIcon /> },
+  { id: "dj", label: "DJ", icon: <RadioIcon /> },
+  { id: "visualizer", label: "Visualizer", icon: <AutoAwesomeIcon /> },
+  { id: "device", label: "Device", icon: <UsbIcon /> },
+  { id: "sync", label: "Sync", icon: <SyncIcon /> },
+  { id: "playlists", label: "Playlists", icon: <QueueMusicIcon /> },
+  { id: "themes", label: "Themes", icon: <PaletteIcon /> },
+  { id: "settings", label: "Settings", icon: <SettingsIcon /> },
+];
+
+export type ThemePref = "system" | "light" | "dark";
+const THEME_KEY = "rbsync.theme";
+
+function loadThemePref(): ThemePref {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    if (v === "system" || v === "light" || v === "dark") return v;
+  } catch {
+    // storage unavailable; fall through to the default
+  }
+  return "dark";
+}
+
+export interface Notify {
+  (message: string, severity?: "success" | "error" | "info" | "warning", action?: { label: string; run: () => void }): void;
+}
+
+export default function App() {
+  const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
+  const [themePref, setThemePrefState] = useState<ThemePref>(loadThemePref);
+  const mode = themePref === "system" ? (systemDark ? "dark" : "light") : themePref;
+  const theme = useMemo(() => makeTheme(mode), [mode]);
+  const setThemePref = (p: ThemePref) => {
+    setThemePrefState(p);
+    try {
+      localStorage.setItem(THEME_KEY, p);
+    } catch {
+      // not persisted; still applies for this session
+    }
+  };
+  useEffect(() => {
+    document.documentElement.style.colorScheme = mode;
+    document.body.style.backgroundColor = theme.palette.background.default;
+  }, [mode, theme]);
+  const [page, setPage] = useState<Page>("library");
+  // On short windows the rail drops its labels (they show as tooltips) so it
+  // always fits, instead of pushing the whole window into scrolling.
+  const tallRail = useMediaQuery("(min-height: 720px)");
+  const fill = FILL_PAGES.includes(page);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [soundOpen, setSoundOpen] = useState(false);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [toast, setToast] = useState<{ message: string; severity: "success" | "error" | "info" | "warning"; action?: { label: string; run: () => void } } | null>(null);
+
+  const notify: Notify = useCallback((message, severity = "info", action) => setToast({ message, severity, action }), []);
+  const playerError = useCallback((m: string) => setToast({ message: m, severity: "error" }), []);
+
+  useEffect(() => {
+    api.getSettings().then(setSettings).catch((e) => notify(String(e), "error"));
+  }, []);
+
+  const updateSettings = async (next: Settings) => {
+    setSettings(next);
+    try {
+      await api.saveSettings(next);
+    } catch (e) {
+      notify(String(e), "error");
+    }
+  };
+
+  return (
+    <ThemeProvider theme={theme}>
+      <CssBaseline />
+      <PlayerProvider onError={playerError}>
+      <PlayerKeys />
+      <Box sx={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+      <UpdateBanner />
+      <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
+        {/* Material 3 navigation rail */}
+        <Stack component="nav" alignItems="center" spacing={tallRail ? 1.5 : 1} sx={{ width: 88, flexShrink: 0, py: tallRail ? 3 : 2, bgcolor: "background.default", borderRight: 1, borderColor: "divider", overflow: "hidden" }}>
+          {NAV.filter((n) => settings?.ipod !== false || !IPOD_PAGES.includes(n.id)).map((n) => {
+            const active = page === n.id;
+            const item = (
+              <Box key={n.id} onClick={() => setPage(n.id)} role="button" aria-label={n.label} aria-current={active ? "page" : undefined}
+                sx={{ display: "flex", flexDirection: "column", alignItems: "center", cursor: "pointer", width: 72, userSelect: "none", flexShrink: 0 }}>
+                <Box sx={{ width: 56, height: 32, borderRadius: 16, display: "grid", placeItems: "center",
+                  bgcolor: active ? "primary.main" : "transparent", color: active ? "primary.contrastText" : "text.secondary",
+                  transition: "background-color 150ms", "&:hover": { bgcolor: active ? "primary.main" : "action.hover" } }}>
+                  {n.icon}
+                </Box>
+                {tallRail && (
+                  <Typography variant="caption" sx={{ mt: 0.5, fontWeight: active ? 700 : 500, color: active ? "text.primary" : "text.secondary" }}>
+                    {n.label}
+                  </Typography>
+                )}
+              </Box>
+            );
+            return tallRail ? item : <Tooltip key={n.id} title={n.label} placement="right">{item}</Tooltip>;
+          })}
+          <Box sx={{ flex: 1 }} />
+          <Tooltip title={mode === "dark" ? "Switch to light mode" : "Switch to dark mode"} placement="right">
+            <IconButton aria-label="Toggle dark mode" onClick={() => setThemePref(mode === "dark" ? "light" : "dark")}>
+              {mode === "dark" ? <LightModeIcon /> : <DarkModeIcon />}
+            </IconButton>
+          </Tooltip>
+        </Stack>
+
+        <Box component="main" sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: fill ? "hidden" : "auto", p: fill ? 3 : 4, bgcolor: "background.default" }}>
+          {settings && page === "library" && <LibraryPage key={settings.library_root} settings={settings} notify={notify} />}
+          {page === "dj" && <DjPage notify={notify} />}
+          {page === "visualizer" && <VisualizerPage notify={notify} />}
+          {settings && page === "device" && <DevicePage settings={settings} onChange={updateSettings} notify={notify} />}
+          {settings && page === "sync" && <SyncPage settings={settings} preview={preview} setPreview={setPreview} notify={notify} />}
+          {settings && page === "playlists" && <PlaylistsPage settings={settings} preview={preview} goToSync={() => setPage("sync")} notify={notify} />}
+          {settings && page === "themes" && <ThemesPage settings={settings} notify={notify} />}
+          {settings && page === "settings" && <SettingsPage settings={settings} onChange={updateSettings} themePref={themePref} onThemeChange={setThemePref} />}
+        </Box>
+      </Box>
+      <NowPlayingBar onQueue={() => setQueueOpen(true)} onSound={() => setSoundOpen(true)} />
+      </Box>
+      <QueueDrawer open={queueOpen} onClose={() => setQueueOpen(false)} />
+      <SoundDialog open={soundOpen} onClose={() => setSoundOpen(false)} />
+      {settings && !settings.welcomed && <WelcomeDialog settings={settings} onDone={(s, dj) => { updateSettings(s); setPage(dj ? "dj" : "library"); }} />}
+      </PlayerProvider>
+
+      <Snackbar open={!!toast} autoHideDuration={toast?.severity === "error" ? null : toast?.action ? 10000 : 5000} onClose={() => setToast(null)}
+        anchorOrigin={{ vertical: "bottom", horizontal: "center" }}>
+        {toast ? <Alert severity={toast.severity} variant="filled" onClose={() => setToast(null)} sx={{ borderRadius: 1, alignItems: "center" }}
+          action={toast.action ? (
+            <>
+              <Button color="inherit" size="small" onClick={() => { toast.action?.run(); setToast(null); }}>{toast.action.label}</Button>
+              <IconButton color="inherit" size="small" aria-label="Close" onClick={() => setToast(null)}><CloseIcon fontSize="small" /></IconButton>
+            </>
+          ) : undefined}>{toast.message}</Alert> : undefined}
+      </Snackbar>
+    </ThemeProvider>
+  );
+}
+
+/** Space plays/pauses; media keys work while the app has focus. */
+function PlayerKeys() {
+  const player = usePlayer();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+      if (e.key === " " && !typing) {
+        e.preventDefault();
+        player.command("toggle");
+      } else if (e.key === "MediaPlayPause") player.command("toggle");
+      else if (e.key === "MediaTrackNext") player.command("next");
+      else if (e.key === "MediaTrackPrevious") player.command("prev");
+      else if (e.key === "MediaStop") player.command("stop");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [player]);
+  return null;
+}

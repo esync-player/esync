@@ -1,0 +1,248 @@
+From eae19b9070e74a634fb54f7569fda8e77a151570 Mon Sep 17 00:00:00 2001
+From: eSync <esync-player@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 07:13:00 +0000
+Subject: [PATCH 4/7] tagcache: in-memory filename index for the on-disk
+ database
+
+Without the RAM cache, every filename lookup (each new file during a
+database update, and the runtime-stats lookup on every track change)
+scanned the whole filename tag file. Build a sorted CRC32 -> offset
+table (8 bytes per track) once the database is ready, from free memory
+only, and binary-search it. Freed on commit and rebuilt afterwards;
+falls back to the old scan whenever it is unavailable.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Vg18xTjQWQ69SQ3jAvE8Tr
+---
+ apps/tagcache.c | 180 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 180 insertions(+)
+
+diff --git a/apps/tagcache.c b/apps/tagcache.c
+index a1a89adc86..4773127380 100644
+--- a/apps/tagcache.c
++++ b/apps/tagcache.c
+@@ -411,6 +411,18 @@ static int processed_dir_count;
+ static volatile int write_lock;
+ static volatile int read_lock;
+ 
++#if !defined(__PCTOOL__) && !defined(APPLICATION) && !defined(PLUGIN)
++#define HAVE_FNIDX
++static void fnidx_free(void);
++static void fnidx_build(void);
++static long fnidx_lookup(int fd, const char *filename);
++static bool fnidx_tried; /* build attempted since the last commit */
++#else
++#define fnidx_free()            do {} while (0)
++#define fnidx_build()           do {} while (0)
++#define fnidx_lookup(fd, name)  (-5L)
++#endif
++
+ static bool delete_entry(long idx_id);
+ 
+ static inline void str_setlen(char *buf, size_t len)
+@@ -680,6 +692,7 @@ static int open_master_fd(struct master_header *hdr, bool write)
+ 
+ static void remove_files(void)
+ {
++    fnidx_free();
+     int i;
+     char buf[MAX_PATH];
+     const int bufsz = sizeof(buf);
+@@ -877,6 +890,147 @@ static long find_entry_ram(const char *filename)
+ }
+ #endif /* defined (HAVE_TC_RAMCACHE) && defined (HAVE_DIRCACHE) */
+ 
++#ifdef HAVE_FNIDX
++/* Filename index: (crc32 of path, offset of its entry in the filename tag
++ * file), sorted by crc. Without it, every lookup by filename when the
++ * database is not in RAM scans the filename tag file entry by entry
++ * (two syscalls per entry); a file that isn't in the database yet always
++ * costs a full scan. That made database updates after adding music, and
++ * the runtime-data lookup on every track change during shuffle, slow on
++ * large libraries. Built once at startup (8 bytes per track) when there is
++ * room without shrinking the audio buffer, and dropped on commit. */
++struct fnidx_entry {
++    uint32_t crc;
++    int32_t pos;
++};
++static int fnidx_handle;
++static int fnidx_count;
++
++static int fnidx_cmp(const void *a, const void *b)
++{
++    uint32_t x = ((const struct fnidx_entry *)a)->crc;
++    uint32_t y = ((const struct fnidx_entry *)b)->crc;
++    return x < y ? -1 : (x > y);
++}
++
++static void fnidx_free(void)
++{
++    if (fnidx_handle > 0)
++        fnidx_handle = core_free(fnidx_handle);
++    fnidx_count = 0;
++    fnidx_tried = false;
++}
++
++static void fnidx_build(void)
++{
++    struct tagcache_header tch;
++    struct tagfile_entry tfe;
++    static char name[TAGCACHE_BUFSZ];
++
++    if (fnidx_handle > 0)
++        return;
++
++    int fd = open_tag_fd(&tch, tag_filename, false);
++    if (fd < 0)
++        return;
++
++    size_t size = MAX(tch.entry_count, 1) * sizeof(struct fnidx_entry);
++    /* Only use free memory: never shrink (and so restart) playback. */
++    if (core_allocatable() < size + 64 * 1024)
++    {
++        close(fd);
++        return;
++    }
++    int handle = core_alloc(size);
++    if (handle <= 0)
++    {
++        close(fd);
++        return;
++    }
++
++    int n = 0;
++    off_t pos = sizeof(struct tagcache_header);
++    while (n < tch.entry_count)
++    {
++        if (read_tagfile_entry(fd, &tfe) != sizeof tfe ||
++            tfe.tag_length <= 0 || tfe.tag_length > (int32_t)sizeof name ||
++            read(fd, name, tfe.tag_length) != tfe.tag_length)
++            break;
++        name[tfe.tag_length - 1] = '\0';
++        struct fnidx_entry *e = core_get_data(handle);
++        e[n].crc = crc_32(name, strlen(name), 0xffffffff);
++        e[n].pos = pos;
++        n++;
++        pos += sizeof tfe + tfe.tag_length;
++        if ((n & 255) == 0)
++            yield();
++    }
++    close(fd);
++
++    if (n != tch.entry_count)
++    {
++        /* Unexpected layout: fall back to scanning. */
++        core_free(handle);
++        return;
++    }
++
++    core_pin(handle);
++    qsort(core_get_data(handle), n, sizeof(struct fnidx_entry), fnidx_cmp);
++    core_unpin(handle);
++    fnidx_handle = handle;
++    fnidx_count = n;
++    logf("tagcache: filename index, %d entries", n);
++}
++
++/* idx_id of filename, -4 if it's not in the database, or -5 if the index
++ * isn't available (caller falls back to scanning). */
++static long fnidx_lookup(int fd, const char *filename)
++{
++    struct tagfile_entry tfe;
++    static char name[TAGCACHE_BUFSZ];
++
++    if (fnidx_handle <= 0 || fd < 0)
++        return -5;
++
++    long len = strlen(filename);
++    uint32_t crc = crc_32(filename, len, 0xffffffff);
++
++    /* lower bound */
++    int lo = 0, hi = fnidx_count;
++    while (lo < hi)
++    {
++        int mid = (lo + hi) / 2;
++        if (((struct fnidx_entry *)core_get_data(fnidx_handle))[mid].crc < crc)
++            lo = mid + 1;
++        else
++            hi = mid;
++    }
++
++    /* File I/O can yield, and a commit (in the tagcache thread) frees the
++     * index, so re-check the handle after every read. */
++    const int handle = fnidx_handle;
++    for (; lo < fnidx_count; lo++)
++    {
++        struct fnidx_entry e =
++            ((struct fnidx_entry *)core_get_data(handle))[lo];
++        if (e.crc != crc)
++            break;
++        if (lseek(fd, e.pos, SEEK_SET) != e.pos ||
++            read_tagfile_entry(fd, &tfe) != sizeof tfe ||
++            fnidx_handle != handle)
++            return -5;
++        if (tfe.tag_length != len + 1)
++            continue;
++        if (read(fd, name, tfe.tag_length) != tfe.tag_length ||
++            fnidx_handle != handle)
++            return -5;
++        if (!memcmp(name, filename, len + 1))
++            return tfe.idx_id;
++    }
++    return -4;
++}
++#endif /* HAVE_FNIDX */
++
+ static long find_entry_disk(const char *filename_raw, bool localfd)
+ {
+     struct tagfile_entry tfe;
+@@ -914,6 +1068,15 @@ static long find_entry_disk(const char *filename_raw, bool localfd)
+             return -1;
+     }
+ 
++    idx = fnidx_lookup(fd, filename);
++    if (idx != -5)
++    {
++        if (fd != filenametag_fd || localfd)
++            close(fd);
++        return idx;
++    }
++    idx = -1;
++
+     check_again:
+ 
+     if (last_pos > 0) /* pos gets cached to prevent reading from beginning */
+@@ -3470,6 +3633,9 @@ static int build_index(int index_type, struct tagcache_header *h, int tmpfd)
+ 
+ static bool commit(void)
+ {
++    /* The filename tag file is about to be rewritten. */
++    fnidx_free();
++
+     struct tagcache_header tch;
+     struct master_header   tcmh;
+     int i, len, rc;
+@@ -5470,6 +5636,20 @@ static void tagcache_thread(void)
+     {
+         run_command_queue(false);
+ 
++#ifdef HAVE_FNIDX
++        /* Index filenames for fast lookups when the database is on disk
++         * (once at startup and once after each commit). */
++        if (!fnidx_tried && tc_stat.ready && tc_stat.commit_step == 0
++#ifdef HAVE_TC_RAMCACHE
++            && !tc_stat.ramcache
++#endif
++           )
++        {
++            fnidx_tried = true;
++            fnidx_build();
++        }
++#endif
++
+         queue_wait_w_tmo(&tagcache_queue, &ev, HZ);
+ 
+         switch (ev.id)
+-- 
+2.53.0
+

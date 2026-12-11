@@ -1,0 +1,166 @@
+import { Card, CardContent, FormControlLabel, Stack, Switch, MenuItem, TextField, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
+import type { ThemePref } from "../App";
+import { useEffect, useState } from "react";
+import { Alert, Button } from "@mui/material";
+import { api } from "../api";
+import FolderField from "../components/FolderField";
+import { Settings } from "../api";
+import { AboutSection } from "../components/Updates";
+
+export default function SettingsPage({ settings, onChange, themePref, onThemeChange }: {
+  settings: Settings;
+  onChange: (s: Settings) => void;
+  themePref: ThemePref;
+  onThemeChange: (p: ThemePref) => void;
+}) {
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => onChange({ ...settings, [k]: v });
+  return (
+    <Stack spacing={3} sx={{ maxWidth: 760 }}>
+      <Typography variant="h4">Settings</Typography>
+
+      <Section title="Appearance">
+        <ToggleButtonGroup exclusive value={themePref} onChange={(_, v) => v && onThemeChange(v)} aria-label="Theme" size="small">
+          <ToggleButton value="light" sx={{ px: 3 }}>Light</ToggleButton>
+          <ToggleButton value="dark" sx={{ px: 3 }}>Dark</ToggleButton>
+          <ToggleButton value="system" sx={{ px: 3 }}>{navigator.userAgent.includes("Mac") ? "Match macOS" : "Match Windows"}</ToggleButton>
+        </ToggleButtonGroup>
+      </Section>
+
+      <Section title="Library">
+        <FolderField label="Music library folder" value={settings.library_root} onChange={(v) => set("library_root", v)}
+          helperText="Everything in here is mirrored to the iPod's Music folder." />
+        <Toggle label="I have an iPod running Rockbox (shows the Device, Sync and Themes pages)" checked={settings.ipod} onChange={(v) => set("ipod", v)} />
+        <Toggle label="Remove songs from the iPod when they're deleted from the library" checked={settings.delete_removed} onChange={(v) => set("delete_removed", v)} />
+        <Toggle label="Verify every copy with a checksum (slower)" checked={settings.verify_hash} onChange={(v) => set("verify_hash", v)} />
+        <Toggle label="Update the Rockbox database after each sync (keeps play counts and ratings)" checked={settings.rebuild_database} onChange={(v) => set("rebuild_database", v)} />
+        <TextField type="number" label="Copy at most this many GB per sync (0 = no limit)" value={settings.batch_gb ?? 0}
+          onChange={(e) => set("batch_gb", Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+          helperText="Big syncs run in smaller batches. Whatever is left is copied by the next sync." sx={{ maxWidth: 360 }} />
+      </Section>
+
+      <Section title="Album art">
+        <Toggle label="Add cover art for Rockbox (cover.jpg in each album folder)" checked={settings.art_enabled} onChange={(v) => set("art_enabled", v)} />
+        {settings.art_enabled && (
+          <TextField select label="Cover size" value={settings.art_max_size} onChange={(e) => set("art_max_size", Number(e.target.value))}
+            helperText="Covers are saved as baseline JPEGs, the only kind Rockbox can show. Your library files aren't changed." sx={{ maxWidth: 360 }}>
+            {[200, 250, 300, 400, 500].map((n) => <MenuItem key={n} value={n}>{n} × {n}{n === 300 ? " (recommended)" : ""}</MenuItem>)}
+          </TextField>
+        )}
+      </Section>
+
+      <Section title="Transcoding">
+        <TextField select label="iPod copy format" value={settings.transcode} onChange={(e) => set("transcode", e.target.value as Settings["transcode"])} sx={{ maxWidth: 420 }}
+          helperText={TRANSCODE_HELP[settings.transcode]}>
+          <MenuItem value="off">Original files (no conversion)</MenuItem>
+          <MenuItem value="flac_cd">CD-quality FLAC (16-bit / 44.1 kHz)</MenuItem>
+          <MenuItem value="mp3">MP3 V0 (portable)</MenuItem>
+          <MenuItem value="opus">Opus 160 kbps (portable)</MenuItem>
+        </TextField>
+        {settings.transcode !== "off" && <FfmpegStatus />}
+      </Section>
+
+      <Section title="Playlists and ratings">
+        <FolderField label="Playlist folder" value={settings.extra_playlist_dir} onChange={(v) => set("extra_playlist_dir", v)}
+          helperText="Your playlists are .m3u8 files here. Any .m3u or .m3u8 file you put here is a playlist too." />
+        <Toggle label="Sync star ratings and play counts both ways with the iPod" checked={settings.sync_ratings} onChange={(v) => set("sync_ratings", v)} />
+      </Section>
+
+      <Section title="Winamp (optional)">
+        <Typography variant="body2" color="text.secondary">
+          Your ratings, play counts and playlists are kept here, so Winamp isn't needed. If you also use Winamp, you can bring its
+          ratings and playlists in, or keep it up to date with yours.
+        </Typography>
+        <FolderField label="Winamp playlist folder" value={settings.winamp_dir} onChange={(v) => set("winamp_dir", v)}
+          helperText="Usually %APPDATA%\Winamp\Plugins\ml\playlists. Its library is in the folder above it." />
+        <WinampImport />
+        <Toggle label="Keep Winamp updated with my ratings and play counts" checked={settings.winamp_export} onChange={(v) => set("winamp_export", v)} />
+      </Section>
+
+      <Section title="About and updates">
+        <AboutSection />
+      </Section>
+    </Stack>
+  );
+}
+
+const TRANSCODE_HELP: Record<Settings["transcode"], string> = {
+  off: "Files are copied exactly as they are in your library.",
+  flac_cd: "Hi-res FLAC is converted to CD quality, which the iPod's DAC can fully play. It usually saves half the space or more. CD-quality files and MP3s are copied as is.",
+  mp3: "Lossless files become MP3s at about 245 kbps. Files that are already lossy are copied as is.",
+  opus: "Lossless files become Opus at 160 kbps, the smallest option with very good quality. Files that are already lossy are copied as is.",
+};
+
+function FfmpegStatus() {
+  const [path, setPath] = useState<string | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const install = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setPath(await api.installFfmpeg());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  // Install automatically the first time a conversion format is chosen.
+  useEffect(() => {
+    api.ffmpegStatus().then((p) => {
+      setPath(p);
+      if (!p) install();
+    }).catch(() => setPath(null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  if (path === undefined) return null;
+  if (path) return <Alert severity="success">ffmpeg is installed and ready.</Alert>;
+  if (busy) return <Alert severity="info">Installing ffmpeg for you. This takes about a minute.</Alert>;
+  return (
+    <Alert severity="warning" action={<Button color="inherit" onClick={install}>Try again</Button>}>
+      ffmpeg couldn't be installed automatically.{error && ` ${error}`}
+    </Alert>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <Card sx={{ bgcolor: "background.paper" }}>
+      <CardContent>
+        <Typography variant="h6" sx={{ mb: 2 }}>{title}</Typography>
+        <Stack spacing={2}>{children}</Stack>
+      </CardContent>
+    </Card>
+  );
+}
+
+function WinampImport() {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const run = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await api.winampImport();
+      const kept = r.playlists_kept ? ` (${r.playlists_kept} you already had were left alone)` : "";
+      setMsg({ ok: true, text: `Brought in ${r.ratings} rating(s), ${r.plays} play count(s) and ${r.playlists} playlist(s)${kept}.` });
+    } catch (e) {
+      setMsg({ ok: false, text: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Stack spacing={1} alignItems="flex-start">
+      <Button variant="outlined" onClick={run} disabled={busy}>{busy ? "Importing…" : "Import from Winamp"}</Button>
+      <Typography variant="caption" color="text.secondary">
+        Winamp's ratings replace these where Winamp's were changed more recently, play counts keep the higher number, and playlists you don't have yet are copied in.
+      </Typography>
+      {msg && <Alert severity={msg.ok ? "success" : "warning"}>{msg.text}</Alert>}
+    </Stack>
+  );
+}
+
+function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return <FormControlLabel control={<Switch checked={checked} onChange={(e) => onChange(e.target.checked)} />} label={label} />;
+}

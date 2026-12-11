@@ -1,0 +1,205 @@
+From bd8baf9025e4697c7d3be8903363a50ec4540606 Mon Sep 17 00:00:00 2001
+From: eSync <esync-player@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 06:41:11 +0000
+Subject: [PATCH 2/7] Don't panic when the audio buffer can't be allocated
+
+A database commit took all free memory with core_alloc_maximum() and
+kept it locked, so pressing play during an update made
+audio_reset_buffer() panic with OOM. Large libraries also starved the
+audio buffer when the database was loaded into RAM.
+
+- tagcache: give TAGCACHE_AUDIO_RESERVE (MEMORYSIZE/8 MB) back from the
+  commit buffer, which also drops the core_alloc_maximum() lock.
+- tagcache: skip Load to RAM when the database would take more than a
+  quarter of RAM (tc_stat.ramcache_too_big).
+- playback: audio_reset_buffer() checks it got at least the PCM buffer,
+  scratch and reserve, and refuses to play instead of panicking; the
+  WPS tells the user once.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Vg18xTjQWQ69SQ3jAvE8Tr
+---
+ apps/gui/wps.c  |  5 +++++
+ apps/playback.c | 46 +++++++++++++++++++++++++++++++++++++++-------
+ apps/playback.h |  2 ++
+ apps/tagcache.c | 28 ++++++++++++++++++++++++++++
+ apps/tagcache.h |  1 +
+ 5 files changed, 75 insertions(+), 7 deletions(-)
+
+diff --git a/apps/gui/wps.c b/apps/gui/wps.c
+index 12fda68824..f0e50fa463 100644
+--- a/apps/gui/wps.c
++++ b/apps/gui/wps.c
+@@ -802,7 +802,12 @@ long gui_wps_show(void)
+         /* Exit if audio has stopped playing. This happens e.g. at end of
+            playlist or if using the sleep timer. */
+         if (!(audio_status() & AUDIO_STATUS_PLAY))
++        {
+             exit = true;
++            if (audio_take_buffer_oom())
++                splash(HZ*3, "Not enough memory to play right now. "
++                             "Wait for the database update to finish.");
++        }
+ #ifdef HAVE_TOUCHSCREEN
+         if (button == ACTION_TOUCHSCREEN)
+             button = skintouch_to_wps();
+diff --git a/apps/playback.c b/apps/playback.c
+index ead1bd8f18..0fad88a4fc 100644
+--- a/apps/playback.c
++++ b/apps/playback.c
+@@ -1071,7 +1071,27 @@ static struct buflib_callbacks ops = {
+     .shrink_callback = shrink_callback,
+ };
+ 
+-static void audio_reset_buffer(void)
++/* Set when playback had to be refused because no usable audio buffer could
++ * be allocated (e.g. a database commit is holding most of RAM). The UI
++ * reports it once via audio_take_buffer_oom() instead of the old panic. */
++static volatile bool audio_buffer_oom = false;
++
++bool audio_take_buffer_oom(void)
++{
++    bool oom = audio_buffer_oom;
++    audio_buffer_oom = false;
++    return oom;
++}
++
++/* Smallest buffer audio_reset_buffer_noalloc() can lay out without
++ * corrupting memory: PCM buffer + scratch + the buffering reserve. */
++static size_t audio_min_buffer_size(void)
++{
++    return ALIGN_UP(pcmbuf_size_reqd(), sizeof (intptr_t)) +
++           scratch_mem_size() + AUDIO_BUFFER_RESERVE;
++}
++
++static bool audio_reset_buffer(void)
+ {
+     if (audiobuf_handle > 0)
+     {
+@@ -1082,12 +1102,23 @@ static void audio_reset_buffer(void)
+         talk_buffer_set_policy(TALK_BUFFER_LOOSE); /* back off voice buffer */
+     audiobuf_handle = core_alloc_maximum(&filebuflen, &ops);
+ 
+-    if (audiobuf_handle > 0)
++    if (audiobuf_handle > 0 && filebuflen >= audio_min_buffer_size())
++    {
+         audio_reset_buffer_noalloc(core_get_data(audiobuf_handle));
+-    else
+-    /* someone is abusing core_alloc_maximum(). Fix this evil guy instead of
+-     * trying to handle OOM without hope */
+-        panicf("%s(): OOM!\n", __func__);
++        return true;
++    }
++
++    /* Not enough memory right now (something else holds it, such as a
++     * database commit). Refuse to play rather than panic; the user can try
++     * again once the memory is released. */
++    logf("%s(): OOM (%zu < %zu)", __func__, filebuflen,
++         audio_min_buffer_size());
++    if (audiobuf_handle > 0)
++        audiobuf_handle = core_free(audiobuf_handle);
++    filebuflen = 0;
++    buffer_state = AUDIOBUF_STATE_TRASHED;
++    audio_buffer_oom = true;
++    return false;
+ }
+ 
+ /* Set the buffer margin to begin rebuffering when 'seconds' from empty */
+@@ -2475,7 +2506,8 @@ static int audio_fill_file_buffer(void)
+     if (buffer_state != AUDIOBUF_STATE_INITIALIZED ||
+         !pcmbuf_is_same_size())
+     {
+-        audio_reset_buffer();
++        if (!audio_reset_buffer())
++            return LOAD_TRACK_ERR_FAILED;
+     }
+ 
+     logf("Starting buffer fill");
+diff --git a/apps/playback.h b/apps/playback.h
+index 46bedf5111..58b9728db1 100644
+--- a/apps/playback.h
++++ b/apps/playback.h
+@@ -75,6 +75,8 @@ struct bufopen_bitmap_data {
+ unsigned int audio_track_count(void);
+ long audio_filebufused(void);
+ void audio_pre_ff_rewind(void);
++/* True (once) if playback was refused for lack of an audio buffer. */
++bool audio_take_buffer_oom(void);
+ void audio_skip(int direction);
+ 
+ void audio_set_cuesheet(bool enable);
+diff --git a/apps/tagcache.c b/apps/tagcache.c
+index 9025a667a9..965f038fa2 100644
+--- a/apps/tagcache.c
++++ b/apps/tagcache.c
+@@ -772,6 +772,11 @@ static bool do_timed_yield(void)
+ }
+ #endif /* __PCTOOL__ */
+ 
++#ifndef __PCTOOL__
++/* Memory a database commit leaves free for the audio buffer. */
++#define TAGCACHE_AUDIO_RESERVE  ((size_t)MAX(MEMORYSIZE / 8, 1) * 1024 * 1024)
++#endif
++
+ static void allocate_tempbuf(void)
+ {
+     /* Yeah, malloc would be really nice now :) */
+@@ -790,6 +795,15 @@ static void allocate_tempbuf(void)
+     if (tempbuf_handle > 0)
+     {
+         tempbuf = core_get_data(tempbuf_handle);
++        /* Hand some memory back so playback can still get an audio buffer
++         * while a long commit runs. Taking everything here is what made
++         * pressing play during a database update panic with OOM.
++         * Shrinking also drops the lock core_alloc_maximum() took. */
++        if (size > 2 * TAGCACHE_AUDIO_RESERVE &&
++            core_shrink(tempbuf_handle, tempbuf, size - TAGCACHE_AUDIO_RESERVE))
++        {
++            size -= TAGCACHE_AUDIO_RESERVE;
++        }
+         tempbuf_size = size;
+     }
+ #endif /* __PCTOOL__ */
+@@ -4345,6 +4359,9 @@ static struct buflib_callbacks ops = {
+     .shrink_callback = NULL,
+ };
+ 
++/* Largest database (plus dircache refs) we are willing to keep in RAM. */
++#define TAGCACHE_RAMCACHE_MAX  ((size_t)MEMORYSIZE * 1024 * 1024 / 4)
++
+ static bool allocate_tagcache(void)
+ {
+     tc_stat.ramcache_allocated = 0;
+@@ -4369,6 +4386,17 @@ static bool allocate_tagcache(void)
+     alloc_size += tcmh.tch.entry_count*sizeof(struct dircache_fileref);
+ #endif
+ 
++    /* A database bigger than a quarter of RAM stays on disk: loading it
++     * would starve the audio buffer (and could make playback fail). */
++    if (alloc_size > TAGCACHE_RAMCACHE_MAX)
++    {
++        logf("tagcache: %lu bytes is too big for RAM, staying on disk",
++             (unsigned long)alloc_size);
++        tc_stat.ramcache_too_big = true;
++        return false;
++    }
++    tc_stat.ramcache_too_big = false;
++
+     int handle = core_alloc_ex(alloc_size, &ops);
+     if (handle <= 0)
+         return false;
+diff --git a/apps/tagcache.h b/apps/tagcache.h
+index 6a16829d4d..29ad8bd0d8 100644
+--- a/apps/tagcache.h
++++ b/apps/tagcache.h
+@@ -83,6 +83,7 @@ struct tagcache_stat {
+     bool readyvalid;         /* Has tagcache ready status been ascertained */
+     bool ready;              /* Is tagcache ready to be used? */
+     bool ramcache;           /* Is tagcache loaded in ram? */
++    bool ramcache_too_big;   /* Load to RAM refused: database too large */
+     bool commit_delayed;     /* Has commit been delayed until next reboot? */
+     bool econ;               /* Is endianess correction enabled? */
+     volatile bool syncscreen;/* Synchronous operation with debug screen? */
+-- 
+2.53.0
+

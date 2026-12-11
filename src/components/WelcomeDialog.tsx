@@ -1,0 +1,36 @@
+// First run: where the music is, whether there's an iPod, and what the DJ needs.
+import { useState } from "react";
+import { Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Stack, Switch, Typography } from "@mui/material";
+import FolderField from "./FolderField";
+import { Settings } from "../api";
+
+export default function WelcomeDialog({ settings, onDone }: { settings: Settings; onDone: (s: Settings, goToDj: boolean) => void }) {
+  const [library, setLibrary] = useState(settings.library_root);
+  const [ipod, setIpod] = useState(settings.ipod);
+  const finish = (goToDj: boolean) => onDone({ ...settings, library_root: library, ipod, welcomed: true }, goToDj);
+  return (
+    <Dialog open maxWidth="sm" fullWidth>
+      <DialogTitle sx={{ fontWeight: 700 }}>Welcome to eSync</DialogTitle>
+      <DialogContent>
+        <Stack spacing={2.5} sx={{ mt: 0.5 }}>
+          <Typography variant="body2" color="text.secondary">
+            eSync plays and organizes the music files on your computer, and its DJ builds shows from your own songs. Everything stays on
+            your computer.
+          </Typography>
+          <FolderField label="Where is your music?" value={library} onChange={setLibrary}
+            helperText="The folder that holds your songs (subfolders included). You can change it later in Settings." />
+          <FormControlLabel control={<Switch checked={ipod} onChange={(e) => setIpod(e.target.checked)} />}
+            label="I have an iPod running Rockbox to sync" />
+          <Typography variant="body2" color="text.secondary">
+            The DJ talks between sets once its voice is set up: a one-time free download on the DJ page. Star ratings in the Library help it
+            learn your favorites.
+          </Typography>
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button onClick={() => finish(false)} disabled={!library.trim()}>Go to my library</Button>
+        <Button variant="contained" onClick={() => finish(true)} disabled={!library.trim()}>Set up the DJ</Button>
+      </DialogActions>
+    </Dialog>
+  );
+}

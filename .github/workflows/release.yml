@@ -1,0 +1,314 @@
+# Builds the Windows installer (and, when asked, the Mac app) for eSync, and
+# on main publishes it as an update that the installed app picks up by itself.
+#
+# Every build on main gets the next version number (1.0.<run number> in the
+# public project, 0.2.<run number> elsewhere), is
+# signed with the updater key (the TAURI_SIGNING_PRIVATE_KEY secret), and goes
+# to two places:
+#  - the app-updates branch (latest.json + rockbox-sync-setup.exe), which the
+#    app reads through the GitHub API with the PC's Git sign-in, and
+#  - a GitHub release, to download the installer by hand.
+# Pull requests build the installer too, as a check, but never publish it.
+#
+# Every installer carries the newest iPod firmware from the firmware-builds
+# branch, so a computer that isn't signed in to GitHub can still install it.
+#
+# The Mac build (an Apple silicon .dmg) runs on GitHub's Mac machines, which
+# use up a private repository's free Actions minutes ten times as fast, so
+# while the repository is private it only runs when asked: from the Actions
+# tab (Run workflow), for a pull request labelled "mac", or for a merge whose
+# message contains "[mac]". If the repository is public it runs every time.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "firmware/**"
+      - "**.md"
+      - ".github/workflows/firmware.yml"
+  pull_request:
+    # "labeled": adding the "mac" label starts the Mac build.
+    types: [opened, synchronize, reopened, labeled]
+    paths-ignore:
+      - "firmware/**"
+      - "**.md"
+      - ".github/workflows/firmware.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    env:
+      PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+
+      - name: Set the version
+        id: ver
+        run: |
+          v="${{ github.repository == 'esync-player/esync' && '1.0' || '0.2' }}.${{ github.run_number }}"
+          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$v';fs.writeFileSync(f,JSON.stringify(c,null,2))"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Put the newest firmware inside the installer
+        run: |
+          git fetch -q --depth 1 origin firmware-builds || { echo "::warning::No firmware-builds branch; the installer carries no firmware."; exit 0; }
+          for f in $(git ls-tree --name-only FETCH_HEAD); do
+            case "$f" in *.zip|*.txt) git cat-file blob "FETCH_HEAD:$f" > "src-tauri/firmware-bundled/$f" ;; esac
+          done
+          ls -l src-tauri/firmware-bundled
+
+      - run: npm ci --no-fund --no-audit
+
+      - name: Build the installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            npx tauri build
+          elif [ "$PUBLISH" = "true" ]; then
+            echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is missing, so this build can't be published as an update."
+            exit 1
+          else
+            # No key (e.g. a pull request from a fork): check the build only.
+            npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          fi
+
+      - name: Collect the installer
+        run: |
+          mkdir out
+          exe=$(ls target/release/bundle/nsis/*-setup.exe | head -1)
+          cp "$exe" out/rockbox-sync-setup.exe
+          if [ -f "$exe.sig" ]; then cp "$exe.sig" out/rockbox-sync-setup.exe.sig; fi
+          ls -l out
+
+      # The app was renamed from Rockbox Sync to eSync. Fake an old install
+      # on this (throwaway) runner, run the installer the way the app's
+      # updater does, and check the old copy, shortcuts and Apps entry are
+      # gone and eSync shortcuts are there.
+      - name: Check the update from Rockbox Sync
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $old = Join-Path $env:LOCALAPPDATA "Rockbox Sync"
+          $new = Join-Path $env:LOCALAPPDATA "eSync"
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Rockbox Sync"
+          $programs = [Environment]::GetFolderPath("Programs")
+          $desktop = [Environment]::GetFolderPath("Desktop")
+          New-Item -ItemType Directory -Force $old | Out-Null
+          Set-Content "$old\rockbox-sync.exe" "old"
+          Set-Content "$old\uninstall.exe" "old"
+          New-Item -Force $key | Out-Null
+          Set-ItemProperty $key UninstallString "`"$old\uninstall.exe`""
+          Set-ItemProperty $key MainBinaryName "rockbox-sync.exe"
+          Set-ItemProperty $key DisplayVersion "0.2.1"
+          New-Item -Force "HKCU:\Software\Rockbox Sync\Rockbox Sync" | Out-Null
+          $sh = New-Object -ComObject WScript.Shell
+          foreach ($d in @($programs, $desktop)) {
+            $l = $sh.CreateShortcut("$d\Rockbox Sync.lnk"); $l.TargetPath = "$old\rockbox-sync.exe"; $l.Save()
+          }
+          $p = Start-Process -FilePath "out\rockbox-sync-setup.exe" -ArgumentList "/S", "/UPDATE" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exited with $($p.ExitCode)" }
+          $bad = @()
+          if (-not (Test-Path "$new\rockbox-sync.exe")) { $bad += "eSync wasn't installed to $new" }
+          if (Test-Path $old) { $bad += "the old folder is still there" }
+          if (Test-Path $key) { $bad += "the old Apps entry is still there" }
+          if (Test-Path "HKCU:\Software\Rockbox Sync") { $bad += "the old install-location key is still there" }
+          foreach ($d in @($programs, $desktop)) {
+            if (Test-Path "$d\Rockbox Sync.lnk") { $bad += "old shortcut left in $d" }
+            if (-not (Test-Path "$d\eSync.lnk")) { $bad += "no eSync shortcut in $d" }
+            elseif ($sh.CreateShortcut("$d\eSync.lnk").TargetPath -ne "$new\rockbox-sync.exe") { $bad += "eSync shortcut in $d points at $($sh.CreateShortcut("$d\eSync.lnk").TargetPath)" }
+          }
+          if ($bad) { $bad | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
+          Write-Host "Update from Rockbox Sync works: old copy removed, eSync shortcuts in place."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rockbox-sync-${{ steps.ver.outputs.version }}
+          path: out/
+          retention-days: 30
+
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+
+
+  mac:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      !github.event.repository.private ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'mac')) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[mac]'))
+    runs-on: macos-latest
+    env:
+      PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-mac
+
+      - name: Set the version
+        id: ver
+        run: |
+          v="${{ github.repository == 'esync-player/esync' && '1.0' || '0.2' }}.${{ github.run_number }}"
+          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$v';fs.writeFileSync(f,JSON.stringify(c,null,2))"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Put the newest firmware inside the installer
+        run: |
+          git fetch -q --depth 1 origin firmware-builds || { echo "::warning::No firmware-builds branch; the installer carries no firmware."; exit 0; }
+          for f in $(git ls-tree --name-only FETCH_HEAD); do
+            case "$f" in *.zip|*.txt) git cat-file blob "FETCH_HEAD:$f" > "src-tauri/firmware-bundled/$f" ;; esac
+          done
+          ls -l src-tauri/firmware-bundled
+
+      - run: npm ci --no-fund --no-audit
+
+      - name: Test the Mac parts
+        run: cargo test -q -p rbsync_player -p rbsync_core
+
+      # Not signed with an Apple Developer ID (that needs a paid account), only
+      # "ad-hoc" signed, so the first launch needs Open Anyway in System Settings.
+      - name: Build the app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            npx tauri build
+          elif [ "$PUBLISH" = "true" ]; then
+            echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is missing, so this build can't be published as an update."
+            exit 1
+          else
+            npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          fi
+
+      - name: Collect the app
+        run: |
+          mkdir out
+          cp target/release/bundle/dmg/*.dmg out/rockbox-sync-mac.dmg
+          tgz=$(ls target/release/bundle/macos/*.app.tar.gz 2>/dev/null | head -1 || true)
+          if [ -n "$tgz" ]; then
+            cp "$tgz" out/rockbox-sync-mac.app.tar.gz
+            cp "$tgz.sig" out/rockbox-sync-mac.app.tar.gz.sig
+          fi
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rockbox-sync-mac-${{ steps.ver.outputs.version }}
+          path: out/
+          retention-days: 30
+
+  # Only reviewed code on main reaches the installed app. A Mac build is
+  # optional.
+  publish:
+    needs: [build, mac]
+    if: always() && needs.build.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rockbox-sync-${{ needs.build.outputs.version }}
+          path: out
+
+      - uses: actions/download-artifact@v4
+        if: needs.mac.result == 'success'
+        with:
+          name: rockbox-sync-mac-${{ needs.build.outputs.version }}
+          path: out
+
+      - name: Write the update feed
+        run: |
+          cd out
+          test -s rockbox-sync-setup.exe.sig
+          notes=$(printf '%s' "$COMMIT_MESSAGE" | head -1)
+          [ -n "$notes" ] || notes="Built from ${GITHUB_SHA::10} on main."
+          jq -n \
+            --arg v "$VERSION" \
+            --arg notes "$notes" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg sig "$(cat rockbox-sync-setup.exe.sig)" \
+            --arg url "https://api.github.com/repos/${GITHUB_REPOSITORY}/contents/rockbox-sync-setup.exe?ref=app-updates" \
+            '{version: $v, notes: $notes, pub_date: $date, platforms: {"windows-x86_64": {signature: $sig, url: $url}}}' > latest.json
+          # The Mac app, when this run built one. Without it the feed has no Mac
+          # entry, and Macs see no update until the next Mac build.
+          if [ -s rockbox-sync-mac.app.tar.gz.sig ]; then
+            jq --arg sig "$(cat rockbox-sync-mac.app.tar.gz.sig)" \
+               --arg url "https://api.github.com/repos/${GITHUB_REPOSITORY}/contents/rockbox-sync-mac.app.tar.gz?ref=app-updates" \
+               '.platforms["darwin-aarch64"] = {signature: $sig, url: $url}' latest.json > l && mv l latest.json
+          fi
+          cat latest.json
+
+      - name: Push to the app-updates branch
+        run: |
+          # A re-run of an older build must not replace a newer update.
+          live=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github.raw" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/contents/latest.json?ref=app-updates" | jq -r '.version // empty' || true)
+          if [ -n "$live" ] && [ "$live" != "$VERSION" ] && [ "$(printf '%s\n%s\n' "$live" "$VERSION" | sort -V | tail -1)" = "$live" ]; then
+            echo "::warning::app-updates already has ${live}, newer than ${VERSION}; leaving it."
+            exit 0
+          fi
+          cd out
+          cat > README.md <<MD
+          eSync ${VERSION}, built by the Release workflow from ${GITHUB_SHA}.
+          The installed app updates itself from here. To install by hand, run rockbox-sync-setup.exe.
+          MD
+          git init -q -b app-updates
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "eSync ${VERSION}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" app-updates
+
+      - name: Create the release
+        run: |
+          cp out/rockbox-sync-setup.exe "out/eSync-${VERSION}-setup.exe"
+          files=("out/eSync-${VERSION}-setup.exe")
+          if [ "${{ needs.mac.result }}" = "success" ] && [ -f out/rockbox-sync-mac.dmg ]; then
+            cp out/rockbox-sync-mac.dmg "out/eSync-${VERSION}-mac.dmg"
+            files+=("out/eSync-${VERSION}-mac.dmg")
+          fi
+          # A re-run (e.g. after the Mac job waited for a machine) adds its
+          # files to the release the first run made.
+          if gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "v${VERSION}" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "v${VERSION}" "${files[@]}" \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "eSync ${VERSION}" --notes "Built from ${GITHUB_SHA::10} on main. The installed app updates itself; this download is for a fresh install."
+          fi

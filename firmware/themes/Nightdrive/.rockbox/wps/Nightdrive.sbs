@@ -1,0 +1,17 @@
+# Nightdrive: synthwave
+%wd
+%Fl(2,18-URWGothic-Demi.fnt,128)
+%Fl(3,16-URWGothic-Book.fnt,96)
+%V(0,0,320,34,-)
+%dr(0,0,-,-,150a30)
+%dr(40,30,240,2,ff3ea5)
+%dr(40,32,240,1,2de2e6)
+%V(48,6,224,22,2)
+%Vf(ff3ea5)
+%Vb(150a30)
+%ac%s%?if(%cs,=,2)<Now Playing|%?Lt<%Lt|Rockbox>>
+%V(256,8,60,18,3)
+%Vf(2de2e6)
+%Vb(150a30)
+%ar%cH:%cM
+%Vi(-,8,40,306,-,1)

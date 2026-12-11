@@ -1,0 +1,4 @@
+themes/_fonts/
+themes/shots/
+# Theme fonts are committed so each theme is complete; only the shared build folder is ignored.
+out/

@@ -1,0 +1,55 @@
+# Material - Material Design 3 inspired status bar + skinned list (320x240, dark)
+# Palette: surface 141218, on-surface e6e0e9, on-surface-variant cac4d0,
+#          primary d0bcff, secondary-container 4a4458, outline 938f99
+%wd
+%Fl(2,14-Roboto.fnt,96)
+%Fl(3,20-Roboto.fnt,128)
+%Fl(4,18-Roboto.fnt,256)
+%xl(P,play.bmp,0,0)
+%xl(S,pause.bmp,0,0)
+%xl(H,pill.bmp,0,0)
+#
+# Status strip: everything right-aligned (top-left corner kept clear)
+%V(0,0,-,46,-)
+%dr(0,0,-,-,141218)
+%V(-150,2,56,16,2)
+%Vf(cac4d0)
+%Vb(141218)
+%ar%?cf<%cH:%cM|%cl:%cM>
+%V(-86,4,12,12,-)
+%?mp<|%xd(P)|%xd(S)|%xd(P)|%xd(P)>
+%V(-68,2,36,16,2)
+%Vf(cac4d0)
+%Vb(141218)
+%ar%bl%%
+%V(-28,6,22,9,-)
+%dr(0,0,19,9,cac4d0)
+%dr(1,1,17,7,141218)
+%dr(19,2,2,5,cac4d0)
+%V(-26,8,15,5,-)
+%Vf(cac4d0)
+%Vb(141218)
+%bl(0,0,15,5,noborder)
+#
+# Top app bar title (left aligned)
+%V(48,18,224,26,3)
+%Vf(e6e0e9)
+%Vb(141218)
+%ac%s%?if(%cs,=,2)<Now Playing|%?Lt<%Lt|Rockbox>>
+#
+# Scrollbar (only when the list is longer than the screen)
+%V(314,50,3,186,-)
+%Vf(938f99)
+%Vb(141218)
+%?LB<%LB(0,0,3,186,vertical,noborder)>
+#
+# List: each row is drawn by the "item" viewports below
+%Vi(-,0,48,312,-,4)
+%Lb(item,312,26)
+%Vl(item,8,1,304,24,-)
+%?Lc<%xd(H)>
+%Vl(item,20,4,280,18,4)
+%Vf(e6e0e9)
+%Vb(141218)
+%Vg(4a4458,4a4458,e8def8)
+%?Lc<%Vs(gradient)%s%LT|%Vs(clear)%LT>

@@ -1,0 +1,16 @@
+# Late Night: vinyl lounge
+%wd
+%Fl(2,24-P052-Italic.fnt,128)
+%Fl(3,14-Lato-Light.fnt,96)
+%V(0,0,320,40,-)
+%dr(0,0,-,-,121010)
+%dr(60,34,200,1,c9a45c)
+%V(48,6,224,26,2)
+%Vf(efe6d6)
+%Vb(121010)
+%ac%s%?if(%cs,=,2)<Now Playing|%?Lt<%Lt|Rockbox>>
+%V(262,10,52,16,3)
+%Vf(8c7f6e)
+%Vb(121010)
+%ar%bl%%
+%Vi(-,16,44,296,-,1)

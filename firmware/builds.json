@@ -1,0 +1,33 @@
+{
+  "comment": "Firmware builds the app knows about. Read by .github/workflows/firmware.yml (to build them) and by the app (to name what's on the iPod). toolchain is the Rockbox ref whose tools/rockboxdev.sh builds the compiler, and compiler the gcc version the build must report (keeps CI builds byte-for-byte comparable with the tested gcc 4.9.4 build; on 2026-12-06 a missing USB drive turned out to be Rockbox's database update after installing, not the compiler). known_versions are Rockbox version prefixes (git hashes) of builds made before the app started tagging its own.",
+  "builds": [
+    {
+      "id": "custom",
+      "name": "Custom (Shuffle Radio)",
+      "description": "An extended build: non-Apple USB ID, no out-of-memory panic, faster database lookups, smoother buffering, and Shuffle Radio.",
+      "base": "eafcc2c9de0b6052df2b2a42e83fe42f0e3eaf9c",
+      "patches": "patches/ipod6g-custom",
+      "toolchain": "v4.0-final",
+      "compiler": "4.9.4",
+      "known_versions": ["93ffd49e77"]
+    },
+    {
+      "id": "usbid",
+      "name": "Rockbox 4.0 with USB-ID change",
+      "description": "The official 4.0 release with only the non-Apple USB ID, so car stereos see a plain USB drive.",
+      "base": "v4.0-final",
+      "patches": "patches",
+      "toolchain": "v4.0-final",
+      "compiler": "4.9.4",
+      "known_versions": ["94ec491e6b"]
+    },
+    {
+      "id": "stock",
+      "name": "Rockbox 4.0 (official)",
+      "description": "The unmodified official release.",
+      "base": "v4.0-final",
+      "patches": null,
+      "known_versions": ["e094c599fa", "4.0"]
+    }
+  ]
+}

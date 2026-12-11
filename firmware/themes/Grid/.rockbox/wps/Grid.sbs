@@ -1,0 +1,19 @@
+# Grid: Swiss poster, title at the bottom, top-left kept empty
+%wd
+%Fl(2,26-Spartan-Bold.fnt,128)
+%Fl(3,16-Lato.fnt,96)
+%V(0,0,320,34,-)
+%dr(0,0,-,-,ffffff)
+%dr(292,10,16,16,e3000f)
+%V(0,196,320,44,-)
+%dr(0,0,-,-,ffffff)
+%dr(16,0,288,3,111111)
+%V(16,206,200,30,2)
+%Vf(111111)
+%Vb(ffffff)
+%s%?if(%cs,=,2)<Now Playing|%?Lt<%Lt|Rockbox>>
+%V(216,212,88,20,3)
+%Vf(8a8a8a)
+%Vb(ffffff)
+%ar%cH:%cM  %bl
+%Vi(-,16,34,288,160,1)

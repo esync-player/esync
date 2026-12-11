@@ -1,0 +1,28 @@
+# Broadsheet: newspaper masthead
+%wd
+%Fl(2,22-DejaVuSerif-Bold.fnt,128)
+%Fl(3,14-PlexSerif-Italic.fnt,96)
+%Fl(4,18-PlexSerif.fnt,256)
+%xl(B,bullet.bmp,0,0)
+%V(0,0,320,48,-)
+%dr(0,0,-,-,f2ead8)
+%dr(12,31,296,2,1b1916)
+%dr(12,35,296,1,1b1916)
+%V(48,4,224,26,2)
+%Vf(1b1916)
+%Vb(f2ead8)
+%ac%s%?if(%cs,=,2)<Now Playing|%?Lt<%Lt|Rockbox>>
+%V(160,37,148,16,3)
+%Vf(6e665a)
+%Vb(f2ead8)
+%ar%cl:%cM %cp, battery %bl%%
+%Vi(-,12,56,296,-,4)
+%Lb(item,296,26)
+%Vl(item,0,9,8,8,-)
+%?Lc<%xd(B)>
+%Vl(item,16,2,280,22,4)
+%Vf(1b1916)
+%Vb(f2ead8)
+%?Lc<%s%LT|%LT>
+%Vl(item,16,25,280,1,-)
+%dr(0,0,-,-,c9bfa9)

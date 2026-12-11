@@ -1,0 +1,52 @@
+# eSync
+
+A free music player and library app for Windows and Mac, with an AI DJ that builds radio-style shows from your own music, and two-way sync to an iPod running [Rockbox](https://www.rockbox.org/).
+
+Everything runs on your computer. The DJ's AI and voices are free downloads that work offline; nothing about your library is uploaded.
+
+## Download
+
+Get the newest installer from [Releases](https://github.com/esync-player/esync/releases/latest):
+
+- **Windows 10/11:** `eSync-<version>-setup.exe`. Installs for your user only (no admin needed) and updates itself.
+- **Mac (Apple silicon, macOS 11+):** `eSync-<version>-mac.dmg`. Open it and drag eSync to Applications. The app isn't signed with an Apple Developer ID, so the first time you open it macOS blocks it: open **System Settings › Privacy & Security**, click **Open Anyway** next to "eSync was blocked", and confirm. After that it opens normally and updates itself.
+
+## Getting started
+
+1. On first launch, pick the folder that holds your music (subfolders included). FLAC, MP3, AAC/M4A, Ogg, Opus and WAV all work.
+2. The Library page reads your songs once. Give songs star ratings: the DJ leans on your favorites.
+3. On the DJ page, press **Set up the DJ voice** (a one-time download, about 5 GB), then optionally **Get the studio voice** (3.6 GB, needs an NVIDIA graphics card on Windows or an Apple silicon Mac). Press **New show**, then **Play show**.
+4. Have an iPod with Rockbox? Turn on "I have an iPod running Rockbox" in Settings to get the Device, Sync and Themes pages.
+
+16 GB of memory is recommended for the AI intros and the studio voice. Without them the DJ uses its written intros.
+
+## What's in it
+
+- **Library and player:** browse, rate, edit tags, play (bit-perfect exclusive output on Windows), playlists and smart playlists, a tool that tidies album folders and track numbers (every change shown first and undoable), and a MilkDrop-style visualizer that can stream to a Roku TV.
+- **DJ:** stations (Deep Cuts, Rediscover, Heavy Rotation, Forgotten Favorites, Fresh Arrivals) and shows of short themed sets with a spoken intro for each: a year, an album run, a featured guest, two artists who worked together, mood sets (the app listens to each song once to tell bright from dark and calm from intense), birthdays and album anniversaries of your artists, new albums coming from your favorites and music news that mentions them (from MusicBrainz, Wikidata and public music-news feeds; can be turned off). Pick your star sign for a daily set in its mood. Every pick says why it was chosen, skips count, and songs can be banned.
+- **DJ voice:** a small language model (Llama 3.1 8B through llama.cpp) writes each intro from the set's facts, and a local voice reads it: 15 Kokoro voices, or the Maya1 studio voice. Intros never invent facts; if the AI isn't available the DJ uses written lines.
+- **iPod sync (Rockbox):** fast delta sync that detects renames and moves, two-way playlist sync, star ratings and play counts both ways, album art, optional conversion for the iPod copy, DJ shows with spoken intros on the iPod, built-in Rockbox themes, and firmware install with backup and restore for the iPod Classic.
+- **Winamp, optional:** import ratings, play counts and playlists from Winamp on Windows.
+
+## Your data
+
+Settings, the library database and the DJ's history live in the app's data folder (`%APPDATA%\dev.rbsync.app` on Windows, `~/Library/Application Support/dev.rbsync.app` on Mac); the DJ's downloads live in the local data folder (`dj-voice`). Online lookups send only artist names (to MusicBrainz and Wikidata) and fetch public news feeds; turn them off on the DJ page.
+
+## Develop
+
+Requirements: Rust (stable), Node 20+, and on Windows the WebView2 runtime.
+
+```sh
+npm install
+npm run tauri dev      # run the app with live reload
+npm run tauri build    # build an installer (add --no-bundle to skip signing)
+cargo test -p rbsync_core
+```
+
+Code layout: `crates/core` (library, sync, DJ, firmware), `crates/player` (audio playback and analysis), `crates/maya` (studio-voice decoder), `src-tauri` (the app), `src` (the React/MUI interface), `firmware` (Rockbox patches, themes and the firmware build).
+
+Every merge to `main` runs the *Release* workflow: it builds the Windows installer and the Mac app, signs them with the updater key (the `TAURI_SIGNING_PRIVATE_KEY` secret), and publishes them as a release and on the `app-updates` branch, which installed copies check every six hours. The Firmware workflow builds the Rockbox packages onto the `firmware-builds` branch.
+
+## License
+
+eSync is MIT licensed (see `LICENSE`). The Rockbox patches in `firmware/` are under Rockbox's GPL-2.0. The DJ downloads third-party models under their own licenses: Llama 3.1 (Llama 3.1 Community License), Kokoro (Apache-2.0), Maya1 (Apache-2.0) and SNAC (MIT).

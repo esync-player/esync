@@ -1,0 +1,25 @@
+# Phosphor: terminal, status line at the bottom (tmux-style)
+%wd
+%Fl(2,12-Terminus.fnt,96)
+%V(0,0,320,30,-)
+%dr(0,0,-,-,040a06)
+%V(44,8,268,16,2)
+%Vf(1f8a45)
+%Vb(040a06)
+%ar%s~/rockbox/%?if(%cs,=,2)<now-playing|%?Lt<%Lt|menu>> $
+%V(0,222,320,18,-)
+%dr(0,0,-,-,0f3a1c)
+%dr(0,0,52,18,39ff7a)
+%V(4,224,46,14,2)
+%Vf(040a06)
+%Vb(39ff7a)
+%ac%?mp<stop|play|pause|seek|seek>
+%V(58,224,140,14,2)
+%Vf(39ff7a)
+%Vb(0f3a1c)
+%s%?if(%cs,=,2)<Now Playing|%?Lt<%Lt|Rockbox>>
+%V(200,224,116,14,2)
+%Vf(39ff7a)
+%Vb(0f3a1c)
+%arbat %bl%%  %cH:%cM
+%Vi(-,8,32,306,188,1)

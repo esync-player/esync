@@ -1,0 +1,596 @@
+// Typed wrappers around the Tauri commands in src-tauri/src/lib.rs.
+import { invoke } from "@tauri-apps/api/core";
+import { listen, UnlistenFn } from "@tauri-apps/api/event";
+
+export interface Settings {
+  library_root: string;
+  device_root: string;
+  winamp_dir: string;
+  winamp_export: boolean;
+  extra_playlist_dir: string;
+  delete_removed: boolean;
+  verify_hash: boolean;
+  rebuild_database: boolean;
+  art_enabled: boolean;
+  art_max_size: number;
+  transcode: "off" | "flac_cd" | "mp3" | "opus";
+  sync_ratings: boolean;
+  batch_gb: number;
+  /** Show the iPod pages (Device, Sync, Themes). */
+  ipod: boolean;
+  /** The first-run welcome has been shown. */
+  welcomed: boolean;
+}
+
+export interface StatsReport {
+  restored: number;
+  ratings_to_ipod: number;
+  ratings_to_pc: number;
+  conflicts: number;
+  plays_shared: number;
+  notes: string[];
+}
+
+export interface DeviceInfo {
+  root: string;
+  target: string | null;
+  version: string | null;
+  total_bytes: number;
+  free_bytes: number;
+  tagcache_files: number;
+}
+
+export type Action =
+  | { kind: "copy"; src: string; dst: string; size: number; encode?: Settings["transcode"] }
+  | { kind: "replace"; src: string; dst: string; size: number; reason: "source_changed" | "device_changed" | "format_changed"; encode?: Settings["transcode"]; old_size: number; replaces?: string }
+  | { kind: "move"; src: string; from: string; to: string; variant: string }
+  | { kind: "adopt"; src: string; dst: string }
+  | { kind: "delete"; src: string; dst: string; size: number };
+
+export type Warning =
+  | { kind: "too_large"; src: string; size: number }
+  | { kind: "path_too_long"; src: string; dst: string };
+
+export interface Plan {
+  actions: Action[];
+  warnings: Warning[];
+  unmanaged: string[];
+  bytes_to_write: number;
+  bytes_to_free: number;
+  unchanged: number;
+  /// Most extra space the sync needs at any moment.
+  peak_bytes: number;
+  /// Set when the sync removes an unusual number of files; must be confirmed.
+  confirm_deletes: number | null;
+}
+
+export interface PlanSummary {
+  copy: number;
+  replace: number;
+  moves: number;
+  adopt: number;
+  delete: number;
+  unchanged: number;
+  warnings: number;
+  unmanaged: number;
+}
+
+export interface PlaylistReport {
+  name: string;
+  added_to_pc: string[];
+  removed_from_pc: string[];
+  added_to_device: string[];
+  removed_from_device: string[];
+  missing_on_device: string[];
+  outside_library: string[];
+  unmatched_on_device: string[];
+  pc_written: boolean;
+  device_written: boolean;
+}
+
+export interface Preview {
+  summary: PlanSummary;
+  plan: Plan;
+  playlists: PlaylistReport[];
+  free_bytes: number;
+  /// Free space needed at the sync's peak, with a safety margin.
+  needed_bytes: number;
+  library_files: number;
+}
+
+export type ProgressEvent =
+  | { event: "started"; actions: number; bytes: number }
+  | { event: "encoding"; done: number; total: number }
+  | { event: "action_started"; index: number; action: Action }
+  | { event: "bytes"; done: number; total: number }
+  | { event: "action_failed"; index: number; error: string }
+  | { event: "finished"; report: { done: number; failed: [string, string][]; bytes_written: number; cancelled: boolean } };
+
+export type JobEvent =
+  | { stage: "files"; event: ProgressEvent }
+  | { stage: "playlists"; reports: PlaylistReport[] }
+  | { stage: "art"; report: { written: number; unchanged: number; missing: string[]; failed: [string, string][] } }
+  | { stage: "stats"; report: StatsReport }
+  | { stage: "database_update"; removed: number; carried: number; note: string | null }
+  | { stage: "done" }
+  | { stage: "failed"; error: string };
+
+export interface ThemeView {
+  name: string;
+  package: string;
+  issues: { severity: "error" | "warning"; message: string }[];
+  valid: boolean;
+  builtin: boolean;
+  preview: string | null;
+  preview_menu: string | null;
+  active: boolean;
+}
+
+export interface FirmwareBackup {
+  dir: string;
+  created: number;
+  version: string | null;
+  build_name: string | null;
+  replaced_by: string | null;
+}
+
+export interface FirmwareStatus {
+  installed: {
+    version: string | null;
+    target: string | null;
+    build: string | null;
+    build_name: string | null;
+    build_description: string | null;
+    binary_ok: boolean;
+    warnings: string[];
+    backups: FirmwareBackup[];
+  };
+  usb: { id: string; description: string; disk_mode: boolean }[];
+  available: FirmwarePackage[];
+  download_error: string | null;
+  builds: { id: string; name: string; description: string }[];
+}
+
+export interface FirmwarePackage {
+  path: string;
+  kind: "zip" | "binary";
+  version: string | null;
+  build: string | null;
+  build_name: string | null;
+  files: number;
+  bytes: number;
+  notes: string[];
+}
+
+export interface Track {
+  rel: string;
+  title: string;
+  artist: string;
+  album: string;
+  album_artist: string;
+  genre: string;
+  year: number | null;
+  track: number | null;
+  disc: number | null;
+  duration_ms: number;
+  sample_rate: number;
+  bits: number;
+  channels: number;
+  codec: string;
+  added: number;
+  size: number;
+  mtime: number;
+  rating: number;
+}
+
+export interface DjPick {
+  rel: string;
+  /** Why the DJ picked it, e.g. "Deep cut · Your #3 artist · Played twice". */
+  why: string;
+}
+
+export type DjStationId = "deep_cuts" | "rediscover" | "heavy_rotation" | "forgotten_favorites" | "fresh_arrivals";
+
+export interface DjStation {
+  id: DjStationId;
+  name: string;
+  blurb: string;
+  picks: DjPick[];
+}
+
+export interface DjSet {
+  kind: string;
+  title: string;
+  /** What the DJ says before the set. */
+  intro: string;
+  /** The reason for the set, in plain words. */
+  why: string;
+  picks: DjPick[];
+  /** What the set was about, so later shows give it a rest. */
+  theme?: string;
+  /** Which written intro was used. */
+  line?: string;
+}
+
+export interface DjShow {
+  seed: number;
+  opener: string;
+  sets: DjSet[];
+  duration_ms: number;
+}
+
+export interface DjHeldBack {
+  rel: string;
+  status: "banned" | "benched" | "resting";
+  why: string;
+}
+
+export interface DjRelease {
+  artist_key: string;
+  artist: string;
+  title: string;
+  kind: string;
+  day: number;
+  /** "this Friday", "on January 9". */
+  when: string;
+  out: boolean;
+}
+
+export interface DjHeadline {
+  title: string;
+  link: string;
+  source: string;
+  at: number;
+  artists: string[];
+}
+
+export interface DjNews {
+  releases: DjRelease[];
+  headlines: DjHeadline[];
+  refreshing: boolean;
+  enabled: boolean;
+}
+
+export interface DjSettings {
+  sync_stations: boolean;
+  station_length: number;
+  sync_show: boolean;
+  show_minutes: number;
+  /** How many shows to put on the iPod at each sync (1-5). */
+  ipod_shows: number;
+  voice_enabled: boolean;
+  voice: string;
+  ai_intros: boolean;
+  /** 0 = as recorded, 1 = a little deeper, 2 = deeper and slower. */
+  voice_depth: number;
+  /** Heavier British accent: 0, 0.5, 1 or 1.5 (British voices only). */
+  voice_accent: number;
+  /** How the DJ says names: [name, sounds like]. Adds to or replaces the built-in list. */
+  names: [string, string][];
+  /** Look up new albums and music news about your artists. */
+  news_enabled: boolean;
+  /** Listen to each song once, in the background, for mood sets. */
+  analyze_enabled: boolean;
+  /** How the studio voice sounds, in words. */
+  studio_description: string;
+  /** The listener's star sign ("scorpio"), for a daily sign set; "" = off. */
+  star_sign: string;
+}
+
+export interface VoiceStatus {
+  parts: { id: string; label: string; size: number; installed: boolean }[];
+  voice_ready: boolean;
+  words_ready: boolean;
+  /** The studio voice's downloads (empty where it can't run). */
+  studio_parts: { id: string; label: string; size: number; installed: boolean }[];
+  studio_available: boolean;
+  studio_ready: boolean;
+  setup_running: boolean;
+  /** [id, label] */
+  voices: [string, string][];
+}
+
+export type VoiceSetupEvent =
+  | { kind: "progress"; part: string; label: string; done: number; total: number }
+  | { kind: "unpacking"; part: string; label: string }
+  | { kind: "done" }
+  | { kind: "failed"; error: string };
+
+export type TagField = "title" | "artist" | "album" | "album_artist" | "genre" | "year" | "track" | "disc";
+export type TagEdit = Partial<Record<TagField, string>>;
+
+export interface TagChange {
+  rel: string;
+  field: TagField;
+  old: string;
+  new: string;
+}
+
+export interface EditResult {
+  batch: number | null;
+  written: number;
+  skipped: [string, string][];
+  tracks: Track[];
+}
+
+export type SmartField = "title" | "artist" | "album" | "album_artist" | "genre" | "year" | "rating" | "plays" | "last_played" | "added" | "duration" | "format" | "sample_rate" | "bits" | "folder";
+export type SmartOp = "is" | "is_not" | "contains" | "not_contains" | "starts_with" | "gt" | "lt" | "between" | "in_last" | "not_in_last";
+export type LimitBy = "random" | "most_played" | "least_played" | "highest_rated" | "lowest_rated" | "recently_added" | "least_recently_added" | "recently_played" | "least_recently_played" | "album" | "artist" | "title";
+
+export interface SmartRule {
+  field: SmartField;
+  op: SmartOp;
+  value: string;
+  value2: string;
+}
+
+export interface SmartDef {
+  id: string;
+  name: string;
+  match_all: boolean;
+  rules: SmartRule[];
+  limit: { count: number; unit: "songs" | "minutes" | "hours" | "gb"; by: LimitBy } | null;
+  sync: boolean;
+}
+
+export interface SmartView extends SmartDef {
+  songs: number;
+}
+
+export interface FileMove {
+  from: string;
+  to: string;
+}
+
+export interface MoveResult {
+  batch: number | null;
+  moved: number;
+  skipped: [string, string][];
+  tracks: Track[];
+}
+
+export type OrderSource = "tags" | "playlist" | "device" | "file_names" | "manual" | "unknown";
+
+export interface SongFix {
+  rel: string;
+  title: string;
+  old_track: number | null;
+  new_track: number | null;
+  old_disc: number | null;
+  new_disc: number | null;
+  to: string | null;
+}
+
+export interface AlbumFix {
+  folder: string;
+  artist: string;
+  album: string;
+  problems: string[];
+  numbering: boolean;
+  source: OrderSource;
+  source_detail: string;
+  songs: SongFix[];
+  playlists: string[];
+  fixable: boolean;
+}
+
+export interface StandardResult {
+  tag_batch: number | null;
+  move_batch: number | null;
+  albums: number;
+  retagged: number;
+  renamed: number;
+  playlists: string[];
+  skipped: [string, string][];
+  tracks: Track[];
+}
+
+export interface DupeGroup {
+  songs: string[];
+  same_album: boolean;
+  identical: boolean;
+}
+
+export interface PlaylistInfo {
+  id: string;
+  name: string;
+  songs: number;
+}
+
+export interface PlaylistItem {
+  path: string;
+  rel: string | null;
+}
+
+export interface EditBatch {
+  id: number;
+  at: number;
+  label: string;
+  files: number;
+  undone: boolean;
+}
+
+export interface RefreshReport {
+  total: number;
+  added: number;
+  updated: number;
+  removed: number;
+  // Songs renamed outside the app whose ratings and play counts were found again.
+  followed: number;
+}
+
+export interface EqSettings {
+  enabled: boolean;
+  preamp: number;
+  bands: number[];
+}
+
+export type Repeat = "off" | "all" | "one";
+
+export interface PlayerSettings {
+  volume: number;
+  eq: EqSettings;
+  replay_gain: "off" | "track" | "album";
+  untagged_gain_db: number;
+  exclusive: boolean;
+  shuffle: boolean;
+  repeat: Repeat;
+}
+
+export interface OutputInfo {
+  device: string;
+  rate: number;
+  channels: number;
+  exclusive: boolean;
+  container_bits: number;
+  valid_bits: number;
+  float: boolean;
+  note: string | null;
+}
+
+export interface PlayerStatus {
+  state: "stopped" | "playing" | "paused";
+  item_id: number | null;
+  path: string | null;
+  rel: string | null;
+  position_ms: number;
+  duration_ms: number | null;
+  format: { rate: number; channels: number; bits: number } | null;
+  codec: string | null;
+  output: OutputInfo | null;
+  bit_perfect: boolean;
+  settings: PlayerSettings;
+  queue_version: number;
+  error: string | null;
+}
+
+export interface QueueItem {
+  id: number;
+  path: string;
+  rel: string | null;
+}
+
+export interface QueueView {
+  items: QueueItem[];
+  current: number | null;
+}
+
+export type PlayerCommand = "toggle" | "play" | "pause" | "stop" | "next" | "prev" | "clear" | "seek" | "jump" | "remove";
+
+export const api = {
+  getSettings: () => invoke<Settings>("get_settings"),
+  saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
+  detectDevices: () => invoke<DeviceInfo[]>("detect_devices"),
+  probeDevice: (root: string) => invoke<DeviceInfo>("probe_device", { root }),
+  winampRunning: () => invoke<boolean>("winamp_running"),
+  winampImport: () => invoke<{ found: boolean; ratings: number; plays: number; playlists: number; playlists_kept: number }>("winamp_import_now"),
+  previewSync: () => invoke<Preview>("preview_sync"),
+  runSync: (confirmDeletes: number | null) => invoke<void>("run_sync", { confirmDeletes }),
+  ffmpegStatus: () => invoke<string | null>("ffmpeg_status"),
+  installFfmpeg: () => invoke<string | null>("install_ffmpeg"),
+  listThemes: () => invoke<ThemeView[]>("list_themes"),
+  importTheme: (path: string) => invoke<string[]>("import_theme", { path }),
+  activateTheme: (pkg: string, name: string) => invoke<void>("activate_theme", { package: pkg, name }),
+  revertTheme: () => invoke<void>("revert_theme"),
+  removeTheme: (pkg: string) => invoke<void>("remove_theme", { package: pkg }),
+  appVersion: () => invoke<{ version: string; installed: boolean }>("app_version"),
+  checkForUpdate: () => invoke<{ version: string; notes: string | null; date: string | null } | null>("check_for_update"),
+  installUpdate: () => invoke<void>("install_update"),
+  onUpdateProgress: (cb: (p: { done: number; total: number | null }) => void): Promise<UnlistenFn> =>
+    listen<{ done: number; total: number | null }>("update-progress", (e) => cb(e.payload)),
+  firmwareStatus: () => invoke<FirmwareStatus>("firmware_status"),
+  inspectFirmware: (path: string) => invoke<FirmwarePackage>("inspect_firmware", { path }),
+  installFirmware: (path: string) => invoke<{ version: string | null; build_name: string | null; files_written: number; backup: string }>("install_firmware", { path }),
+  restoreFirmware: (backup: string) => invoke<void>("restore_firmware", { backup }),
+  ejectDevice: () => invoke<void>("eject_device"),
+  cancelSync: () => invoke<void>("cancel_sync"),
+  rebuildDatabase: () => invoke<number>("rebuild_database"),
+  applyRockboxSettings: () => invoke<string | null>("apply_rockbox_settings"),
+  installLikeButton: () => invoke<string>("install_like_button"),
+  libraryLoad: () => invoke<Track[]>("library_load"),
+  libraryRefresh: () => invoke<{ tracks: Track[]; report: RefreshReport }>("library_refresh"),
+  onLibraryProgress: (cb: (p: { done: number; total: number }) => void): Promise<UnlistenFn> =>
+    listen<{ done: number; total: number }>("library-progress", (e) => cb(e.payload)),
+  setRating: (rels: string[], stars: number) => invoke<boolean>("set_rating", { rels, stars }),
+  tagsPreview: (rels: string[], edit: TagEdit) => invoke<TagChange[]>("tags_preview", { rels, edit }),
+  tagsApply: (rels: string[], edit: TagEdit) => invoke<EditResult>("tags_apply", { rels, edit }),
+  tagsHistory: () => invoke<EditBatch[]>("tags_history"),
+  tagsUndo: (batch: number) => invoke<EditResult>("tags_undo", { batch }),
+  libraryMissingArt: () => invoke<string[]>("library_missing_art"),
+  playlistsList: () => invoke<PlaylistInfo[]>("playlists_list"),
+  playlistItems: (id: string) => invoke<PlaylistItem[]>("playlist_items", { id }),
+  playlistSave: (id: string, paths: string[]) => invoke<void>("playlist_save", { id, paths }),
+  playlistAdd: (id: string, rels: string[]) => invoke<number>("playlist_add", { id, rels }),
+  playlistCreate: (name: string, rels: string[]) => invoke<PlaylistInfo>("playlist_create", { name, rels }),
+  playlistRename: (id: string, name: string) => invoke<string>("playlist_rename", { id, name }),
+  playlistDelete: (id: string) => invoke<void>("playlist_delete", { id }),
+  djSettings: () => invoke<DjSettings>("dj_settings"),
+  djSaveSettings: (settings: DjSettings) => invoke<void>("dj_save_settings", { settings }),
+  djStations: (length?: number) => invoke<DjStation[]>("dj_stations", { length: length ?? null }),
+  djNews: () => invoke<DjNews>("dj_news"),
+  djAnalysisStatus: () => invoke<{ done: number; total: number; running: boolean; enabled: boolean }>("dj_analysis_status"),
+  djAnalysisStart: () => invoke<void>("dj_analysis_start"),
+  onDjAnalysis: (cb: () => void): Promise<UnlistenFn> => listen("dj-analysis", () => cb()),
+  onDjNews: (cb: () => void): Promise<UnlistenFn> => listen("dj-news", () => cb()),
+  djShow: (minutes?: number) => invoke<DjShow>("dj_show", { minutes: minutes ?? null, seedValue: null }),
+  djHeldBack: () => invoke<DjHeldBack[]>("dj_held_back"),
+  djBan: (rels: string[], banned: boolean) => invoke<void>("dj_ban", { rels, banned }),
+  djWriteIntros: (show: DjShow) => invoke<DjShow>("dj_write_intros", { show }),
+  djPlayShow: (show: DjShow) => invoke<void>("dj_play_show", { show }),
+  voiceStatus: () => invoke<VoiceStatus>("voice_status"),
+  voiceSetup: (which?: "studio") => invoke<void>("voice_setup", { which: which ?? null }),
+  voiceCancelSetup: () => invoke<void>("voice_cancel_setup"),
+  voiceSample: (voice: string, depth: number, accent: number) => invoke<void>("voice_sample", { voice, depth, accent }),
+  voiceBuiltinNames: () => invoke<[string, string][]>("voice_builtin_names"),
+  voiceTryName: (name: string, sounds: string) => invoke<void>("voice_try_name", { name, sounds }),
+  onVoiceSetup: (cb: (e: VoiceSetupEvent) => void): Promise<UnlistenFn> => listen<VoiceSetupEvent>("voice-setup", (e) => cb(e.payload)),
+  smartList: () => invoke<SmartView[]>("smart_list"),
+  smartSongs: (def: SmartDef) => invoke<string[]>("smart_songs", { def }),
+  smartSave: (def: SmartDef) => invoke<SmartDef>("smart_save", { def }),
+  smartDelete: (id: string) => invoke<void>("smart_delete", { id }),
+  recordPlay: (rel: string) => invoke<void>("record_play", { rel }),
+  tidyPreview: (rels: string[]) => invoke<FileMove[]>("tidy_preview", { rels }),
+  tidyApply: (rels: string[]) => invoke<MoveResult>("tidy_apply", { rels }),
+  standardCheck: (rels: string[], overrides: Record<string, number> = {}) => invoke<AlbumFix[]>("standard_check", { rels, overrides }),
+  standardApply: (folders: string[], overrides: Record<string, number> = {}) => invoke<StandardResult>("standard_apply", { folders, overrides }),
+  dupesFind: () => invoke<DupeGroup[]>("dupes_find"),
+  dupesSetAside: (pairs: [string, string][]) => invoke<MoveResult>("dupes_set_aside", { pairs }),
+  movesHistory: () => invoke<EditBatch[]>("moves_history"),
+  movesUndo: (batch: number) => invoke<MoveResult>("moves_undo", { batch }),
+  playerStatus: () => invoke<PlayerStatus>("player_status"),
+  playerQueue: () => invoke<QueueView>("player_queue"),
+  play: (rels: string[], start: number) => invoke<void>("player_play", { rels, start }),
+  enqueue: (rels: string[], next: boolean) => invoke<void>("player_enqueue", { rels, next }),
+  playerCommand: (cmd: PlayerCommand, arg?: number) => invoke<void>("player_command", { cmd, arg: arg ?? null }),
+  setPlayerSettings: (settings: PlayerSettings) => invoke<void>("player_set_settings", { settings }),
+  trackArt: (rel: string, size?: number) => invoke<string | null>("track_art", { rel, size: size ?? null }),
+  onProgress: (cb: (e: JobEvent) => void): Promise<UnlistenFn> => listen<JobEvent>("sync-progress", (e) => cb(e.payload)),
+};
+
+export function formatBytes(n: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  let v = Math.abs(n);
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${n < 0 ? "-" : ""}${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+export function formatTime(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
+
+/** "FLAC 24/96" style label. */
+export function formatQuality(codec: string | null | undefined, bits: number, rate: number): string {
+  const khz = rate ? `${+(rate / 1000).toFixed(1)}` : "";
+  if (!codec) return "";
+  if (bits && rate) return `${codec} ${bits}/${khz}`;
+  if (rate) return `${codec} ${khz} kHz`;
+  return codec;
+}
