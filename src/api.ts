@@ -26,6 +26,8 @@ export interface Settings {
   set_aside_dir: string;
   /** Close cloud backup apps while an album is being fixed. */
   pause_cloud: boolean;
+  /** The CD drive's read offset correction in samples (null = not set). */
+  cd_offset: number | null;
   /** Fix good rips that replace nothing without asking first. */
   rip_auto_fix: boolean;
 }
@@ -390,6 +392,88 @@ export interface PendingRip {
   verdict: RipVerdict | null;
 }
 
+export interface CdDrive {
+  path: string;
+  label: string;
+  has_audio_cd: boolean;
+}
+
+export interface CdTrackInfo {
+  number: number;
+  title: string;
+  artist: string;
+  length_ms: number | null;
+}
+
+export interface CdRelease {
+  mbid: string;
+  title: string;
+  artist: string;
+  date: string;
+  country: string;
+  label: string;
+  barcode: string;
+  disc: number;
+  discs: number;
+  tracks_before: number;
+  tracks: CdTrackInfo[];
+  exact: boolean;
+  has_cover: boolean;
+}
+
+export interface CdLibraryMatch {
+  folder: string;
+  songs: number;
+  ripped: boolean;
+}
+
+export interface CdDisc {
+  drive: string;
+  tracks: { number: number; audio: boolean; seconds: number }[];
+  disc_id: string;
+  seconds: number;
+  releases: CdRelease[];
+  lookup_error: string | null;
+  in_library: CdLibraryMatch | null;
+}
+
+export interface CdOffsetGuess {
+  drive_model: string;
+  offset: number | null;
+  source: "settings" | "log" | "";
+}
+
+export interface RipRequest {
+  drive: string;
+  artist: string;
+  album: string;
+  year: string;
+  genre: string;
+  mbid: string;
+  disc: number;
+  discs: number;
+  songs: { number: number; title: string; artist: string }[];
+  offset: number;
+  folder: string;
+}
+
+export interface RipProgress {
+  index: number;
+  count: number;
+  number: number;
+  title: string;
+  stage: "test" | "copy" | "reread" | "verify" | "save" | "check";
+  fraction: number;
+}
+
+export interface RipDone {
+  folder: string;
+  cancelled: boolean;
+  error: string | null;
+  summary: string;
+  verdict: RipVerdict | null;
+}
+
 export interface HealSong {
   rel: string;
   title: string;
@@ -625,6 +709,16 @@ export const api = {
   tidyApply: (rels: string[]) => invoke<MoveResult>("tidy_apply", { rels }),
   standardCheck: (rels: string[], overrides: Record<string, number> = {}) => invoke<AlbumFix[]>("standard_check", { rels, overrides }),
   standardApply: (folders: string[], overrides: Record<string, number> = {}) => invoke<StandardResult>("standard_apply", { folders, overrides }),
+  cdDrives: () => invoke<CdDrive[]>("cd_drives"),
+  cdRead: (drive: string) => invoke<CdDisc>("cd_read", { drive }),
+  cdLibraryMatch: (artist: string, album: string) => invoke<CdLibraryMatch | null>("cd_library_match", { artist, album }),
+  cdCover: (mbid: string) => invoke<string | null>("cd_cover", { mbid }),
+  cdOffsetGuess: (drive: string) => invoke<CdOffsetGuess>("cd_offset_guess", { drive }),
+  cdRip: (req: RipRequest) => invoke<void>("cd_rip", { req }),
+  cdRipCancel: () => invoke<void>("cd_rip_cancel"),
+  cdRipBusy: () => invoke<boolean>("cd_rip_busy"),
+  onCdRipProgress: (cb: (p: RipProgress) => void): Promise<UnlistenFn> => listen<RipProgress>("cd-rip-progress", (e) => cb(e.payload)),
+  onCdRipDone: (cb: (d: RipDone) => void): Promise<UnlistenFn> => listen<RipDone>("cd-rip-done", (e) => cb(e.payload)),
   ripCheck: (folder: string) => invoke<HealPlan>("rip_check", { folder }),
   ripApply: (folder: string, fingerprint: string) => invoke<HealResult>("rip_apply", { folder, fingerprint }),
   ripsPending: () => invoke<PendingRip[]>("rips_pending"),

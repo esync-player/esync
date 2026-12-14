@@ -4,12 +4,15 @@
 //! from a CLI. The Tauri shell in `src-tauri` is a thin command layer on top.
 
 pub mod art;
+pub mod cd;
+pub mod ctdb;
 pub mod device;
 pub mod dj;
 pub mod dj_news;
 pub mod dj_voice;
 pub mod eject;
 pub mod error;
+pub mod flacout;
 pub mod fatname;
 pub mod firmware;
 pub mod library;
@@ -27,6 +30,7 @@ pub mod playlist;
 pub mod playlist_sync;
 pub mod roku;
 pub mod scan;
+pub mod secure;
 pub mod smart;
 pub mod standard;
 pub mod star_sign;

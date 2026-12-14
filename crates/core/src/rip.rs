@@ -553,7 +553,7 @@ fn find_rip<'a>(
 }
 
 /// Work out the fix for one folder. `cover_rel` and friends come from `v`.
-pub fn plan(v: &FolderView) -> HealPlan {
+pub fn plan<'a>(v: &'a FolderView) -> HealPlan {
     let mut warnings = Vec::new();
     let mut blockers = Vec::new();
     let logs: Vec<LogCheck> = v
@@ -565,48 +565,98 @@ pub fn plan(v: &FolderView) -> HealPlan {
             summary: l.summary(),
         })
         .collect();
-    let cd = find_rip(v, &mut warnings, &mut blockers);
+    let mut cd = find_rip(v, &mut warnings, &mut blockers);
     if cd.is_empty() && blockers.is_empty() {
-        blockers.push("No new CD rip found in this folder.".into());
+        blockers.push(if v.logs.is_empty() {
+            "No new CD rip found in this folder.".into()
+        } else {
+            "This CD rip has already been fixed: its songs have their album names now.".into()
+        });
     }
     if logs.iter().any(|l| l.verdict == Verdict::Problems) {
         warnings.push("The rip log reports read errors. The fix can still go ahead, but you may want to rip the CD again.".into());
     }
-    let cd_set: HashSet<&str> = cd.iter().map(|t| t.rel.as_str()).collect();
-    let others: Vec<&Track> = v
-        .songs
-        .iter()
-        .filter(|t| !cd_set.contains(t.rel.as_str()))
-        .collect();
-
-    // Old copies of songs that are on the CD.
-    let mut dup_of: HashMap<&str, &Track> = HashMap::new();
-    for o in &others {
-        let k = title_key(o);
-        let cands: Vec<&Track> = cd.iter().copied().filter(|c| title_key(c) == k).collect();
-        let pick = match cands.as_slice() {
-            [] => None,
-            [c] => Some(*c),
-            many => {
-                // Same title twice on the CD (a remix or duet): the same
-                // artist, then the closest length.
-                let same_artist: Vec<&Track> = many
-                    .iter()
-                    .copied()
-                    .filter(|c| match_key(&c.artist) == match_key(&o.artist))
-                    .collect();
-                let pool = if same_artist.is_empty() {
-                    many.to_vec()
-                } else {
-                    same_artist
-                };
-                pool.into_iter()
-                    .min_by_key(|c| c.duration_ms.abs_diff(o.duration_ms))
+    // Old copies of songs that are on the CD: (songs not from the CD, and
+    // which CD song each old copy is a copy of).
+    let pair_up = |cd: &[&'a Track]| -> (Vec<&'a Track>, HashMap<&'a str, &'a Track>) {
+        let cd_set: HashSet<&str> = cd.iter().map(|t| t.rel.as_str()).collect();
+        let others: Vec<&Track> = v
+            .songs
+            .iter()
+            .filter(|t| !cd_set.contains(t.rel.as_str()))
+            .collect();
+        let mut dup_of: HashMap<&str, &Track> = HashMap::new();
+        for o in &others {
+            let k = title_key(o);
+            let cands: Vec<&Track> = cd.iter().copied().filter(|c| title_key(c) == k).collect();
+            let pick = match cands.as_slice() {
+                [] => None,
+                [c] => Some(*c),
+                many => {
+                    // Same title twice on the CD (a remix or duet): the same
+                    // artist, then the closest length.
+                    let same_artist: Vec<&Track> = many
+                        .iter()
+                        .copied()
+                        .filter(|c| match_key(&c.artist) == match_key(&o.artist))
+                        .collect();
+                    let pool = if same_artist.is_empty() {
+                        many.to_vec()
+                    } else {
+                        same_artist
+                    };
+                    pool.into_iter()
+                        .min_by_key(|c| c.duration_ms.abs_diff(o.duration_ms))
+                }
+            };
+            if let Some(c) = pick {
+                dup_of.insert(o.rel.as_str(), c);
             }
-        };
-        if let Some(c) = pick {
-            dup_of.insert(o.rel.as_str(), c);
         }
+        (others, dup_of)
+    };
+    let (mut others, mut dup_of) = pair_up(&cd);
+
+    // A CD track the rip log says didn't read cleanly doesn't replace a
+    // good older copy: the older copy keeps its place and the CD copy is
+    // set aside instead.
+    let bad_stems: HashSet<String> = v
+        .logs
+        .iter()
+        .flat_map(|(_, l)| l.tracks.iter())
+        .filter(|lt| lt.errors || lt.crc_match == Some(false))
+        .map(|lt| fold(&lt.stem))
+        .collect();
+    let mut kept: Vec<String> = Vec::new();
+    if !bad_stems.is_empty() {
+        let mut cd2 = cd.clone();
+        for slot in cd2.iter_mut() {
+            if !bad_stems.contains(&fold(stem(file_name(&slot.rel)))) {
+                continue;
+            }
+            let older = others
+                .iter()
+                .copied()
+                .filter(|o| dup_of.get(o.rel.as_str()).is_some_and(|c| c.rel == slot.rel))
+                .min_by_key(|o| o.rel.clone());
+            if let Some(o) = older {
+                kept.push(title_of(o));
+                *slot = o;
+            }
+        }
+        if !kept.is_empty() {
+            cd = cd2;
+            (others, dup_of) = pair_up(&cd);
+        }
+    }
+    if !kept.is_empty() {
+        warnings.push(format!(
+            "{} didn't rip cleanly, so the older {} kept and the CD {} set aside instead: {}.",
+            if kept.len() == 1 { "One song" } else { "Some songs" },
+            if kept.len() == 1 { "copy is" } else { "copies are" },
+            if kept.len() == 1 { "copy is" } else { "copies are" },
+            kept.join(", ")
+        ));
     }
     let mut bonus: Vec<&Track> = others
         .iter()
@@ -1969,5 +2019,42 @@ mod tests {
         let found = find_new(dir.path(), 0);
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].folder, "A/B", "logs come first");
+    }
+
+    #[test]
+    fn a_badly_ripped_track_keeps_the_older_copy() {
+        const O: &str = "Shakira/Oral Fixation, Vol. 2";
+        let cd = ["How Do You Do", "Don't Bother"];
+        let mut songs: Vec<Track> = cd
+            .iter()
+            .enumerate()
+            .map(|(i, t)| tr(&format!("{O}/{} - Shakira - {t}.flac", i + 1), t, "Shakira", "Oral Fixation, Vol. 2", i as u32 + 1, 2000, 200))
+            .collect();
+        songs.push(tr(&format!("{O}/01 - How Do You Do.flac"), "How Do You Do", "Shakira", "Oral Fixation, Vol. 2", 1, 1000, 226));
+        // Track 1 never matched the database; track 2 is fine.
+        let log = format!(
+            "eSync 1.0 CD ripper\n\neSync extraction logfile from x\n\nShakira / Oral Fixation, Vol. 2\n\n\
+             Track  1\n     Filename 1 - Shakira - How Do You Do.flac\n     Suspicious position 0:00:00 (whole track): never matched\n     Copy CRC 0000000A\n\n\
+             Track  2\n     Filename 2 - Shakira - Don't Bother.flac\n     Test CRC 0000000B\n     Copy CRC 0000000B\n\nThere were errors\n\nEnd of status report\n"
+        );
+        let v = FolderView { folder: O.into(), songs, logs: vec![("x.log".into(), riplog::parse(&log))], ..Default::default() };
+        let p = plan(&v);
+        assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+        let order: Vec<&str> = p.songs.iter().map(|s| s.rel.as_str()).collect();
+        assert_eq!(order[0], format!("{O}/01 - How Do You Do.flac"));
+        assert_eq!(order[1], format!("{O}/2 - Shakira - Don't Bother.flac"));
+        assert_eq!(p.set_aside.len(), 1);
+        assert_eq!(p.set_aside[0].rel, format!("{O}/1 - Shakira - How Do You Do.flac"));
+        assert!(p.warnings.iter().any(|w| w.contains("didn't rip cleanly")), "{:?}", p.warnings);
+    }
+
+    #[test]
+    fn an_already_fixed_rip_says_so() {
+        const O: &str = "A/B";
+        let songs = vec![tr(&format!("{O}/01 - Song.flac"), "Song", "A", "B", 1, 1000, 200)];
+        let log = "Exact Audio Copy V1.8\nTrack  1\n Filename E:\\x\\1 - A - Song.wav\n Accurately ripped (confidence 5)\nEnd of status report\n";
+        let v = FolderView { folder: O.into(), songs, logs: vec![("x.log".into(), riplog::parse(log))], ..Default::default() };
+        let p = plan(&v);
+        assert!(p.blockers.iter().any(|b| b.contains("already been fixed")), "{:?}", p.blockers);
     }
 }

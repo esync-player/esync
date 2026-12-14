@@ -28,6 +28,9 @@ tauri-plugin-updater = "2"
 # Launching the app again focuses the window that is already open.
 tauri-plugin-single-instance = "2"
 ureq = { version = "2", features = ["json"] }
+# Reading audio CDs (Windows, Mac, Linux).
+cd-da-reader = "1"
+walkdir = "2"
 
 # The Roku developer password lives in Windows Credential Manager (Keychain on a Mac).
 [target.'cfg(windows)'.dependencies]

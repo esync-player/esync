@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod cdrip;
 mod cloud;
 mod dj;
 mod heal;
@@ -92,6 +93,9 @@ pub struct Settings {
     /// album is being fixed, and start them again afterwards.
     #[serde(default = "yes")]
     pub pause_cloud: bool,
+    /// The CD drive's read offset correction in samples (None = not set:
+    /// taken from the listener's older rip logs if there are any).
+    pub cd_offset: Option<i32>,
     /// Fix good rips that replace nothing without asking first.
     #[serde(default = "yes")]
     pub rip_auto_fix: bool,
@@ -122,6 +126,7 @@ impl Default for Settings {
             rip_watch: true,
             set_aside_dir: String::new(),
             pause_cloud: true,
+            cd_offset: None,
             rip_auto_fix: true,
         }
     }
@@ -949,6 +954,14 @@ pub fn run() {
             manage::tidy_apply,
             manage::standard_check,
             manage::standard_apply,
+            cdrip::cd_drives,
+            cdrip::cd_read,
+            cdrip::cd_library_match,
+            cdrip::cd_cover,
+            cdrip::cd_offset_guess,
+            cdrip::cd_rip,
+            cdrip::cd_rip_cancel,
+            cdrip::cd_rip_busy,
             heal::rip_check,
             heal::rip_apply,
             heal::rips_pending,

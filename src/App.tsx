@@ -9,6 +9,7 @@ import SettingsIcon from "@mui/icons-material/Settings";
 import LibraryMusicIcon from "@mui/icons-material/LibraryMusic";
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import RadioIcon from "@mui/icons-material/Radio";
+import AlbumIcon from "@mui/icons-material/Album";
 import DarkModeIcon from "@mui/icons-material/DarkModeOutlined";
 import LightModeIcon from "@mui/icons-material/LightModeOutlined";
 import { makeTheme } from "./theme";
@@ -21,6 +22,7 @@ import ThemesPage from "./pages/ThemesPage";
 import LibraryPage from "./pages/LibraryPage";
 import VisualizerPage from "./pages/VisualizerPage";
 import DjPage from "./pages/DjPage";
+import RipPage from "./pages/RipPage";
 import { PlayerProvider, usePlayer } from "./player/PlayerContext";
 import NowPlayingBar from "./components/NowPlayingBar";
 import QueueDrawer from "./components/QueueDrawer";
@@ -31,14 +33,15 @@ import WelcomeDialog from "./components/WelcomeDialog";
 // Pages only for syncing an iPod.
 const IPOD_PAGES: Page[] = ["device", "sync", "themes"];
 
-type Page = "library" | "dj" | "visualizer" | "device" | "sync" | "playlists" | "themes" | "settings";
+type Page = "library" | "rip" | "dj" | "visualizer" | "device" | "sync" | "playlists" | "themes" | "settings";
 
 // Pages that lay themselves out to fill the window, with their own list scrolling
 // inside. Every other page is a column of cards that scrolls as one page.
-const FILL_PAGES: Page[] = ["library", "visualizer", "playlists", "sync"];
+const FILL_PAGES: Page[] = ["library", "rip", "visualizer", "playlists", "sync"];
 
 const NAV: { id: Page; label: string; icon: JSX.Element }[] = [
   { id: "library", label: "Library", icon: <LibraryMusicIcon /> },
+  { id: "rip", label: "Rip CD", icon: <AlbumIcon /> },
   { id: "dj", label: "DJ", icon: <RadioIcon /> },
   { id: "visualizer", label: "Visualizer", icon: <AutoAwesomeIcon /> },
   { id: "device", label: "Device", icon: <UsbIcon /> },
@@ -174,6 +177,7 @@ export default function App() {
 
         <Box component="main" sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: fill ? "hidden" : "auto", p: fill ? 3 : 4, bgcolor: "background.default" }}>
           {settings && page === "library" && <LibraryPage key={settings.library_root} settings={settings} notify={notify} />}
+          {settings && page === "rip" && <RipPage settings={settings} onChange={updateSettings} notify={notify} />}
           {page === "dj" && <DjPage notify={notify} />}
           {page === "visualizer" && <VisualizerPage notify={notify} />}
           {settings && page === "device" && <DevicePage settings={settings} onChange={updateSettings} notify={notify} />}

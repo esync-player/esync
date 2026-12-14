@@ -24,9 +24,16 @@ md5 = "0.7"
 bzip2 = "0.4"
 tar = "0.4"
 flate2 = "1"
+sha1 = "0.10"
+base64 = "0.22"
+crc32fast = "1"
+flacenc = { version = "0.5", default-features = false, features = ["par"] }
+claxon = "0.4"
 
 [dev-dependencies]
 tempfile = "3"
+# Only for examples/rip_test.rs (the app uses it from src-tauri).
+cd-da-reader = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Time"] }
