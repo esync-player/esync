@@ -26,6 +26,8 @@ export interface Settings {
   set_aside_dir: string;
   /** Close cloud backup apps while an album is being fixed. */
   pause_cloud: boolean;
+  /** Fix good rips that replace nothing without asking first. */
+  rip_auto_fix: boolean;
 }
 
 export interface StatsReport {
@@ -369,6 +371,18 @@ export interface SongFix {
 
 export type RipVerdict = "verified" | "clean" | "problems" | "incomplete";
 
+/** A good rip eSync fixed on its own. */
+export interface RipFixed {
+  folder: string;
+  artist: string;
+  album: string;
+  renamed: number;
+  retagged: number;
+  cover: boolean;
+  paused: string[];
+  skipped: number;
+}
+
 export interface PendingRip {
   folder: string;
   artist: string;
@@ -616,6 +630,7 @@ export const api = {
   ripsPending: () => invoke<PendingRip[]>("rips_pending"),
   ripDismiss: (folder: string) => invoke<PendingRip[]>("rip_dismiss", { folder }),
   onRipsPending: (cb: (r: PendingRip[]) => void): Promise<UnlistenFn> => listen<PendingRip[]>("rips-pending", (e) => cb(e.payload)),
+  onRipFixed: (cb: (r: RipFixed) => void): Promise<UnlistenFn> => listen<RipFixed>("rip-fixed", (e) => cb(e.payload)),
   dupesFind: () => invoke<DupeGroup[]>("dupes_find"),
   dupesSetAside: (pairs: [string, string][]) => invoke<MoveResult>("dupes_set_aside", { pairs }),
   movesHistory: () => invoke<EditBatch[]>("moves_history"),

@@ -415,7 +415,27 @@ impl HealPlan {
             || !self.playlists.is_empty()
             || !self.carry.is_empty()
     }
+
+    /// Safe to do without asking: every rip log says the rip is good,
+    /// nothing leaves the album, and nothing unusual turned up. Only names,
+    /// tags, numbering, the cover and the playlist change (all undoable).
+    pub fn routine(&self) -> bool {
+        self.blockers.is_empty()
+            && !self.logs.is_empty()
+            && self
+                .logs
+                .iter()
+                .all(|l| matches!(l.verdict, Verdict::Verified | Verdict::Clean))
+            && self.set_aside.is_empty()
+            && self.carry.is_empty()
+            && self.warnings.iter().all(|w| w == NO_GENRE || w == NO_COVER)
+    }
 }
+
+/// Warnings that don't need the listener's say.
+const NO_GENRE: &str =
+    "No song in the album has a genre. You can add one with Edit info afterwards.";
+const NO_COVER: &str = "There's no cover art in the folder or in the songs.";
 
 /// The songs of the newest rip in the folder, in CD order, with the log
 /// each came from. Falls back to the playlist the ripper saved when there's
@@ -652,9 +672,7 @@ pub fn plan(v: &FolderView) -> HealPlan {
         )
     });
     if genre.is_none() {
-        warnings.push(
-            "No song in the album has a genre. You can add one with Edit info afterwards.".into(),
-        );
+        warnings.push(NO_GENRE.into());
     }
 
     // Cover: keep a cover.jpg that's there, else make one from the largest
@@ -689,7 +707,7 @@ pub fn plan(v: &FolderView) -> HealPlan {
     };
     let cover_available = has_cover_jpg || cover.is_some();
     if !cover_available {
-        warnings.push("There's no cover art in the folder or in the songs.".into());
+        warnings.push(NO_COVER.into());
     }
 
     // Songs: numbers, names, tags.
@@ -1451,8 +1469,12 @@ pub fn find_new(root: &Path, since: i64) -> Vec<RipMark> {
 /// ("1 - Artist - Title.flac")? Only file names are looked at, so this is
 /// quick even for thousands of playlists.
 fn lists_ripper_names(path: &Path) -> bool {
-    let Some(dir) = path.parent() else { return false };
-    let Ok(bytes) = std::fs::read(path) else { return false };
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
     let text = String::from_utf8_lossy(&bytes);
     text.lines()
         .map(|l| l.trim().trim_start_matches('\u{feff}'))
@@ -1763,6 +1785,36 @@ mod tests {
             p.songs[0].to.as_deref(),
             Some(format!("{O}/01 - How Do You Do.flac").as_str())
         );
+    }
+
+    #[test]
+    fn only_a_plain_good_rip_is_fixed_without_asking() {
+        // Older copies would be set aside: ask first.
+        assert!(!plan(&she_wolf()).routine());
+        // A good rip into a folder of its own: just tidy it.
+        let mut v = she_wolf();
+        v.songs.retain(|s| s.mtime >= 2000);
+        v.extras.retain(|r, _| r.contains(" - Shakira"));
+        v.orphans.clear();
+        let p = plan(&v);
+        assert!(p.has_work());
+        assert!(
+            p.set_aside.is_empty() && p.carry.is_empty(),
+            "{:?}",
+            p.carry
+        );
+        assert!(p.routine(), "{:?}", p.warnings);
+        // ...but not when the log reports problems, or there's no log.
+        let mut bad = v.clone();
+        bad.logs[0].1 = riplog::parse(
+            "Exact Audio Copy V1.8\n\nTrack  1\n\n     Filename D:\\x\\1 - Shakira - She Wolf.wav\n\n     Suspicious position 0:01:02\n     Copy CRC 1\n\nThere were errors\n\nEnd of status report\n",
+        );
+        let bp = plan(&bad);
+        assert_eq!(bp.logs[0].verdict, Verdict::Problems);
+        assert!(!bp.routine());
+        let mut none = v;
+        none.logs.clear();
+        assert!(!plan(&none).routine());
     }
 
     #[test]

@@ -174,26 +174,42 @@ pub async fn rip_apply(
     fingerprint: String,
 ) -> CmdResult<HealResult> {
     refuse_during_sync(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        // Cloud backup apps mirroring the library could upload songs
-        // halfway through being renamed, or bring old names back.
-        let paused = if load_settings(&app).pause_cloud {
-            crate::cloud::pause()
-        } else {
-            Vec::new()
-        };
-        let r = {
-            let _turn = take_turn();
-            apply(&app, &folder, &fingerprint)
-        };
-        crate::cloud::resume(&paused);
-        r.map(|mut r| {
-            r.paused = paused.iter().map(|p| p.name.to_string()).collect();
-            r
-        })
+    tauri::async_runtime::spawn_blocking(move || fix_now(&app, &folder, &fingerprint))
+        .await
+        .map_err(err)?
+}
+
+/// Apply a fix, with cloud backup apps paused if the listener wants that.
+fn fix_now(app: &AppHandle, folder: &str, fingerprint: &str) -> CmdResult<HealResult> {
+    // Cloud backup apps mirroring the library could upload songs halfway
+    // through being renamed, or bring old names back.
+    let paused = if load_settings(app).pause_cloud {
+        crate::cloud::pause()
+    } else {
+        Vec::new()
+    };
+    let r = {
+        let _turn = take_turn();
+        apply(app, folder, fingerprint)
+    };
+    crate::cloud::resume(&paused);
+    r.map(|mut r| {
+        r.paused = paused.iter().map(|p| p.name.to_string()).collect();
+        r
     })
-    .await
-    .map_err(err)?
+}
+
+/// A rip fixed without asking, for the "fixed" note in the window.
+#[derive(Serialize, Clone)]
+struct AutoFixed {
+    folder: String,
+    artist: String,
+    album: String,
+    renamed: usize,
+    retagged: usize,
+    cover: bool,
+    paused: Vec<String>,
+    skipped: usize,
 }
 
 fn apply(app: &AppHandle, folder: &str, fingerprint: &str) -> CmdResult<HealResult> {
@@ -429,6 +445,30 @@ fn look(app: &AppHandle) -> CmdResult<()> {
                 .set_meta(&done_key(&m.folder), &t.to_string())
                 .map_err(err)?;
             continue;
+        }
+        // A good rip with nothing to replace: tidy it up without asking.
+        // Everything it does can be undone from Edits.
+        if s.rip_auto_fix && plan.routine() {
+            match fix_now(app, &m.folder, &plan.fingerprint) {
+                Ok(r) => {
+                    let _ = app.emit(
+                        "rip-fixed",
+                        AutoFixed {
+                            folder: m.folder.clone(),
+                            artist: plan.artist.clone(),
+                            album: plan.album.clone(),
+                            renamed: r.renamed,
+                            retagged: r.retagged,
+                            cover: r.cover,
+                            paused: r.paused,
+                            skipped: r.skipped.len(),
+                        },
+                    );
+                    continue;
+                }
+                // Couldn't: offer it the usual way instead.
+                Err(e) => eprintln!("[rips] {}: {e}", m.folder),
+            }
         }
         let verdict = plan.logs.iter().map(|l| l.verdict).max_by_key(|v| match v {
             Verdict::Problems => 3,

@@ -110,8 +110,19 @@ export default function App() {
       const r = rips[rips.length - 1];
       notify(`New CD rip found: ${r.album || r.folder}. eSync can fix the album for you.`, "info", { label: "Review", run: () => setPage("library") });
     });
+    // A good rip was tidied up without asking.
+    const un2 = api.onRipFixed((r) => {
+      const what = `${r.album || r.folder}${r.artist ? ` by ${r.artist}` : ""}`;
+      const paused = r.paused.length ? ` ${r.paused.join(" and ")} paused during the fix and started again.` : "";
+      if (r.skipped) {
+        notify(`Fixed the new CD rip of ${what}, but ${r.skipped} ${r.skipped === 1 ? "file" : "files"} couldn't be changed. Right-click a song and pick "Fix album after a CD rip" to see why.`, "warning");
+      } else {
+        notify(`Fixed the new CD rip of ${what}: names, tags and cover now follow the standard. You can undo it in Edits.${paused}`, "success");
+      }
+    });
     return () => {
       un.then((f) => f());
+      un2.then((f) => f());
     };
   }, [notify]);
 

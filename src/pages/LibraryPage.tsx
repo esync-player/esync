@@ -385,10 +385,18 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
   useEffect(() => {
     api.ripsPending().then(setRips).catch(() => {});
     const un = api.onRipsPending(setRips);
+    // A rip fixed on its own renamed files: show the new names.
+    const un2 = api.onRipFixed(() => {
+      api.libraryLoad().then((t) => {
+        setTracks(t);
+        clearArtCache();
+      }).catch(() => {});
+    });
     return () => {
       un.then((f) => f());
+      un2.then((f) => f());
     };
-  }, []);
+  }, [setTracks]);
 
   const ripDone = (r: HealResult, plan: HealPlan) => {
     setRipFolder(null);

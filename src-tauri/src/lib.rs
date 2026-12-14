@@ -92,6 +92,9 @@ pub struct Settings {
     /// album is being fixed, and start them again afterwards.
     #[serde(default = "yes")]
     pub pause_cloud: bool,
+    /// Fix good rips that replace nothing without asking first.
+    #[serde(default = "yes")]
+    pub rip_auto_fix: bool,
 }
 
 fn yes() -> bool {
@@ -119,6 +122,7 @@ impl Default for Settings {
             rip_watch: true,
             set_aside_dir: String::new(),
             pause_cloud: true,
+            rip_auto_fix: true,
         }
     }
 }
