@@ -13,6 +13,7 @@ import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import QueuePlayNextIcon from "@mui/icons-material/QueuePlayNext";
 import AddToQueueIcon from "@mui/icons-material/AddToQueue";
 import VolumeUpIcon from "@mui/icons-material/VolumeUp";
+import { android, isPhone } from "../platform";
 import { api, EditBatch, EditResult, formatQuality, formatTime, PlaylistInfo, Settings, Track } from "../api";
 import PlaylistAddIcon from "@mui/icons-material/PlaylistAdd";
 import { NameDialog } from "./PlaylistsPage";
@@ -24,12 +25,15 @@ import DriveFileMoveIcon from "@mui/icons-material/DriveFileMove";
 import RuleIcon from "@mui/icons-material/Rule";
 import type { HealPlan, HealResult, MoveResult, PendingRip, StandardResult } from "../api";
 import { usePlayer } from "../player/PlayerContext";
+import { useOffline } from "../player/offline";
+import DownloadIcon from "@mui/icons-material/DownloadForOffline";
+import DownloadDoneIcon from "@mui/icons-material/OfflinePin";
 import Stars from "../components/Stars";
 import TagEditor from "../components/TagEditor";
 import { Album, AlbumGrid, clearArtCache, Cover, Group, GroupList } from "../components/Browse";
 import type { Notify } from "../App";
 
-const ROW = 36;
+const ROW = isPhone ? 60 : 36;
 
 type SortKey = "default" | "title" | "artist" | "album" | "duration_ms" | "rating" | "added" | "quality";
 
@@ -105,7 +109,7 @@ const GRID = `40px ${COLS.map((c) => c.width).join(" ")}`;
 
 export default function LibraryPage({ settings, notify }: { settings: Settings; notify: Notify }) {
   const player = usePlayer();
-  const { tracks, setTracks, status } = player;
+  const { tracks, tracksVersion, setTracks, patchTracks, status } = player;
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "default", desc: false });
   const [scan, setScan] = useState<{ done: number; total: number } | null>(null);
@@ -127,6 +131,11 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
   const [checkingArt, setCheckingArt] = useState(false);
   const [addMenu, setAddMenu] = useState<{ x: number; y: number; rels: string[]; lists: PlaylistInfo[] } | null>(null);
   const [newList, setNewList] = useState<string[] | null>(null);
+  const offline = useOffline();
+  const [offlineOnly, setOfflineOnly] = useState(false);
+  const haystackCache = useRef<
+    Map<string, { title: string; artist: string; album_artist: string; album: string; genre: string; year: number | null; folded: string }>
+  >(new Map());
 
   const rescan = useCallback(async () => {
     setScan({ done: 0, total: 0 });
@@ -147,6 +156,20 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
       setScan(null);
     }
   }, [notify, setTracks]);
+
+  // Phone: the first look at the folder happens before Android allows it,
+  // so look again as soon as access is given (on coming back from Settings).
+  useEffect(() => {
+    if (!android) return;
+    let had = android.hasMusicAccess();
+    const again = () => {
+      const now = android?.hasMusicAccess() ?? true;
+      if (now && !had) rescan();
+      had = now;
+    };
+    document.addEventListener("visibilitychange", again);
+    return () => document.removeEventListener("visibilitychange", again);
+  }, [rescan]);
 
   // Show the saved index at once, then check the folder for changes.
   useEffect(() => {
@@ -170,10 +193,41 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.library_root]);
 
-  const haystack = useMemo(
-    () => tracks.map((t) => fold(`${t.title} ${t.artist} ${t.album_artist} ${t.album} ${t.genre} ${t.year ?? ""}`)),
-    [tracks],
-  );
+  // Keyed on tracksVersion (not tracks) so rating clicks never rebuild search strings,
+  // and cached per track so editing one song's tags only normalizes that one song.
+  const haystack = useMemo(() => {
+    const prev = haystackCache.current;
+    const next = new Map<string, { title: string; artist: string; album_artist: string; album: string; genre: string; year: number | null; folded: string }>();
+    const out = tracks.map((t) => {
+      const hit = prev.get(t.rel);
+      if (
+        hit &&
+        hit.title === t.title &&
+        hit.artist === t.artist &&
+        hit.album_artist === t.album_artist &&
+        hit.album === t.album &&
+        hit.genre === t.genre &&
+        hit.year === t.year
+      ) {
+        next.set(t.rel, hit);
+        return hit.folded;
+      }
+      const folded = fold(`${t.title} ${t.artist} ${t.album_artist} ${t.album} ${t.genre} ${t.year ?? ""}`);
+      next.set(t.rel, {
+        title: t.title,
+        artist: t.artist,
+        album_artist: t.album_artist,
+        album: t.album,
+        genre: t.genre,
+        year: t.year,
+        folded,
+      });
+      return folded;
+    });
+    haystackCache.current = next;
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tracksVersion]);
 
   const matcher = useMemo((): ((t: Track) => boolean) | null => {
     if (!filter) return null;
@@ -181,16 +235,19 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
     if (filter.kind === "artist") return (t) => fold(artistOf(t)) === filter.value || fold(t.artist) === filter.value;
     if (filter.kind === "genre") return (t) => fold(t.genre) === filter.value;
     return fixMatcher(filter.value as FixId, tracks, missingArt);
-  }, [filter, tracks, missingArt]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filter, tracksVersion, missingArt]);
 
   // Indexes of the tracks that pass the filter and the search.
   const base = useMemo(() => {
     const words = fold(query).split(/\s+/).filter(Boolean);
     let idx = tracks.map((_, i) => i);
     if (matcher) idx = idx.filter((i) => matcher(tracks[i]));
+    if (offlineOnly && offline.enabled) idx = idx.filter((i) => offline.onPhone.has(tracks[i].rel));
     if (words.length) idx = idx.filter((i) => words.every((w) => haystack[i].includes(w)));
     return idx;
-  }, [tracks, haystack, query, matcher]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tracksVersion, haystack, query, matcher, offlineOnly, offline.enabled, offline.onPhone]);
 
   const albums = useMemo((): Album[] => {
     const m = new Map<string, Album>();
@@ -206,7 +263,8 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
       if (t.year && (!a.year || t.year > a.year)) a.year = t.year;
     }
     return [...m.values()];
-  }, [base, tracks]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [base, tracksVersion]);
 
   const groups = useCallback((by: "artist" | "genre"): Group[] => {
     const m = new Map<string, { name: string; albums: Set<string>; songs: number }>();
@@ -225,7 +283,8 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
     return [...m.entries()]
       .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
       .map(([, g]) => ({ name: g.name, albums: g.albums.size, songs: g.songs }));
-  }, [base, tracks]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [base, tracksVersion]);
   const artists = useMemo(() => (view === "artists" ? groups("artist") : []), [view, groups]);
   const genres = useMemo(() => (view === "genres" ? groups("genre") : []), [view, groups]);
 
@@ -237,7 +296,8 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
       out[f.id] = f.id === "no_cover" ? (missingArt?.size ?? 0) : tracks.reduce((n, t) => n + (m(t) ? 1 : 0), 0);
     }
     return out;
-  }, [view, tracks, missingArt]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, tracksVersion, missingArt]);
 
   const visible = useMemo(() => {
     let idx = base;
@@ -324,7 +384,7 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
 
   const saved = (r: EditResult) => {
     setEditing(null);
-    setTracks(r.tracks);
+    patchTracks(r.changed);
     showResult(r, "Saved");
   };
 
@@ -349,7 +409,7 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
   const undo = async (batch: number) => {
     try {
       const r = await api.tagsUndo(batch);
-      setTracks(r.tracks);
+      patchTracks(r.changed);
       showResult({ ...r, batch: null }, "Undone for");
       if (history) setHistory(await loadHistory());
     } catch (e) {
@@ -482,14 +542,15 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
 
   return (
     <Stack sx={{ height: "100%", minHeight: 0 }} spacing={2}>
-      <Stack direction="row" spacing={2} alignItems="center">
-        <Typography variant="h4" sx={{ flexShrink: 0 }}>Library</Typography>
+      <Stack direction="row" spacing={isPhone ? 1 : 2} alignItems="center" useFlexGap flexWrap={isPhone ? "wrap" : "nowrap"}>
+        {!isPhone && <Typography variant="h4" sx={{ flexShrink: 0 }}>Library</Typography>}
         <TextField
           placeholder="Search songs, artists, albums"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon /></InputAdornment> }}
-          sx={{ maxWidth: 420, minWidth: 160 }}
+          size={isPhone ? "small" : "medium"}
+          sx={isPhone ? { flex: "1 1 100%" } : { maxWidth: 420, minWidth: 160 }}
         />
         <Typography variant="body2" color="text.secondary" sx={{ flexShrink: 0 }}>
           {query || filter ? `${visible.length.toLocaleString()} of ` : ""}{tracks.length.toLocaleString()} songs
@@ -499,18 +560,20 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
           onClick={() => player.play(visible.map((t) => t.rel), status?.settings.shuffle ? Math.floor(Math.random() * visible.length) : 0)}>
           Play all
         </Button>
-        <Button sx={{ flexShrink: 0, whiteSpace: "nowrap" }} startIcon={<HistoryIcon />} onClick={async () => { try { setHistory(await loadHistory()); } catch (e) { notify(String(e), "error"); } }}>Edits</Button>
+        {!isPhone && <Button sx={{ flexShrink: 0, whiteSpace: "nowrap" }} startIcon={<HistoryIcon />} onClick={async () => { try { setHistory(await loadHistory()); } catch (e) { notify(String(e), "error"); } }}>Edits</Button>}
         <Button sx={{ flexShrink: 0, whiteSpace: "nowrap" }} startIcon={<RefreshIcon />} onClick={rescan} disabled={!!scan}>Rescan</Button>
       </Stack>
-      <Stack direction="row" alignItems="center" spacing={2} sx={{ mt: "8px !important" }}>
-        <Tabs value={view} onChange={(_, v: View) => { setView(v); if (v === "fix" || (filter?.kind === "fix" && v !== "songs")) setFilter(null); }}>
+      <Stack direction="row" alignItems="center" spacing={2} sx={{ mt: "8px !important", minWidth: 0 }}>
+        <Tabs variant={isPhone ? "scrollable" : "standard"} scrollButtons={false} sx={{ minWidth: 0 }} value={view} onChange={(_, v: View) => { setView(v); if (v === "fix" || (filter?.kind === "fix" && v !== "songs")) setFilter(null); }}>
           <Tab value="songs" label="Songs" />
           <Tab value="albums" label="Albums" />
           <Tab value="artists" label="Artists" />
           <Tab value="genres" label="Genres" />
-          <Tab value="fix" label="Needs attention" />
+          {!isPhone && <Tab value="fix" label="Needs attention" />}
         </Tabs>
-        {filter && view !== "fix" && <Chip label={filter.label} onDelete={() => setFilter(null)} color="primary" variant="outlined" />}
+        {offline.enabled && <Chip size="small" icon={<DownloadDoneIcon />} label="On this phone" color={offlineOnly ? "primary" : "default"}
+          variant={offlineOnly ? "filled" : "outlined"} onClick={() => setOfflineOnly(!offlineOnly)} sx={{ flexShrink: 0 }} />}
+        {filter && view !== "fix" && !isPhone && <Chip label={filter.label} onDelete={() => setFilter(null)} color="primary" variant="outlined" />}
         <Box sx={{ flex: 1 }} />
         {view === "songs" && selected.size > 0 && (
           <Button startIcon={<EditIcon />} onClick={() => editRels([...selected])}>
@@ -518,6 +581,9 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
           </Button>
         )}
       </Stack>
+      {filter && view !== "fix" && isPhone && (
+        <Box><Chip label={filter.label} onDelete={() => setFilter(null)} color="primary" variant="outlined" sx={{ maxWidth: "100%" }} /></Box>
+      )}
       {scan && (
         <Box>
           <LinearProgress variant={scan.total ? "determinate" : "indeterminate"} value={scan.total ? (100 * scan.done) / scan.total : 0} />
@@ -527,7 +593,7 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
         </Box>
       )}
 
-      {rips.length > 0 && (
+      {rips.length > 0 && !isPhone && (
         <Alert severity="info" icon={<AlbumOutlinedIcon />} sx={{ alignItems: "center", flexShrink: 0 }}
           action={<Button color="inherit" size="small" onClick={() => setRipFolder({ folder: rips[0].folder, pending: true })}>Review</Button>}>
           New CD rip: <b>{rips[0].artist ? `${rips[0].artist} – ` : ""}{rips[0].album || rips[0].folder}</b>.
@@ -537,8 +603,8 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
       )}
 
       {view === "songs" && filter?.kind === "album" && visible.length > 0 && (
-        <Stack direction="row" spacing={3} alignItems="flex-end">
-          <Cover rel={visible[0].rel} size={256} px={140} />
+        <Stack direction="row" spacing={isPhone ? 2 : 3} alignItems="flex-end">
+          <Cover rel={visible[0].rel} size={256} px={isPhone ? 96 : 140} />
           <Box sx={{ minWidth: 0 }}>
             <Typography variant="h5" noWrap>{visible[0].album || "Unknown album"}</Typography>
             <Typography color="text.secondary" noWrap>
@@ -546,7 +612,14 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
             </Typography>
             <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
               <Button variant="contained" startIcon={<PlayArrowIcon />} onClick={() => player.play(visible.map((t) => t.rel), 0)}>Play</Button>
-              <Button startIcon={<EditIcon />} onClick={() => editRels(visible.map((t) => t.rel))}>Edit album info</Button>
+              {!isPhone && <Button startIcon={<EditIcon />} onClick={() => editRels(visible.map((t) => t.rel))}>Edit album info</Button>}
+              {offline.enabled && (() => {
+                const rels = visible.map((t) => t.rel);
+                const kept = rels.every((r) => offline.kept.has(r));
+                return <Button startIcon={kept ? <DownloadDoneIcon /> : <DownloadIcon />} onClick={() => offline.keep(rels, !kept).catch((e) => notify(String(e), "error"))}>
+                  {kept ? "Downloaded" : "Download"}
+                </Button>;
+              })()}
             </Stack>
           </Box>
         </Stack>
@@ -616,7 +689,7 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
       )}
 
       {view === "songs" && <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", bgcolor: "background.paper", borderRadius: 3, overflow: "hidden" }}>
-        <Box sx={{ display: "grid", gridTemplateColumns: GRID, alignItems: "center", px: 1, height: 40, borderBottom: 1, borderColor: "divider", flexShrink: 0 }}>
+        {!isPhone && <Box sx={{ display: "grid", gridTemplateColumns: GRID, alignItems: "center", px: 1, height: 40, borderBottom: 1, borderColor: "divider", flexShrink: 0 }}>
           <span />
           {COLS.map((c) => (
             <Typography key={c.key} variant="caption" onClick={() => header(c.key)}
@@ -624,7 +697,7 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
               {c.label}{sort.key === c.key ? (sort.desc ? " ↓" : " ↑") : ""}
             </Typography>
           ))}
-        </Box>
+        </Box>}
         <Box ref={scroller} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} sx={{ flex: 1, overflow: "auto", position: "relative" }}>
           {loaded && !tracks.length && !scan && (
             <Typography color="text.secondary" sx={{ p: 3 }}>No music found in {settings.library_root}.</Typography>
@@ -634,6 +707,29 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
               const i = first + k;
               const playing = status?.rel === t.rel && status.state !== "stopped";
               const sel = selected.has(t.rel);
+              if (isPhone) return (
+                // Phone: tap plays from here, a long press opens the menu.
+                <Box key={t.rel} onClick={() => playFrom(i)} onContextMenu={(e) => contextMenu(e, i)}
+                  sx={{
+                    position: "absolute", top: i * ROW, left: 0, right: 0, height: ROW, px: 1.5,
+                    display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", columnGap: 1, alignItems: "center", userSelect: "none",
+                    WebkitTouchCallout: "none", bgcolor: sel ? "action.selected" : "transparent",
+                    color: playing ? "primary.main" : "text.primary",
+                  }}>
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography variant="body2" noWrap sx={{ fontWeight: playing ? 700 : 500 }}>
+                      {offline.enabled && offline.onPhone.has(t.rel) && <DownloadDoneIcon sx={{ fontSize: 14, mr: 0.5, verticalAlign: "-2px", color: offline.kept.has(t.rel) ? "primary.main" : "text.disabled" }} />}
+                      {t.title}
+                    </Typography>
+                    <Typography variant="caption" noWrap component="div" color={playing ? "inherit" : "text.secondary"}>
+                      {[t.artist, t.album].filter(Boolean).join(" · ")}
+                    </Typography>
+                  </Box>
+                  <Box onClick={(e) => e.stopPropagation()}>
+                    <Stars value={t.rating} onChange={(v) => rateSongs([t.rel], v)} />
+                  </Box>
+                </Box>
+              );
               return (
                 <Box key={t.rel} onClick={(e) => click(e, i)} onDoubleClick={() => playFrom(i)} onContextMenu={(e) => contextMenu(e, i)}
                   sx={{
@@ -682,19 +778,25 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
         }}>
           <ListItemIcon><PlaylistAddIcon fontSize="small" /></ListItemIcon>Add to playlist…
         </MenuItem>
-        <Divider />
-        <MenuItem onClick={() => { if (menu) editRels(menu.rels); setMenu(null); }}>
+        {offline.enabled && menu && (() => {
+          const kept = menu.rels.every((r) => offline.kept.has(r));
+          return <MenuItem onClick={() => { offline.keep(menu.rels, !kept).catch((e) => notify(String(e), "error")); setMenu(null); }}>
+            <ListItemIcon>{kept ? <DownloadDoneIcon fontSize="small" /> : <DownloadIcon fontSize="small" />}</ListItemIcon>{kept ? "Remove download" : "Download"}
+          </MenuItem>;
+        })()}
+        {!isPhone && <Divider />}
+        {!isPhone && <MenuItem onClick={() => { if (menu) editRels(menu.rels); setMenu(null); }}>
           <ListItemIcon><EditIcon fontSize="small" /></ListItemIcon>Edit info{menu && menu.rels.length > 1 ? ` (${menu.rels.length} songs)` : ""}…
-        </MenuItem>
-        <MenuItem onClick={() => { if (menu) setStandard(menu.rels); setMenu(null); }}>
+        </MenuItem>}
+        {!isPhone && <MenuItem onClick={() => { if (menu) setStandard(menu.rels); setMenu(null); }}>
           <ListItemIcon><RuleIcon fontSize="small" /></ListItemIcon>Fix to library standard…
-        </MenuItem>
-        <MenuItem onClick={() => { if (menu) setRipFolder({ folder: ripFolderOf(menu.rels[0]), pending: false }); setMenu(null); }}>
+        </MenuItem>}
+        {!isPhone && <MenuItem onClick={() => { if (menu) setRipFolder({ folder: ripFolderOf(menu.rels[0]), pending: false }); setMenu(null); }}>
           <ListItemIcon><AlbumOutlinedIcon fontSize="small" /></ListItemIcon>Fix album after a CD rip…
-        </MenuItem>
-        <MenuItem onClick={() => { if (menu) setTidy(menu.rels); setMenu(null); }}>
+        </MenuItem>}
+        {!isPhone && <MenuItem onClick={() => { if (menu) setTidy(menu.rels); setMenu(null); }}>
           <ListItemIcon><DriveFileMoveIcon fontSize="small" /></ListItemIcon>Tidy file names…
-        </MenuItem>
+        </MenuItem>}
         {menu && menu.rels.length === 1 && (() => {
           const t = tracks.find((x) => x.rel === menu.rels[0]);
           if (!t) return null;

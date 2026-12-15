@@ -43,7 +43,7 @@ fn now() -> i64 {
 }
 
 fn layout(app: &AppHandle) -> CmdResult<Layout> {
-    Ok(Layout { root: app.path().app_local_data_dir().map_err(err)?.join("dj-voice") })
+    Ok(Layout { root: crate::dirs::local_data(&app).map_err(err)?.join("dj-voice") })
 }
 
 #[cfg(windows)]
@@ -471,9 +471,38 @@ pub(crate) fn speak_show(app: &AppHandle, show: &Show) -> Option<(Option<PathBuf
     Some((opener, intros))
 }
 
+/// The DJ's voice is set up and turned on.
+#[cfg(desktop)]
+pub(crate) fn ready(app: &AppHandle) -> bool {
+    let cfg = load_dj_settings(app);
+    cfg.voice_enabled && layout(app).ok().and_then(|l| voice_of(&cfg, &l)).is_some()
+}
+
+/// Which voice speaks now: "studio" (Maya) or "classic" (Kokoro).
+#[cfg(desktop)]
+pub(crate) fn voice_kind(app: &AppHandle) -> String {
+    let cfg = load_dj_settings(app);
+    match layout(app).ok().and_then(|l| voice_of(&cfg, &l)) {
+        Some(v) if v.starts_with("maya@") => "studio".into(),
+        _ => "classic".into(),
+    }
+}
+
+/// The phone's own voice (see [`voice_of`]).
+#[cfg(target_os = "android")]
+const PHONE_VOICE: &str = "android-tts";
+
 /// The voice to speak with: the studio voice when chosen and downloaded,
 /// else the classic one ("am_fenrir@1@1.5"). None if neither is set up.
 fn voice_of(cfg: &DjSettings, l: &Layout) -> Option<String> {
+    // The phone speaks with its own voice (Android's text-to-speech): the
+    // PC's voices need its graphics card and gigabytes of models.
+    #[cfg(target_os = "android")]
+    {
+        let _ = l;
+        return Some(PHONE_VOICE.to_string()).filter(|_| cfg.voice_enabled);
+    }
+    #[allow(unreachable_code)]
     if cfg.voice == dv::STUDIO_VOICE && studio_ready(l) {
         return Some(format!("maya@{}", cfg.studio_description.trim()));
     }
@@ -538,6 +567,29 @@ fn render(app: &AppHandle, l: &Layout, voice: &str, text: &str, label: &str) -> 
 
 /// [`render`] with your own names list (name, sounds like).
 fn render_with(app: &AppHandle, l: &Layout, voice: &str, own: &[(String, String)], text: &str, label: &str) -> CmdResult<PathBuf> {
+    #[cfg(target_os = "android")]
+    if voice == PHONE_VOICE {
+        // Recorded on the PC in the DJ's own voice? Then that.
+        if let Some(p) = crate::pc_shows::clip_for(app, text) {
+            return Ok(p);
+        }
+        let swaps: Vec<(String, String)> = own.iter().filter(|(n, s)| !n.trim().is_empty() && !s.trim().is_empty()).cloned().collect();
+        let said = dv::swap_names(&rbsync_maya::strip_tags(text), &swaps);
+        let out = l.clips().join(dv::clip_name(voice, &said, label));
+        if !out.is_file() {
+            std::fs::create_dir_all(l.clips()).map_err(err)?;
+            let raw = out.with_extension("tts");
+            crate::android::speak_to_file(&said, &raw)?;
+            let wav = std::fs::read(&raw).map_err(err);
+            let _ = std::fs::remove_file(&raw);
+            // Same loudness and lead-in as the PC's voices.
+            let leveled = dv::level_wav(&wav?, -18.0, 0.35, 0.6).map_err(err)?;
+            let part = out.with_extension("part");
+            std::fs::write(&part, leveled).map_err(err)?;
+            std::fs::rename(&part, &out).map_err(err)?;
+        }
+        return Ok(out);
+    }
     if let Some(description) = voice.strip_prefix("maya@") {
         // The studio voice says names well; only your own "sounds like"
         // entries are swapped in, as plain words.
@@ -571,6 +623,21 @@ fn render_with(app: &AppHandle, l: &Layout, voice: &str, own: &[(String, String)
     Ok(out)
 }
 
+/// A spoken intro, or None (noted in the log) when the voice failed: the
+/// show goes on without that intro.
+fn spoken(r: CmdResult<PathBuf>) -> Option<PathBuf> {
+    match r {
+        Ok(p) => Some(p),
+        Err(e) => {
+            #[cfg(target_os = "android")]
+            crate::android::log(&format!("DJ intro not spoken: {e}"));
+            #[cfg(not(target_os = "android"))]
+            eprintln!("DJ intro not spoken: {e}");
+            None
+        }
+    }
+}
+
 /// Keep the clip cache from growing forever: drop clips older than 30 days.
 fn prune_clips(l: &Layout) {
     let cutoff = std::time::SystemTime::now() - Duration::from_secs(30 * 86_400);
@@ -594,12 +661,14 @@ pub async fn dj_play_show(app: AppHandle, show: Show) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || play_show(&app, show)).await.map_err(err)?
 }
 
-fn play_show(app: &AppHandle, show: Show) -> CmdResult<()> {
+pub(crate) fn play_show(app: &AppHandle, show: Show) -> CmdResult<()> {
     let (st, vs) = (app.state::<PlayerState>(), app.state::<VoiceState>());
     let app = app.clone();
     let root = library_root(&app)?;
     let cfg: DjSettings = load_dj_settings(&app);
     crate::dj::remember_show(&app, &show);
+    #[cfg(mobile)]
+    crate::pc_shows::mark_played(&app, &show);
     // A show is a running order: shuffle would scatter its sets and intros.
     crate::player::shuffle_off(&app, &st);
     let l = layout(&app)?;
@@ -615,10 +684,10 @@ fn play_show(app: &AppHandle, show: Show) -> CmdResult<()> {
     let voice = voice.expect("checked");
     // First: opener and the first set, so music starts quickly.
     let mut first: Vec<PathBuf> = Vec::new();
-    if let Ok(p) = render(&app, &l, &voice, &show.opener, "Welcome") {
+    if let Some(p) = spoken(render(&app, &l, &voice, &show.opener, "Welcome")) {
         first.push(p);
     }
-    if let Ok(p) = render(&app, &l, &voice, &show.sets[0].intro, &show.sets[0].title) {
+    if let Some(p) = spoken(render(&app, &l, &voice, &show.sets[0].intro, &show.sets[0].title)) {
         first.push(p);
     }
     first.extend(songs(&show.sets[0]));
@@ -629,7 +698,7 @@ fn play_show(app: &AppHandle, show: Show) -> CmdResult<()> {
     std::thread::spawn(move || {
         for (intro, title, paths) in rest {
             let mut items = Vec::new();
-            if let Ok(p) = render(&app2, &l, &voice, &intro, &title) {
+            if let Some(p) = spoken(render(&app2, &l, &voice, &intro, &title)) {
                 items.push(p);
             }
             items.extend(paths);

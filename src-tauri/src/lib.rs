@@ -23,18 +23,31 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(mobile)]
+mod car;
+// Ripping CDs happens on a computer.
+#[cfg(not(target_os = "android"))]
 mod cdrip;
 mod cloud;
+mod dirs;
 mod dj;
+mod drive;
 mod heal;
 mod news;
+mod pc_shows;
 mod sound;
 mod voice;
 mod manage;
+mod media;
 mod player;
 mod playlists;
+mod podcasts;
 mod smart;
 mod secret;
+#[cfg(desktop)]
+mod share;
 mod tv;
 mod updates;
 mod winamp_link;
@@ -93,6 +106,11 @@ pub struct Settings {
     /// album is being fixed, and start them again afterwards.
     #[serde(default = "yes")]
     pub pause_cloud: bool,
+    /// Leave ratings, plays and song details in the library's `.esync`
+    /// folder for the phone app (through Google Drive), and bring the
+    /// phone's back.
+    #[serde(default)]
+    pub share_with_phone: bool,
     /// The CD drive's read offset correction in samples (None = not set:
     /// taken from the listener's older rip logs if there are any).
     pub cd_offset: Option<i32>,
@@ -123,9 +141,11 @@ impl Default for Settings {
             batch_gb: 0,
             ipod: false,
             welcomed: false,
-            rip_watch: true,
+            // CD rips happen on a computer.
+            rip_watch: !cfg!(target_os = "android"),
             set_aside_dir: String::new(),
             pause_cloud: true,
+            share_with_phone: false,
             cd_offset: None,
             rip_auto_fix: true,
         }
@@ -159,7 +179,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 pub(crate) fn settings_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(app.path().app_config_dir().map_err(err)?.join("settings.json"))
+    Ok(crate::dirs::config(&app).map_err(err)?.join("settings.json"))
 }
 
 fn load_settings(app: &AppHandle) -> Settings {
@@ -187,7 +207,7 @@ fn device_id(root: &Path) -> CmdResult<String> {
 }
 
 fn open_manifest(app: &AppHandle, device_root: &Path) -> CmdResult<Manifest> {
-    let dir = app.path().app_data_dir().map_err(err)?.join("manifests");
+    let dir = crate::dirs::data(&app).map_err(err)?.join("manifests");
     Manifest::open(&dir.join(format!("{}.db", device_id(device_root)?))).map_err(err)
 }
 
@@ -227,6 +247,11 @@ fn require_paths(s: &Settings) -> CmdResult<()> {
 /// First-run guess at the music library: a `Music` folder on a drive that
 /// isn't the iPod, else the user's Music folder.
 fn guess_library() -> Option<String> {
+    // A phone's Music folder. It may not be readable until the listener
+    // allows access, so don't check it.
+    if cfg!(target_os = "android") {
+        return Some("/storage/emulated/0/Music".into());
+    }
     let mut candidates: Vec<PathBuf> = Vec::new();
     if cfg!(windows) {
         candidates.extend((b'C'..=b'Z').map(|c| PathBuf::from(format!("{}:\\Music", c as char))));
@@ -253,7 +278,11 @@ fn get_settings(app: AppHandle) -> Settings {
 
 #[tauri::command]
 fn save_settings(app: AppHandle, settings: Settings) -> CmdResult<()> {
-    let p = settings_path(&app)?;
+    save_settings_inner(&app, &settings)
+}
+
+pub(crate) fn save_settings_inner(app: &AppHandle, settings: &Settings) -> CmdResult<()> {
+    let p = settings_path(app)?;
     std::fs::create_dir_all(p.parent().expect("config path has a parent")).map_err(err)?;
     std::fs::write(p, serde_json::to_string_pretty(&settings).map_err(err)?).map_err(err)
 }
@@ -484,7 +513,7 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
                 ExecOptions {
                     verify_hash: s.verify_hash,
                     ffmpeg: transcode::find_ffmpeg(),
-                    encode_cache: Some(app.path().app_cache_dir().map_err(err)?.join("encodes")),
+                    encode_cache: Some(crate::dirs::cache(&app).map_err(err)?.join("encodes")),
                 },
                 &P { emit: &emit, cancel: &cancel },
             )
@@ -533,7 +562,7 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
             emit(JobEvent::Stats { report });
 
             if s.art_enabled {
-                let cache = app.path().app_cache_dir().map_err(err)?.join("art");
+                let cache = crate::dirs::cache(&app).map_err(err)?.join("art");
                 let opts = ArtOptions { max_size: s.art_max_size.clamp(100, 640), ..ArtOptions::default() };
                 let report = art::sync_art(Path::new(&s.library_root), &dev_root, &manifest, &cache, opts, &|| cancel.load(Ordering::SeqCst))
                     .map_err(err)?;
@@ -576,7 +605,7 @@ async fn install_ffmpeg() -> CmdResult<Option<String>> {
 }
 
 fn themes_dir(app: &AppHandle) -> CmdResult<PathBuf> {
-    let d = app.path().app_data_dir().map_err(err)?.join("themes");
+    let d = crate::dirs::data(&app).map_err(err)?.join("themes");
     std::fs::create_dir_all(&d).map_err(err)?;
     Ok(d)
 }
@@ -587,7 +616,7 @@ static BUILTIN_THEMES: include_dir::Dir<'static> = include_dir::include_dir!("$C
 /// Unpack the built-in themes into the app's data folder when they've
 /// changed since the last run.
 fn builtin_themes_dir(app: &AppHandle) -> CmdResult<PathBuf> {
-    let dir = app.path().app_data_dir().map_err(err)?.join("builtin-themes");
+    let dir = crate::dirs::data(&app).map_err(err)?.join("builtin-themes");
     let mut files = Vec::new();
     fn walk<'a>(d: &'a include_dir::Dir<'a>, out: &mut Vec<&'a include_dir::File<'a>>) {
         out.extend(d.files());
@@ -836,7 +865,11 @@ fn apply_rockbox_settings(app: AppHandle) -> CmdResult<Option<String>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Desktop only: a phone runs one copy by itself and updates through
+    // `updates.rs`'s APK check instead of the desktop updater.
+    #[cfg(desktop)]
+    let builder = builder
         // Must come first. Opening eSync while it is already running
         // brings the open window to the front instead of starting a second
         // copy (two copies could sync to the same iPod at once). The lock is
@@ -848,16 +881,30 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build());
+    builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .manage(updates::UpdateState::default())
         .setup(|app| {
+            dirs::init(app.handle());
             let st = player::init(app.handle());
             app.manage(st);
+            player::start_sleep_timer(app.handle());
+            #[cfg(target_os = "android")]
+            android::init(app.handle());
+            #[cfg(desktop)]
+            share::start(app.handle());
+            #[cfg(mobile)]
+            {
+                drive::install_opener(app.handle());
+                drive::start(app.handle());
+            }
+            media::start(app.handle());
             app.manage(tv::TvState::default());
             app.manage(voice::VoiceState::default());
             sound::start(app.handle());
+            podcasts::start(app.handle());
             app.manage(heal::HealState::default());
             heal::start(app.handle());
             // Testing aid: RBSYNC_TV_TEST=1 presses "Send to TV" after start-up.
@@ -921,6 +968,13 @@ pub fn run() {
             get_settings,
             winamp_link::winamp_import_now,
             save_settings,
+            drive::drive_status,
+            drive::drive_sync,
+            drive::drive_find_folders,
+            drive::drive_use_folder,
+            drive::drive_set_cache,
+            drive::drive_download,
+            drive::drive_on_phone,
             detect_devices,
             probe_device,
             winamp_running,
@@ -954,13 +1008,21 @@ pub fn run() {
             manage::tidy_apply,
             manage::standard_check,
             manage::standard_apply,
+            #[cfg(not(target_os = "android"))]
             cdrip::cd_drives,
+            #[cfg(not(target_os = "android"))]
             cdrip::cd_read,
+            #[cfg(not(target_os = "android"))]
             cdrip::cd_library_match,
+            #[cfg(not(target_os = "android"))]
             cdrip::cd_cover,
+            #[cfg(not(target_os = "android"))]
             cdrip::cd_offset_guess,
+            #[cfg(not(target_os = "android"))]
             cdrip::cd_rip,
+            #[cfg(not(target_os = "android"))]
             cdrip::cd_rip_cancel,
+            #[cfg(not(target_os = "android"))]
             cdrip::cd_rip_busy,
             heal::rip_check,
             heal::rip_apply,
@@ -987,6 +1049,16 @@ pub fn run() {
             dj::dj_stations,
             dj::dj_show,
             news::dj_news,
+            podcasts::podcasts_list,
+            podcasts::podcast_play,
+            podcasts::podcast_cover,
+            podcasts::podcast_play_latest,
+            podcasts::podcast_download,
+            podcasts::podcast_mark,
+            podcasts::podcast_add,
+            podcasts::podcast_remove,
+            podcasts::podcast_restore_defaults,
+            podcasts::podcast_set_auto,
             sound::dj_analysis_status,
             sound::dj_analysis_start,
             dj::dj_held_back,
@@ -996,6 +1068,7 @@ pub fn run() {
             voice::voice_cancel_setup,
             voice::dj_write_intros,
             voice::dj_play_show,
+            pc_shows::dj_pc_show,
             voice::voice_sample,
             voice::voice_builtin_names,
             voice::voice_try_name,
@@ -1005,6 +1078,8 @@ pub fn run() {
             player::player_enqueue,
             player::player_command,
             player::player_set_settings,
+            player::player_sleep,
+            player::player_sleep_status,
             player::track_art,
             player::vis_audio,
             tv::tv_settings,

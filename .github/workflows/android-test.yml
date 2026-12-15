@@ -1,0 +1,112 @@
+# Builds a test APK from a work branch, then starts it on an Android emulator
+# and keeps a screenshot and the log. Runs only for a push whose commit
+# message contains "[android-test]" (or by hand), because the private
+# project's Actions minutes are limited. The public project builds the real
+# APKs (see release.yml).
+name: Android test build
+
+on:
+  push:
+    branches: ["claude/**"]
+  workflow_dispatch:
+
+jobs:
+  android:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[android-test]')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android
+
+      - name: Set the version
+        id: ver
+        run: |
+          v="0.0.${{ github.run_number }}"
+          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$v';fs.writeFileSync(f,JSON.stringify(c,null,2))"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci --no-fund --no-audit
+
+      - name: Use eSync's Android key
+        id: key
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE" ]; then
+            echo "::warning::No ANDROID_KEYSTORE secret: this APK is signed with a test key and can't update an installed copy."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s' "${ANDROID_KEYSTORE#*:}" | base64 -d > "$RUNNER_TEMP/esync.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/esync.jks"
+            echo "keyAlias=esync"
+            echo "password=${ANDROID_KEYSTORE%%:*}"
+          } > src-tauri/gen/android/keystore.properties
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build the APK
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          npx tauri android build --apk --target aarch64 --ci
+
+      - name: Collect the APK
+        run: |
+          mkdir out
+          apk=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)
+          cp "$apk" out/esync-android.apk
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esync-android-${{ steps.ver.outputs.version }}${{ steps.key.outputs.signed == 'true' && '' || '-test' }}
+          path: out/
+          retention-days: 30
+
+      # The emulator needs about 8 GB of free disk.
+      - name: Make room for the emulator
+        run: |
+          rm -rf target src-tauri/gen/android/app/build node_modules ~/.cargo/registry
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost
+          df -h /
+
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Start eSync on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          disk-size: 3G
+          script: |
+            mkdir -p check && adb install -r out/esync-android.apk && adb shell appops set dev.rbsync.app MANAGE_EXTERNAL_STORAGE allow && adb logcat -c && adb shell am start -n dev.rbsync.app/.MainActivity && sleep 25 && adb exec-out screencap -p > check/launch.png && adb logcat -d > check/logcat.txt; adb shell pidof dev.rbsync.app > check/pid.txt || echo "not running" > check/pid.txt; cat check/pid.txt; grep -E "AndroidRuntime|FATAL|dev.rbsync|RustStdoutStderr" check/logcat.txt | tail -80 || true; echo "SCREENSHOT-BASE64-START"; base64 -w0 check/launch.png; echo; echo "SCREENSHOT-BASE64-END"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-check
+          path: check/
+          retention-days: 7

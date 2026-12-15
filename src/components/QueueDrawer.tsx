@@ -42,9 +42,9 @@ export default function QueueDrawer({ open, onClose }: { open: boolean; onClose:
               <Box sx={{ width: 20, color: "primary.main", lineHeight: 0 }}>{current && <VolumeUpIcon sx={{ fontSize: 18 }} />}</Box>
               <Box sx={{ minWidth: 0, flex: 1 }}>
                 <Typography variant="body2" noWrap sx={{ fontWeight: current ? 600 : 400, color: current ? "primary.main" : "text.primary" }}>
-                  {t?.title ?? q.path.split(/[\\/]/).pop()}
+                  {t?.title ?? q.podcast?.title ?? q.path.split(/[\\/]/).pop()}
                 </Typography>
-                <Typography variant="caption" noWrap color="text.secondary" component="div">{t?.artist ?? ""}</Typography>
+                <Typography variant="caption" noWrap color="text.secondary" component="div">{t?.artist ?? q.podcast?.show ?? ""}</Typography>
               </Box>
               <IconButton className="rm" size="small" sx={{ visibility: "hidden" }} onClick={() => player.command("remove", i)} aria-label="Remove">
                 <CloseIcon fontSize="small" />

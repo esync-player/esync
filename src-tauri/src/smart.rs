@@ -10,14 +10,14 @@ use rbsync_core::stats;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 fn defs_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(app.path().app_config_dir().map_err(err)?.join("smart-playlists.json"))
+    Ok(crate::dirs::config(&app).map_err(err)?.join("smart-playlists.json"))
 }
 
 fn on_ipod_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(app.path().app_config_dir().map_err(err)?.join("smart-on-ipod.json"))
+    Ok(crate::dirs::config(&app).map_err(err)?.join("smart-on-ipod.json"))
 }
 
 fn now() -> i64 {
@@ -49,7 +49,7 @@ pub(crate) fn plays(app: &AppHandle) -> HashMap<String, (u32, Option<i64>)> {
     // iPod play counts, as saved at each sync. (Rockbox records play order,
     // not dates, so the iPod adds counts only.)
     let mut bases: HashMap<String, u32> = HashMap::new();
-    if let Ok(dir) = app.path().app_data_dir().map(|d| d.join("manifests")) {
+    if let Ok(dir) = crate::dirs::data(&app).map(|d| d.join("manifests")) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             if entry.path().extension().and_then(|e| e.to_str()) != Some("db") {
                 continue;
@@ -97,6 +97,18 @@ pub struct SmartView {
     #[serde(flatten)]
     def: Smart,
     songs: usize,
+}
+
+#[cfg_attr(desktop, allow(dead_code))]
+impl SmartView {
+    /// (id, name, how many songs it holds now)
+    pub fn parts(&self) -> (String, String, usize) {
+        (self.def.id.clone(), self.def.name.clone(), self.songs)
+    }
+
+    pub fn into_def(self) -> Smart {
+        self.def
+    }
 }
 
 #[tauri::command]

@@ -1,3 +1,4 @@
+import { isPhone } from "../platform";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, ListItemIcon, Menu, MenuItem, Stack,
@@ -9,6 +10,7 @@ import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
 import DeleteIcon from "@mui/icons-material/DeleteOutline";
 import DragIndicatorIcon from "@mui/icons-material/DragIndicator";
 import EditIcon from "@mui/icons-material/Edit";
+import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import QueueMusicIcon from "@mui/icons-material/QueueMusic";
@@ -20,9 +22,12 @@ import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import TuneIcon from "@mui/icons-material/Tune";
 import SmartEditor, { TEMPLATES } from "../components/SmartEditor";
 import { usePlayer } from "../player/PlayerContext";
+import { useOffline } from "../player/offline";
+import DownloadIcon from "@mui/icons-material/DownloadForOffline";
+import DownloadDoneIcon from "@mui/icons-material/OfflinePin";
 import type { Notify } from "../App";
 
-const ROW = 40;
+const ROW = isPhone ? 56 : 40;
 
 /** Name prompt for new and renamed playlists. */
 export function NameDialog({ title, initial, onClose, onSubmit }: {
@@ -96,6 +101,7 @@ export default function PlaylistsPage({ preview, goToSync, notify }: {
   settings: Settings; preview: Preview | null; goToSync: () => void; notify: Notify;
 }) {
   const player = usePlayer();
+  const offline = useOffline();
   const byRel = useMemo(() => new Map(player.tracks.map((t) => [t.rel.toLowerCase(), t] as const)), [player.tracks]);
   const [lists, setLists] = useState<PlaylistInfo[]>([]);
   const [smarts, setSmarts] = useState<SmartView[]>([]);
@@ -111,6 +117,8 @@ export default function PlaylistsPage({ preview, goToSync, notify }: {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [drag, setDrag] = useState<{ from: number[]; over: number | null } | null>(null);
   const anchor = useRef<number | null>(null);
+  // Phone: the list of playlists, or one playlist's songs (with a back button).
+  const [phoneOpen, setPhoneOpen] = useState(false);
 
   const refresh = useCallback(async (select?: string) => {
     try {
@@ -242,22 +250,27 @@ export default function PlaylistsPage({ preview, goToSync, notify }: {
 
   return (
     <Stack spacing={2} sx={{ height: "100%", minHeight: 0 }}>
-      <Stack direction="row" alignItems="center" spacing={2}>
-        <Typography variant="h4" sx={{ flex: 1 }}>Playlists</Typography>
-        <Button startIcon={<AutoAwesomeIcon />} onClick={(e) => setNewMenu(e.currentTarget)}>New smart playlist</Button>
-        <Button variant="contained" startIcon={<AddIcon />} onClick={() => setNaming("new")}>New playlist</Button>
-      </Stack>
-      <SyncStatus preview={preview} goToSync={goToSync} />
+      {(!isPhone || !phoneOpen) && <Stack direction="row" alignItems="center" spacing={isPhone ? 1 : 2}>
+        <Typography variant={isPhone ? "h5" : "h4"} sx={{ flex: 1 }}>Playlists</Typography>
+        {isPhone ? <>
+          <IconButton aria-label="New smart playlist" onClick={(e) => setNewMenu(e.currentTarget)}><AutoAwesomeIcon /></IconButton>
+          <IconButton aria-label="New playlist" color="primary" onClick={() => setNaming("new")}><AddIcon /></IconButton>
+        </> : <>
+          <Button startIcon={<AutoAwesomeIcon />} onClick={(e) => setNewMenu(e.currentTarget)}>New smart playlist</Button>
+          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setNaming("new")}>New playlist</Button>
+        </>}
+      </Stack>}
+      {!isPhone && <SyncStatus preview={preview} goToSync={goToSync} />}
 
       <Stack direction="row" spacing={2} sx={{ flex: 1, minHeight: 0 }}>
-        <Box className="quiet-scroll" sx={{ width: 260, flexShrink: 0, overflow: "auto", bgcolor: "background.paper", borderRadius: 3, py: 1 }}>
+        {(!isPhone || !phoneOpen) && <Box className="quiet-scroll" sx={{ width: isPhone ? "100%" : 260, flexShrink: 0, overflow: "auto", bgcolor: "background.paper", borderRadius: 3, py: 1 }}>
           {lists.length === 0 && (
             <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>
-              No playlists yet. Make one with New playlist, or right-click songs in the Library and choose Add to playlist.
+              {isPhone ? "No playlists yet. Make one with +, or press and hold a song in the Library and choose Add to playlist." : "No playlists yet. Make one with New playlist, or right-click songs in the Library and choose Add to playlist."}
             </Typography>
           )}
           {lists.map((p) => (
-            <Stack key={p.id} direction="row" alignItems="center" spacing={1.5} onClick={async () => { if (dirty) await save(items); setCurrent(p.id); }}
+            <Stack key={p.id} direction="row" alignItems="center" spacing={1.5} onClick={async () => { if (dirty) await save(items); setCurrent(p.id); setPhoneOpen(true); }}
               sx={{ px: 2, py: 1, cursor: "pointer", bgcolor: p.id === current ? "action.selected" : "transparent", "&:hover": { bgcolor: p.id === current ? "action.selected" : "action.hover" } }}>
               <QueueMusicIcon fontSize="small" sx={{ color: p.id === current ? "primary.main" : "text.secondary" }} />
               <Typography noWrap sx={{ flex: 1 }}>{p.name}</Typography>
@@ -268,7 +281,7 @@ export default function PlaylistsPage({ preview, goToSync, notify }: {
           {smarts.map((x) => {
             const id = `smart:${x.id}`;
             return (
-              <Stack key={id} direction="row" alignItems="center" spacing={1.5} onClick={async () => { if (dirty) await save(items); setCurrent(id); }}
+              <Stack key={id} direction="row" alignItems="center" spacing={1.5} onClick={async () => { if (dirty) await save(items); setCurrent(id); setPhoneOpen(true); }}
                 sx={{ px: 2, py: 1, cursor: "pointer", bgcolor: id === current ? "action.selected" : "transparent", "&:hover": { bgcolor: id === current ? "action.selected" : "action.hover" } }}>
                 <AutoAwesomeIcon fontSize="small" sx={{ color: id === current ? "primary.main" : "text.secondary" }} />
                 <Typography noWrap sx={{ flex: 1 }}>{x.name}</Typography>
@@ -276,25 +289,37 @@ export default function PlaylistsPage({ preview, goToSync, notify }: {
               </Stack>
             );
           })}
-        </Box>
+        </Box>}
 
-        {cur && (
+        {cur && (!isPhone || phoneOpen) && (
           <Stack sx={{ flex: 1, minWidth: 0 }} spacing={1.5}>
-            <Stack direction="row" alignItems="center" spacing={1}>
+            <Stack direction="row" alignItems="center" spacing={isPhone ? 0.5 : 1}>
+              {isPhone && <IconButton aria-label="Back to playlists" edge="start" onClick={async () => { if (dirty) await save(items); setPhoneOpen(false); }}><ArrowBackIcon /></IconButton>}
               <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Typography variant="h5" noWrap>{cur.name}</Typography>
+                <Typography variant={isPhone ? "h6" : "h5"} noWrap>{cur.name}</Typography>
                 <Typography variant="body2" color="text.secondary">
                   {isSmart ? "Smart playlist · " : ""}{items.length.toLocaleString()} {items.length === 1 ? "song" : "songs"}{totalMs ? ` · ${formatTime(totalMs)}` : ""}
                   {isSmart && (curSmart?.sync ? " · On the iPod" : " · Not on the iPod")}
                   {saving ? " · Saving…" : dirty ? " · Unsaved changes" : ""}
                 </Typography>
               </Box>
-              <Button startIcon={<PlayArrowIcon />} variant="contained" disabled={!playable(all).length}
-                onClick={() => player.play(playable(all), 0)}>Play</Button>
+              {isPhone ? (
+                <IconButton aria-label="Play" color="primary" disabled={!playable(all).length} onClick={() => player.play(playable(all), 0)}><PlayArrowIcon /></IconButton>
+              ) : (
+                <Button startIcon={<PlayArrowIcon />} variant="contained" disabled={!playable(all).length}
+                  onClick={() => player.play(playable(all), 0)}>Play</Button>
+              )}
               <IconButton aria-label="Shuffle" disabled={!playable(all).length}
                 onClick={() => { const r = playable(all); player.play(r.sort(() => Math.random() - 0.5), 0); }}><ShuffleIcon /></IconButton>
-              {isSmart ? (
-                <Button startIcon={<TuneIcon />} onClick={() => curSmart && setSmartEdit(curSmart)}>Edit rules</Button>
+              {offline.enabled && (() => {
+                const rels = playable(all);
+                const kept = rels.length > 0 && rels.every((r) => offline.kept.has(r));
+                return <IconButton aria-label={kept ? "Remove download" : "Download"} color={kept ? "primary" : "default"} disabled={!rels.length}
+                  onClick={() => offline.keep(rels, !kept).catch((e) => notify(String(e), "error"))}>{kept ? <DownloadDoneIcon /> : <DownloadIcon />}</IconButton>;
+              })()}
+              {isSmart ? (isPhone
+                ? <IconButton aria-label="Edit rules" onClick={() => curSmart && setSmartEdit(curSmart)}><TuneIcon /></IconButton>
+                : <Button startIcon={<TuneIcon />} onClick={() => curSmart && setSmartEdit(curSmart)}>Edit rules</Button>
               ) : (
                 <IconButton aria-label="Rename" onClick={() => setNaming("rename")}><EditIcon /></IconButton>
               )}
@@ -304,7 +329,7 @@ export default function PlaylistsPage({ preview, goToSync, notify }: {
             <Box ref={scroller} onScroll={(e) => setTop(e.currentTarget.scrollTop)}
               sx={{ flex: 1, minHeight: 0, overflow: "auto", bgcolor: "background.paper", borderRadius: 3, position: "relative" }}>
               {items.length === 0 && (
-                <Typography color="text.secondary" sx={{ p: 3 }}>This playlist is empty. Right-click songs in the Library and choose Add to playlist.</Typography>
+                <Typography color="text.secondary" sx={{ p: 3 }}>This playlist is empty. {isPhone ? "Press and hold" : "Right-click"} songs in the Library and choose Add to playlist.</Typography>
               )}
               <Box sx={{ height: items.length * ROW, position: "relative" }}>
                 {items.slice(first, last).map((it, k) => {
@@ -312,6 +337,20 @@ export default function PlaylistsPage({ preview, goToSync, notify }: {
                   const t = info(it);
                   const isSel = selected.has(i);
                   const playing = !!it.rel && player.status?.rel === it.rel && player.status.state !== "stopped";
+                  if (isPhone) return (
+                    // Phone: tap plays from here, a long press opens the menu.
+                    <Box key={`${i}:${it.path}`}
+                      onClick={() => { const r = playable(all.slice(i)); if (r.length) player.play(r, 0); }}
+                      onContextMenu={(e) => { e.preventDefault(); setSelected(new Set([i])); setMenu({ x: e.clientX, y: e.clientY }); }}
+                      sx={{ position: "absolute", top: i * ROW, left: 0, right: 0, height: ROW, px: 1.5, display: "flex", flexDirection: "column", justifyContent: "center",
+                        userSelect: "none", WebkitTouchCallout: "none", bgcolor: isSel ? "action.selected" : "transparent",
+                        color: playing ? "primary.main" : t || !it.rel ? "text.primary" : "text.disabled" }}>
+                      <Typography variant="body2" noWrap sx={{ fontWeight: playing ? 700 : 500 }}>{t?.title ?? it.path.split(/[\\/]/).pop()}</Typography>
+                      <Typography variant="caption" noWrap color={playing ? "inherit" : "text.secondary"}>
+                        {t ? [t.artist, t.album].filter(Boolean).join(" · ") : it.rel ? "Not on this phone" : "Outside your library"}
+                      </Typography>
+                    </Box>
+                  );
                   return (
                     <Box key={`${i}:${it.path}`} draggable={!isSmart}
                       onDragStart={(e) => {

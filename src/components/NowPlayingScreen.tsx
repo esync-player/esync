@@ -1,0 +1,147 @@
+// Phone: the full-screen player, opened by tapping the bar at the bottom.
+import { useEffect, useState } from "react";
+import { Box, Chip, Dialog, IconButton, ListItemText, Menu, MenuItem, Slider, Stack, Typography } from "@mui/material";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMoreRounded";
+import PlayArrowIcon from "@mui/icons-material/PlayArrowRounded";
+import PauseIcon from "@mui/icons-material/PauseRounded";
+import SkipNextIcon from "@mui/icons-material/SkipNextRounded";
+import SkipPreviousIcon from "@mui/icons-material/SkipPreviousRounded";
+import ShuffleIcon from "@mui/icons-material/ShuffleRounded";
+import RepeatIcon from "@mui/icons-material/RepeatRounded";
+import RepeatOneIcon from "@mui/icons-material/RepeatOneRounded";
+import QueueMusicIcon from "@mui/icons-material/QueueMusicRounded";
+import BedtimeIcon from "@mui/icons-material/BedtimeOutlined";
+import MusicNoteIcon from "@mui/icons-material/MusicNoteRounded";
+import { api, formatQuality, formatTime, SleepView } from "../api";
+import { usePlayer } from "../player/PlayerContext";
+import StarSlider from "./StarSlider";
+
+const SLEEP_MINUTES = [15, 30, 45, 60, 90];
+
+export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boolean; onClose: () => void; onQueue: () => void }) {
+  const player = usePlayer();
+  const { status } = player;
+  const [seek, setSeek] = useState<number | null>(null);
+  const [art, setArt] = useState<string | null>(null);
+  const [sleep, setSleep] = useState<SleepView | null>(null);
+  const [sleepMenu, setSleepMenu] = useState<HTMLElement | null>(null);
+  const [pathOpen, setPathOpen] = useState(false);
+  const rel = status?.rel ?? null;
+  const track = rel ? player.byRel.get(rel) : undefined;
+  const podShow = status?.podcast?.show_id ?? null;
+
+  useEffect(() => {
+    let live = true;
+    setArt(null);
+    if (open && rel) api.trackArt(rel, 1024).then((a) => live && setArt(a)).catch(() => {});
+    else if (open && podShow) api.podcastCover(podShow).then((a) => live && setArt(a)).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [rel, open, podShow]);
+
+  useEffect(() => {
+    if (!open) return;
+    const check = () => api.playerSleepStatus().then(setSleep).catch(() => {});
+    check();
+    const id = window.setInterval(check, 5000);
+    return () => window.clearInterval(id);
+  }, [open]);
+
+  if (!status) return null;
+  const s = status.settings;
+  const stopped = status.state === "stopped" && !status.path;
+  const dur = status.duration_ms ?? track?.duration_ms ?? 0;
+  const pos = seek ?? status.position_ms;
+  const title = track?.title ?? status.podcast?.title ?? status.path?.split(/[\\/]/).pop() ?? "";
+  const fmt = status.format;
+  const quality = fmt ? formatQuality(status.codec, fmt.bits, fmt.rate) : "";
+  const nextRepeat = s.repeat === "off" ? "all" : s.repeat === "all" ? "one" : "off";
+  const setTimer = async (minutes: number | null, endOfSong = false) => {
+    setSleepMenu(null);
+    setSleep(await api.playerSleep(minutes, endOfSong).catch(() => null));
+  };
+  const sleepLabel = sleep ? (sleep.end_of_song ? "End of song" : `${Math.ceil((sleep.seconds ?? 0) / 60)} min`) : null;
+
+  return (
+    <Dialog fullScreen open={open} onClose={onClose}>
+      <Stack sx={{ height: "100%", px: 3, pt: 1.5, pb: 3, bgcolor: "background.default" }} spacing={2}>
+        <Stack direction="row" alignItems="center">
+          <IconButton aria-label="Close player" edge="start" onClick={onClose}><ExpandMoreIcon fontSize="large" /></IconButton>
+          <Typography variant="body2" color="text.secondary" noWrap sx={{ flex: 1, textAlign: "center", px: 1 }}>{track?.album ?? ""}</Typography>
+          <IconButton aria-label="Queue" edge="end" onClick={onQueue}><QueueMusicIcon /></IconButton>
+        </Stack>
+
+        <Box sx={{ flex: 1, minHeight: 0, display: "grid", placeItems: "center" }}>
+          <Box sx={{ width: "100%", maxWidth: "min(100%, 52vh)", aspectRatio: "1", borderRadius: 3, overflow: "hidden", bgcolor: "action.hover", display: "grid", placeItems: "center", boxShadow: 6 }}>
+            {art ? <img src={art} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <MusicNoteIcon sx={{ fontSize: 96 }} color="disabled" />}
+          </Box>
+        </Box>
+
+        <Stack direction="row" alignItems="center" spacing={1}>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Typography variant="h6" noWrap sx={{ fontWeight: 700 }}>{stopped ? "Nothing playing" : title}</Typography>
+            <Typography noWrap color="text.secondary">{track?.artist ?? status.podcast?.show ?? ""}</Typography>
+          </Box>
+          {track && <StarSlider value={track.rating} size={30} onChange={(v) => player.rate([track.rel], v)} />}
+        </Stack>
+
+        <Box>
+          <Slider min={0} max={Math.max(dur, 1)} value={Math.min(pos, dur)} disabled={stopped || !dur} aria-label="Position"
+            onChange={(_, v) => setSeek(v as number)}
+            onChangeCommitted={(_, v) => {
+              player.command("seek", v as number);
+              window.setTimeout(() => setSeek(null), 400);
+            }} />
+          <Stack direction="row" justifyContent="space-between" sx={{ mt: -1 }}>
+            <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: "tabular-nums" }}>{stopped ? "" : formatTime(pos)}</Typography>
+            {quality && !stopped && <Chip size="small" variant="outlined" label={quality} onClick={() => setPathOpen(true)} />}
+            <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: "tabular-nums" }}>{stopped || !dur ? "" : formatTime(dur)}</Typography>
+          </Stack>
+        </Box>
+
+        <Stack direction="row" alignItems="center" justifyContent="space-between">
+          <IconButton aria-label="Shuffle" onClick={() => player.updateSettings({ shuffle: !s.shuffle })} color={s.shuffle ? "primary" : "default"}><ShuffleIcon /></IconButton>
+          <IconButton aria-label="Previous" onClick={() => player.command("prev")}><SkipPreviousIcon sx={{ fontSize: 40 }} /></IconButton>
+          <IconButton aria-label={status.state === "playing" ? "Pause" : "Play"} onClick={() => player.command("toggle")}
+            sx={{ bgcolor: "primary.main", color: "primary.contrastText", "&:hover": { bgcolor: "primary.main" }, width: 72, height: 72 }}>
+            {status.state === "playing" ? <PauseIcon sx={{ fontSize: 40 }} /> : <PlayArrowIcon sx={{ fontSize: 40 }} />}
+          </IconButton>
+          <IconButton aria-label="Next" onClick={() => player.command("next")}><SkipNextIcon sx={{ fontSize: 40 }} /></IconButton>
+          <IconButton aria-label="Repeat" onClick={() => player.updateSettings({ repeat: nextRepeat })} color={s.repeat === "off" ? "default" : "primary"}>
+            {s.repeat === "one" ? <RepeatOneIcon /> : <RepeatIcon />}
+          </IconButton>
+        </Stack>
+
+        <Stack direction="row" justifyContent="center">
+          <Chip icon={<BedtimeIcon />} label={sleepLabel ? `Sleep: ${sleepLabel}` : "Sleep timer"} variant={sleep ? "filled" : "outlined"}
+            color={sleep ? "primary" : "default"} onClick={(e) => setSleepMenu(e.currentTarget)} />
+        </Stack>
+      </Stack>
+
+      {/* Where the sound goes: the file, eSync, then Android and Bluetooth. */}
+      <Dialog open={pathOpen} onClose={() => setPathOpen(false)}>
+        <Stack spacing={1.5} sx={{ p: 3 }}>
+          <Typography variant="h6">Sound quality</Typography>
+          <Typography variant="body2">
+            <b>Song:</b> {quality || "unknown"}.<br />
+            <b>eSync sends:</b> {status.output ? `${+(status.output.rate / 1000).toFixed(1)} kHz, 32-bit float, at the song's own rate` : "nothing yet"}. eSync never lowers the quality.
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            For hi-res over Bluetooth, use headphones with LDAC (or LHDC), then in Developer options set Bluetooth audio codec to LDAC,
+            sample rate to 96 kHz, bits per sample to 24, and LDAC playback quality to "Optimized for audio quality". Bluetooth always
+            compresses the sound a little; a USB DAC gets it exactly as recorded.
+          </Typography>
+        </Stack>
+      </Dialog>
+
+      <Menu anchorEl={sleepMenu} open={!!sleepMenu} onClose={() => setSleepMenu(null)}>
+        {SLEEP_MINUTES.map((m) => (
+          <MenuItem key={m} onClick={() => setTimer(m)}><ListItemText>{m < 60 ? `${m} minutes` : m === 60 ? "1 hour" : "1½ hours"}</ListItemText></MenuItem>
+        ))}
+        <MenuItem onClick={() => setTimer(null, true)}><ListItemText>End of this song</ListItemText></MenuItem>
+        {sleep && <MenuItem onClick={() => setTimer(null)}><ListItemText>Turn off</ListItemText></MenuItem>}
+      </Menu>
+    </Dialog>
+  );
+}

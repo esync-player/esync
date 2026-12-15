@@ -58,28 +58,28 @@ pub struct RefreshReport {
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS plays (
-  rel TEXT PRIMARY KEY,
+  rel TEXT PRIMARY KEY COLLATE NOCASE,
   count INTEGER NOT NULL,
   last INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS listens (
-  rel TEXT NOT NULL,
+  rel TEXT NOT NULL COLLATE NOCASE,
   at INTEGER NOT NULL,
   source TEXT NOT NULL,
   skipped INTEGER NOT NULL,
   PRIMARY KEY (rel, at, source)
 );
 CREATE TABLE IF NOT EXISTS dj_bans (
-  rel TEXT PRIMARY KEY,
+  rel TEXT PRIMARY KEY COLLATE NOCASE,
   at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sounds (
-  rel TEXT PRIMARY KEY,
+  rel TEXT PRIMARY KEY COLLATE NOCASE,
   version INTEGER NOT NULL,
   json TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS ratings (
-  rel TEXT PRIMARY KEY,
+  rel TEXT PRIMARY KEY COLLATE NOCASE,
   stars INTEGER NOT NULL,
   updated INTEGER NOT NULL
 );
@@ -88,13 +88,15 @@ CREATE TABLE IF NOT EXISTS meta (
   v TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tracks (
-  rel TEXT PRIMARY KEY,
+  rel TEXT PRIMARY KEY COLLATE NOCASE,
   size INTEGER NOT NULL,
   mtime INTEGER NOT NULL,
   added INTEGER NOT NULL,
   data TEXT NOT NULL
 );
 ";
+
+const NOCASE_META_KEY: &str = "schema_nocase_v1";
 
 pub struct LibraryDb {
     conn: Connection,
@@ -105,13 +107,15 @@ impl LibraryDb {
         if let Some(p) = path.parent() {
             std::fs::create_dir_all(p)?;
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
+        conn.create_collation("NOCASE", |a, b| a.to_lowercase().cmp(&b.to_lowercase()))?;
         // Background jobs (the CD rip watcher, the DJ) share the database
         // with the window: wait for a moment instead of failing with
         // "database is locked".
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(SCHEMA)?;
+        migrate_nocase(&mut conn)?;
         crate::tags::init_journal(&conn)?;
         crate::organize::init_journal(&conn)?;
         Ok(Self { conn })
@@ -269,8 +273,8 @@ impl LibraryDb {
         Ok(())
     }
 
-    /// Follow songs the app moved: keep their index entry (and date added)
-    /// and play counts under the new path.
+    /// Follow songs the app moved: keep their index entry (and date added),
+    /// ratings, play counts, listens, DJ bans and sound analysis under the new path.
     pub fn rename_rels(&mut self, moves: &[(String, String)]) -> Result<()> {
         let tx = self.conn.transaction()?;
         for (from, to) in moves {
@@ -285,12 +289,47 @@ impl LibraryDb {
                 let mut t: Track = serde_json::from_str(&data)?;
                 t.rel = to.clone();
                 tx.execute("DELETE FROM tracks WHERE rel = ?1", [from])?;
-                tx.execute("INSERT OR REPLACE INTO tracks (rel, size, mtime, added, data) VALUES (?1, ?2, ?3, ?4, ?5)", params![to, size, mtime, added, serde_json::to_string(&t)?])?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO tracks (rel, size, mtime, added, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![to, size, mtime, added, serde_json::to_string(&t)?],
+                )?;
             }
-            tx.execute("UPDATE OR REPLACE plays SET rel = ?2 WHERE rel = ?1", params![from, to])?;
-            tx.execute("UPDATE OR REPLACE ratings SET rel = ?2 WHERE rel = ?1", params![from, to])?;
-            tx.execute("UPDATE OR REPLACE listens SET rel = ?2 WHERE rel = ?1", params![from, to])?;
-            tx.execute("UPDATE OR REPLACE dj_bans SET rel = ?2 WHERE rel = ?1", params![from, to])?;
+            if from.to_lowercase() == to.to_lowercase() {
+                // Only capitalization changed: refresh the stored spelling in place.
+                for table in ["plays", "ratings", "listens", "dj_bans", "sounds"] {
+                    tx.execute(&format!("UPDATE {table} SET rel = ?2 WHERE rel = ?1"), params![from, to])?;
+                }
+                continue;
+            }
+            // Different paths: merge with anything already recorded under `to` so no history is lost.
+            let from_play: Option<(i64, i64)> = tx.query_row("SELECT count, last FROM plays WHERE rel = ?1", [from], |r| Ok((r.get(0)?, r.get(1)?))).ok();
+            if let Some((fc, fl)) = from_play {
+                tx.execute("DELETE FROM plays WHERE rel = ?1", [from])?;
+                tx.execute(
+                    "INSERT INTO plays (rel, count, last) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(rel) DO UPDATE SET count = count + excluded.count, last = max(last, excluded.last)",
+                    params![to, fc, fl],
+                )?;
+            }
+            let from_rat: Option<(i64, i64)> = tx.query_row("SELECT stars, updated FROM ratings WHERE rel = ?1", [from], |r| Ok((r.get(0)?, r.get(1)?))).ok();
+            if let Some((fs, fu)) = from_rat {
+                let to_rat: Option<(i64, i64)> = tx.query_row("SELECT stars, updated FROM ratings WHERE rel = ?1", [to], |r| Ok((r.get(0)?, r.get(1)?))).ok();
+                tx.execute("DELETE FROM ratings WHERE rel = ?1", [from])?;
+                if to_rat.is_none_or(|(ts, tu)| (fu, fs) >= (tu, ts)) {
+                    tx.execute("INSERT OR REPLACE INTO ratings (rel, stars, updated) VALUES (?1, ?2, ?3)", params![to, fs, fu])?;
+                }
+            }
+            tx.execute("UPDATE OR IGNORE listens SET rel = ?2 WHERE rel = ?1", params![from, to])?;
+            tx.execute("DELETE FROM listens WHERE rel = ?1", [from])?;
+            let from_ban: Option<i64> = tx.query_row("SELECT at FROM dj_bans WHERE rel = ?1", [from], |r| r.get(0)).ok();
+            if let Some(at) = from_ban {
+                tx.execute("DELETE FROM dj_bans WHERE rel = ?1", [from])?;
+                tx.execute(
+                    "INSERT INTO dj_bans (rel, at) VALUES (?1, ?2)
+                     ON CONFLICT(rel) DO UPDATE SET at = max(at, excluded.at)",
+                    params![to, at],
+                )?;
+            }
             tx.execute("UPDATE OR REPLACE sounds SET rel = ?2 WHERE rel = ?1", params![from, to])?;
         }
         tx.commit()?;
@@ -307,12 +346,14 @@ impl LibraryDb {
             rows.collect::<std::result::Result<Vec<_>, _>>()?.into_iter().map(|r| r.to_lowercase()).collect()
         };
         let want = fold(folder);
+        let mut seen = HashSet::new();
         let mut out: Vec<String> = Vec::new();
         for table in ["ratings", "plays", "listens", "dj_bans"] {
             let mut st = self.conn.prepare(&format!("SELECT DISTINCT rel FROM {table}"))?;
             for rel in st.query_map([], |r| r.get::<_, String>(0))? {
                 let rel = rel?;
-                if fold(parent_of(&rel)) == want && !present.contains(&rel.to_lowercase()) && !out.contains(&rel) {
+                let key = rel.to_lowercase();
+                if fold(parent_of(&rel)) == want && !present.contains(&key) && seen.insert(key) {
                     out.push(rel);
                 }
             }
@@ -328,7 +369,7 @@ impl LibraryDb {
         let tx = self.conn.transaction()?;
         let mut n = 0;
         for (from, to) in pairs {
-            if from == to {
+            if from.to_lowercase() == to.to_lowercase() {
                 continue;
             }
             for table in ["ratings", "plays", "listens", "dj_bans"] {
@@ -354,8 +395,9 @@ impl LibraryDb {
     }
 
     /// Re-read the tags of `rels` now (after the app edited them), whatever
-    /// their size and modified time say.
+    /// their size and modified time say. Returns only the re-read tracks.
     pub fn reindex(&mut self, root: &Path, rels: &[String]) -> Result<Vec<Track>> {
+        let mut changed = Vec::with_capacity(rels.len());
         let tx = self.conn.transaction()?;
         {
             let mut get = tx.prepare("SELECT added FROM tracks WHERE rel = ?1")?;
@@ -368,10 +410,102 @@ impl LibraryDb {
                 let f = FileEntry { rel: rel.clone(), size: meta.len(), mtime };
                 let t = read_track(root, &f, added);
                 up.execute(params![t.rel, t.size as i64, t.mtime, t.added, serde_json::to_string(&t)?])?;
+                changed.push(t);
             }
         }
         tx.commit()?;
-        self.load()
+        Ok(changed)
+    }
+
+    /// Replace the whole song index with `tracks` (the phone, when the
+    /// songs live on Google Drive rather than on disk). Ratings, plays and
+    /// history are kept.
+    pub fn replace_index(&mut self, tracks: &[Track]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM tracks", [])?;
+        {
+            let mut up = tx.prepare("INSERT OR REPLACE INTO tracks (rel, size, mtime, added, data) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+            for t in tracks {
+                up.execute(params![t.rel, t.size as i64, t.mtime, t.added, serde_json::to_string(t)?])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A consistent copy of the whole database at `to` (replaced if there).
+    pub fn snapshot_to(&self, to: &Path) -> Result<()> {
+        if let Some(p) = to.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let _ = std::fs::remove_file(to);
+        self.conn.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
+        Ok(())
+    }
+
+    /// Something that changes whenever ratings, plays, listens, bans or the
+    /// song index change, to tell whether a new snapshot is worth sharing.
+    pub fn fingerprint(&self) -> Result<String> {
+        let q = "SELECT (SELECT count(*) || ':' || ifnull(max(updated), 0) || ':' || ifnull(sum(stars), 0) FROM ratings) || '|' ||
+                        (SELECT count(*) || ':' || ifnull(sum(count), 0) FROM plays) || '|' ||
+                        (SELECT count(*) FROM listens) || '|' || (SELECT count(*) FROM dj_bans) || '|' ||
+                        (SELECT count(*) || ':' || ifnull(max(mtime), 0) FROM tracks)";
+        Ok(self.conn.query_row(q, [], |r| r.get(0))?)
+    }
+
+    /// Bring in another device's ratings, plays, listening history, DJ bans
+    /// and sound analysis (eSync on the phone and on the PC share theirs):
+    /// the newer rating wins, play counts keep the higher number, history
+    /// and bans are joined. Returns how many ratings changed.
+    pub fn merge_from(&mut self, other: &LibraryDb) -> Result<usize> {
+        // Paths match whatever their capitalization (the two sides may spell
+        // a folder differently).
+        let mine: HashMap<String, (u8, i64)> = self.ratings()?.into_iter().map(|(r, v)| (r.to_lowercase(), v)).collect();
+        let theirs = other.ratings()?;
+        let newer: Vec<(String, u8, i64)> = theirs
+            .into_iter()
+            .filter(|(rel, (stars, at))| mine.get(&rel.to_lowercase()).is_none_or(|&(s, m)| *at > m && s != *stars))
+            .map(|(rel, (stars, at))| (rel, stars, at))
+            .collect();
+        let changed = newer.len();
+        self.set_ratings(&newer)?;
+        let my_plays: HashMap<String, (u32, i64)> = self.plays()?.into_iter().map(|(r, v)| (r.to_lowercase(), v)).collect();
+        let plays: Vec<(String, u32, i64)> = other
+            .plays()?
+            .into_iter()
+            .filter(|(rel, (n, last))| my_plays.get(&rel.to_lowercase()).is_none_or(|&(m, l)| *n > m || *last > l))
+            .map(|(rel, (n, last))| {
+                let m = my_plays.get(&rel.to_lowercase()).map_or(0, |p| p.0);
+                (rel, n.max(m), last)
+            })
+            .collect();
+        self.set_play_counts(&plays)?;
+        let tx = self.conn.transaction()?;
+        {
+            let mut st = other.conn.prepare("SELECT rel, at, source, skipped FROM listens")?;
+            let mut ins = tx.prepare("INSERT OR IGNORE INTO listens (rel, at, source, skipped) VALUES (?1, ?2, ?3, ?4)")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)))?;
+            for r in rows {
+                let (rel, at, source, skipped) = r?;
+                ins.execute(params![rel, at, source, skipped])?;
+            }
+            let mut st = other.conn.prepare("SELECT rel, at FROM dj_bans")?;
+            let mut ins = tx.prepare("INSERT OR IGNORE INTO dj_bans (rel, at) VALUES (?1, ?2)")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for r in rows {
+                let (rel, at) = r?;
+                ins.execute(params![rel, at])?;
+            }
+            let mut st = other.conn.prepare("SELECT rel, version, json FROM sounds")?;
+            let mut ins = tx.prepare("INSERT OR IGNORE INTO sounds (rel, version, json) VALUES (?1, ?2, ?3)")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;
+            for r in rows {
+                let (rel, v, json) = r?;
+                ins.execute(params![rel, v, json])?;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// Everything in the index (no disk access beyond the database).
@@ -391,26 +525,31 @@ impl LibraryDb {
     /// Rescan `root`: read tags of new and changed files, drop removed ones.
     pub fn refresh(&mut self, root: &Path, progress: &(dyn Fn(usize, usize) + Sync)) -> Result<(Vec<Track>, RefreshReport)> {
         let files = scan::scan(root, scan::is_audio)?;
-        let mut known: HashMap<String, (u64, i64, i64)> = HashMap::new();
+        // Keyed by lower-cased path so a folder capitalization change keeps date-added and history.
+        let mut known: HashMap<String, (String, u64, i64, i64)> = HashMap::new();
         {
             let mut st = self.conn.prepare("SELECT rel, size, mtime, added FROM tracks")?;
-            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)? as u64, r.get(2)?, r.get(3)?))))?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?;
             for r in rows {
-                let (k, v) = r?;
-                known.insert(k, v);
+                let (rel, size, mtime, added) = r?;
+                known.insert(rel.to_lowercase(), (rel, size, mtime, added));
             }
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         let todo: Vec<&FileEntry> = files
             .iter()
-            .filter(|f| known.get(&f.rel).is_none_or(|&(size, mtime, _)| size != f.size || mtime != f.mtime))
+            .filter(|f| {
+                known
+                    .get(&f.rel.to_lowercase())
+                    .is_none_or(|(stored_rel, size, mtime, _)| stored_rel != &f.rel || *size != f.size || *mtime != f.mtime)
+            })
             .collect();
         let done = std::sync::atomic::AtomicUsize::new(0);
         let total = todo.len();
         let read: Vec<Track> = todo
             .par_iter()
             .map(|f| {
-                let added = known.get(&f.rel).map_or(f.mtime.min(now), |k| k.2);
+                let added = known.get(&f.rel.to_lowercase()).map_or(f.mtime.min(now), |k| k.3);
                 let t = read_track(root, f, added);
                 let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 if n.is_multiple_of(200) || n == total {
@@ -425,18 +564,24 @@ impl LibraryDb {
         {
             let mut up = tx.prepare("INSERT OR REPLACE INTO tracks (rel, size, mtime, added, data) VALUES (?1, ?2, ?3, ?4, ?5)")?;
             for t in &read {
-                if known.contains_key(&t.rel) {
+                let key = t.rel.to_lowercase();
+                if let Some((stored_rel, ..)) = known.get(&key) {
                     report.updated += 1;
+                    if stored_rel != &t.rel {
+                        for table in ["plays", "ratings", "listens", "dj_bans", "sounds"] {
+                            tx.execute(&format!("UPDATE {table} SET rel = ?2 WHERE rel = ?1"), params![stored_rel, t.rel])?;
+                        }
+                    }
                 } else {
                     report.added += 1;
                 }
                 up.execute(params![t.rel, t.size as i64, t.mtime, t.added, serde_json::to_string(t)?])?;
             }
-            let present: std::collections::HashSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
+            let present: HashSet<String> = files.iter().map(|f| f.rel.to_lowercase()).collect();
             let mut del = tx.prepare("DELETE FROM tracks WHERE rel = ?1")?;
-            for k in known.keys() {
-                if !present.contains(k.as_str()) {
-                    del.execute([k])?;
+            for (key, (stored_rel, ..)) in &known {
+                if !present.contains(key) {
+                    del.execute([stored_rel])?;
                     report.removed += 1;
                 }
             }
@@ -462,7 +607,8 @@ impl LibraryDb {
                 let mut st = self.conn.prepare(&format!("SELECT DISTINCT rel FROM {table}"))?;
                 for rel in st.query_map([], |r| r.get::<_, String>(0))? {
                     let rel = rel?;
-                    if !present.contains(&rel.to_lowercase()) && seen.insert(rel.clone()) {
+                    let key = rel.to_lowercase();
+                    if !present.contains(&key) && seen.insert(key) {
                         orphans.push(rel);
                     }
                 }
@@ -513,6 +659,239 @@ impl LibraryDb {
         tx.commit()?;
         Ok(pairs)
     }
+}
+
+/// Migrate pre-existing case-sensitive tables to `COLLATE NOCASE`, merging any
+/// duplicate rows that differed only in path capitalization without losing
+/// ratings, play counts, skips/listens, DJ bans or sound features.
+fn migrate_nocase(conn: &mut Connection) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let done: Option<String> = conn
+        .query_row("SELECT v FROM meta WHERE k = ?1", [NOCASE_META_KEY], |r| r.get(0))
+        .optional()?;
+    if done.as_deref() == Some("1") {
+        return Ok(());
+    }
+
+    // Fast path for a freshly created empty database.
+    let all_nocase = ["plays", "listens", "dj_bans", "sounds", "ratings", "tracks"].iter().all(|t| {
+        let sql: Option<String> = conn
+            .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1", [t], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten();
+        sql.is_some_and(|s| s.to_uppercase().contains("COLLATE NOCASE"))
+    });
+    if all_nocase {
+        let count: i64 = conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM plays) + (SELECT COUNT(*) FROM listens) +
+                    (SELECT COUNT(*) FROM dj_bans) + (SELECT COUNT(*) FROM sounds) +
+                    (SELECT COUNT(*) FROM ratings) + (SELECT COUNT(*) FROM tracks)",
+            [],
+            |r| r.get(0),
+        )?;
+        if count == 0 {
+            conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?1, '1')", [NOCASE_META_KEY])?;
+            return Ok(());
+        }
+    }
+
+    let mut canonical: HashMap<String, String> = HashMap::new();
+
+    // 1. Tracks: keep newest mtime/data and earliest added date.
+    let mut tracks_merged: HashMap<String, (String, i64, i64, i64, String)> = HashMap::new();
+    {
+        let mut st = conn.prepare("SELECT rel, size, mtime, added, data FROM tracks")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?)))?;
+        for row in rows {
+            let (rel, size, mtime, added, data) = row?;
+            let key = rel.to_lowercase();
+            match tracks_merged.get_mut(&key) {
+                Some(cur) => {
+                    cur.3 = cur.3.min(added);
+                    if (mtime, added) > (cur.2, cur.3) {
+                        cur.0 = rel;
+                        cur.1 = size;
+                        cur.2 = mtime;
+                        cur.4 = data;
+                    }
+                }
+                None => {
+                    tracks_merged.insert(key, (rel, size, mtime, added, data));
+                }
+            }
+        }
+    }
+    for (key, (rel, _, _, added, data)) in &mut tracks_merged {
+        if let Ok(mut t) = serde_json::from_str::<Track>(data) {
+            if t.rel != *rel || t.added != *added {
+                t.rel = rel.clone();
+                t.added = *added;
+                if let Ok(fixed) = serde_json::to_string(&t) {
+                    *data = fixed;
+                }
+            }
+        }
+        canonical.insert(key.clone(), rel.clone());
+    }
+
+    // 2. Ratings: keep latest `updated` (ties broken by higher `stars`).
+    let mut ratings_merged: HashMap<String, (String, i64, i64)> = HashMap::new();
+    {
+        let mut st = conn.prepare("SELECT rel, stars, updated FROM ratings")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
+        for row in rows {
+            let (rel, stars, updated) = row?;
+            if stars <= 0 {
+                continue;
+            }
+            let stars = stars.min(5);
+            let key = rel.to_lowercase();
+            match ratings_merged.get_mut(&key) {
+                Some(cur) if (updated, stars) > (cur.2, cur.1) => *cur = (rel, stars, updated),
+                Some(_) => {}
+                None => {
+                    ratings_merged.insert(key, (rel, stars, updated));
+                }
+            }
+        }
+    }
+
+    // 3. Plays: sum `count` across duplicate capitalizations and keep `max(last)`.
+    let mut plays_merged: HashMap<String, (String, i64, i64)> = HashMap::new();
+    {
+        let mut st = conn.prepare("SELECT rel, count, last FROM plays")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
+        for row in rows {
+            let (rel, count, last) = row?;
+            let key = rel.to_lowercase();
+            match plays_merged.get_mut(&key) {
+                Some(cur) => {
+                    if last >= cur.2 {
+                        cur.0 = rel;
+                        cur.2 = last;
+                    }
+                    cur.1 += count.max(0);
+                }
+                None => {
+                    plays_merged.insert(key, (rel, count.max(0), last));
+                }
+            }
+        }
+    }
+
+    // 4. Listens (plays & skips): deduplicate by (lower_rel, at, source), preserving skips.
+    let mut listens_merged: HashMap<(String, i64, String), (String, i64)> = HashMap::new();
+    {
+        let mut st = conn.prepare("SELECT rel, at, source, skipped FROM listens")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))?;
+        for row in rows {
+            let (rel, at, source, skipped) = row?;
+            let key = (rel.to_lowercase(), at, source);
+            match listens_merged.get_mut(&key) {
+                Some(cur) => cur.1 = cur.1.max(skipped),
+                None => {
+                    listens_merged.insert(key, (rel, skipped));
+                }
+            }
+        }
+    }
+
+    // 5. DJ bans: keep latest `at`.
+    let mut bans_merged: HashMap<String, (String, i64)> = HashMap::new();
+    {
+        let mut st = conn.prepare("SELECT rel, at FROM dj_bans")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        for row in rows {
+            let (rel, at) = row?;
+            let key = rel.to_lowercase();
+            match bans_merged.get_mut(&key) {
+                Some(cur) if at >= cur.1 => *cur = (rel, at),
+                Some(_) => {}
+                None => {
+                    bans_merged.insert(key, (rel, at));
+                }
+            }
+        }
+    }
+
+    // 6. Sound features: keep highest analysis version (preferring non-empty JSON).
+    let mut sounds_merged: HashMap<String, (String, i64, String)> = HashMap::new();
+    {
+        let mut st = conn.prepare("SELECT rel, version, json FROM sounds")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;
+        for row in rows {
+            let (rel, version, json) = row?;
+            let key = rel.to_lowercase();
+            let valid = json != "{}" && !json.is_empty();
+            match sounds_merged.get_mut(&key) {
+                Some(cur) => {
+                    let cur_valid = cur.2 != "{}" && !cur.2.is_empty();
+                    if (version, valid) > (cur.1, cur_valid) {
+                        *cur = (rel, version, json);
+                    }
+                }
+                None => {
+                    sounds_merged.insert(key, (rel, version, json));
+                }
+            }
+        }
+    }
+
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "DROP TABLE tracks;
+         DROP TABLE ratings;
+         DROP TABLE plays;
+         DROP TABLE listens;
+         DROP TABLE dj_bans;
+         DROP TABLE sounds;",
+    )?;
+    tx.execute_batch(SCHEMA)?;
+    {
+        let mut st = tx.prepare("INSERT INTO tracks (rel, size, mtime, added, data) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+        for (_, (rel, size, mtime, added, data)) in &tracks_merged {
+            st.execute(params![rel, size, mtime, added, data])?;
+        }
+    }
+    {
+        let mut st = tx.prepare("INSERT INTO ratings (rel, stars, updated) VALUES (?1, ?2, ?3)")?;
+        for (key, (rel, stars, updated)) in &ratings_merged {
+            let r = canonical.entry(key.clone()).or_insert_with(|| rel.clone());
+            st.execute(params![r.as_str(), stars, updated])?;
+        }
+    }
+    {
+        let mut st = tx.prepare("INSERT INTO plays (rel, count, last) VALUES (?1, ?2, ?3)")?;
+        for (key, (rel, count, last)) in &plays_merged {
+            let r = canonical.entry(key.clone()).or_insert_with(|| rel.clone());
+            st.execute(params![r.as_str(), count, last])?;
+        }
+    }
+    {
+        let mut st = tx.prepare("INSERT INTO listens (rel, at, source, skipped) VALUES (?1, ?2, ?3, ?4)")?;
+        for ((key, at, source), (rel, skipped)) in &listens_merged {
+            let r = canonical.entry(key.clone()).or_insert_with(|| rel.clone());
+            st.execute(params![r.as_str(), at, source, skipped])?;
+        }
+    }
+    {
+        let mut st = tx.prepare("INSERT INTO dj_bans (rel, at) VALUES (?1, ?2)")?;
+        for (key, (rel, at)) in &bans_merged {
+            let r = canonical.entry(key.clone()).or_insert_with(|| rel.clone());
+            st.execute(params![r.as_str(), at])?;
+        }
+    }
+    {
+        let mut st = tx.prepare("INSERT INTO sounds (rel, version, json) VALUES (?1, ?2, ?3)")?;
+        for (key, (rel, version, json)) in &sounds_merged {
+            let r = canonical.entry(key.clone()).or_insert_with(|| rel.clone());
+            st.execute(params![r.as_str(), version, json])?;
+        }
+    }
+    tx.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?1, '1')", [NOCASE_META_KEY])?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn parent_of(rel: &str) -> &str {
@@ -600,6 +979,32 @@ fn read_track(root: &Path, f: &FileEntry, added: i64) -> Track {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn phone_and_pc_merge_ratings_plays_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pc = LibraryDb::open(&dir.path().join("pc.db")).unwrap();
+        let mut phone = LibraryDb::open(&dir.path().join("phone.db")).unwrap();
+        pc.set_ratings(&[("a.flac".into(), 3, 100), ("b.flac".into(), 5, 100)]).unwrap();
+        pc.set_play_counts(&[("a.flac".into(), 10, 50)]).unwrap();
+        phone.set_ratings(&[("a.flac".into(), 4, 200), ("b.flac".into(), 1, 50)]).unwrap();
+        phone.set_play_counts(&[("a.flac".into(), 12, 300)]).unwrap();
+        phone.record_listen("a.flac", 300, "app", false).unwrap();
+
+        // The PC's snapshot travels as a copy.
+        let snap = dir.path().join("snap.db");
+        phone.snapshot_to(&snap).unwrap();
+        let theirs = LibraryDb::open(&snap).unwrap();
+        assert_eq!(pc.merge_from(&theirs).unwrap(), 1, "only the newer rating comes across");
+        let r = pc.ratings().unwrap();
+        assert_eq!(r["a.flac"].0, 4);
+        assert_eq!(r["b.flac"].0, 5);
+        assert_eq!(pc.plays().unwrap()["a.flac"], (12, 300));
+        assert_eq!(pc.listens().unwrap()["a.flac"].last_full, Some(300));
+        // Nothing new the second time.
+        assert_eq!(pc.merge_from(&theirs).unwrap(), 0);
+        assert_eq!(pc.fingerprint().unwrap(), pc.fingerprint().unwrap());
+    }
+
     use super::*;
 
     #[test]
@@ -691,5 +1096,157 @@ mod tests {
         ];
         sort_default(&mut v);
         assert_eq!(v.iter().map(|t| t.rel.as_str()).collect::<Vec<_>>(), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn folder_capitalization_changes_preserve_all_history() {
+        let lib = tempfile::tempdir().unwrap();
+        let dbdir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(lib.path().join("band name/first record")).unwrap();
+        std::fs::write(lib.path().join("band name/first record/01 Song.flac"), b"audio").unwrap();
+
+        let mut db = LibraryDb::open(&dbdir.path().join("lib.db")).unwrap();
+        let (tracks, _) = db.refresh(lib.path(), &|_, _| {}).unwrap();
+        assert_eq!(tracks.len(), 1);
+        let orig_added = tracks[0].added;
+
+        // Write history under varied folder capitalization.
+        db.set_ratings(&[("BAND NAME/first record/01 Song.flac".into(), 4, 100)]).unwrap();
+        db.set_ratings(&[("Band Name/First Record/01 Song.flac".into(), 5, 200)]).unwrap();
+        assert_eq!(db.ratings().unwrap().len(), 1);
+        assert_eq!(db.ratings().unwrap().values().next().copied(), Some((5, 200)));
+
+        db.record_play("band name/first record/01 Song.flac", 110).unwrap();
+        db.record_play("BAND NAME/FIRST RECORD/01 SONG.FLAC", 220).unwrap();
+        assert_eq!(db.plays().unwrap().len(), 1);
+        assert_eq!(db.plays().unwrap().values().next().copied(), Some((2, 220)));
+
+        assert!(db.record_listen("band name/first record/01 Song.flac", 50, "app", true).unwrap());
+        // Same listen under different folder case is ignored.
+        assert!(!db.record_listen("BAND NAME/FIRST RECORD/01 SONG.FLAC", 50, "app", true).unwrap());
+        assert!(db.record_listen("Band Name/First Record/01 Song.flac", 60, "ipod", false).unwrap());
+
+        db.set_sound("band name/first record/01 Song.flac", 1, "{\"tempo\":120}").unwrap();
+        db.set_sound("BAND NAME/FIRST RECORD/01 Song.flac", 2, "{\"tempo\":122}").unwrap();
+        assert_eq!(db.sounds().unwrap().len(), 1);
+        assert_eq!(db.sounds().unwrap()["band name/first record/01 song.flac"].0, 2);
+
+        db.set_dj_ban(&["BAND NAME/FIRST RECORD/01 Song.flac".into()], true, 80).unwrap();
+        assert_eq!(db.dj_bans().unwrap().len(), 1);
+
+        // forgive_skips matches regardless of folder capitalization.
+        db.forgive_skips("Band Name/FIRST RECORD/01 Song.flac").unwrap();
+        let l = db.listens().unwrap();
+        assert_eq!(l["band name/first record/01 song.flac"], Listens { skips: vec![], last_full: Some(60) });
+
+        // Add another skip, then rename folder capitalization via rename_rels.
+        db.record_listen("band name/first record/01 Song.flac", 70, "app", true).unwrap();
+        db.rename_rels(&[("band name/first record/01 Song.flac".into(), "Band Name/First Record/01 Song.flac".into())])
+            .unwrap();
+        assert_eq!(db.load().unwrap()[0].rel, "Band Name/First Record/01 Song.flac");
+        assert_eq!(db.ratings().unwrap().get("Band Name/First Record/01 Song.flac"), Some(&(5, 200)));
+        assert_eq!(db.plays().unwrap().get("Band Name/First Record/01 Song.flac"), Some(&(2, 220)));
+        assert_eq!(db.dj_bans().unwrap(), vec!["Band Name/First Record/01 Song.flac".to_string()]);
+        assert_eq!(db.listens().unwrap()["band name/first record/01 song.flac"].skips, vec![70]);
+
+        // Rename folder capitalization on disk (via a temporary name so case-insensitive FS works too) and rescan.
+        let tmp = lib.path().join("band_tmp");
+        std::fs::rename(lib.path().join("band name"), &tmp).unwrap();
+        std::fs::create_dir_all(lib.path().join("BAND NAME")).unwrap();
+        std::fs::rename(tmp.join("first record"), lib.path().join("BAND NAME/FIRST RECORD")).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let (tracks, rep) = db.refresh(lib.path(), &|_, _| {}).unwrap();
+        assert_eq!((tracks.len(), rep.removed), (1, 0));
+        assert_eq!(tracks[0].rel, "BAND NAME/FIRST RECORD/01 Song.flac");
+        assert_eq!(tracks[0].added, orig_added);
+        assert_eq!(db.ratings().unwrap().get("BAND NAME/FIRST RECORD/01 Song.flac"), Some(&(5, 200)));
+        assert_eq!(db.plays().unwrap().get("BAND NAME/FIRST RECORD/01 Song.flac"), Some(&(2, 220)));
+        assert_eq!(db.listens().unwrap()["band name/first record/01 song.flac"], Listens { skips: vec![70], last_full: Some(60) });
+    }
+
+    #[test]
+    fn migrates_case_sensitive_duplicates_without_losing_history() {
+        let dbdir = tempfile::tempdir().unwrap();
+        let db_path = dbdir.path().join("legacy.db");
+        {
+            // Build a legacy database without COLLATE NOCASE and with duplicate rows differing in folder capitalization.
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE plays (rel TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL);
+                 CREATE TABLE listens (rel TEXT NOT NULL, at INTEGER NOT NULL, source TEXT NOT NULL, skipped INTEGER NOT NULL, PRIMARY KEY (rel, at, source));
+                 CREATE TABLE dj_bans (rel TEXT PRIMARY KEY, at INTEGER NOT NULL);
+                 CREATE TABLE sounds (rel TEXT PRIMARY KEY, version INTEGER NOT NULL, json TEXT NOT NULL);
+                 CREATE TABLE ratings (rel TEXT PRIMARY KEY, stars INTEGER NOT NULL, updated INTEGER NOT NULL);
+                 CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+                 CREATE TABLE tracks (rel TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, added INTEGER NOT NULL, data TEXT NOT NULL);",
+            )
+            .unwrap();
+            let t_old = Track { rel: "artist/album/01 Song.flac".into(), title: "Song".into(), added: 100, mtime: 150, size: 10, ..Default::default() };
+            let t_new = Track { rel: "Artist/Album/01 Song.flac".into(), title: "Song".into(), added: 200, mtime: 300, size: 10, ..Default::default() };
+            conn.execute("INSERT INTO tracks VALUES (?1, 10, 150, 100, ?2)", params![t_old.rel, serde_json::to_string(&t_old).unwrap()]).unwrap();
+            conn.execute("INSERT INTO tracks VALUES (?1, 10, 300, 200, ?2)", params![t_new.rel, serde_json::to_string(&t_new).unwrap()]).unwrap();
+
+            conn.execute("INSERT INTO ratings VALUES ('artist/album/01 Song.flac', 3, 100)", []).unwrap();
+            conn.execute("INSERT INTO ratings VALUES ('Artist/Album/01 Song.flac', 5, 250)", []).unwrap();
+
+            conn.execute("INSERT INTO plays VALUES ('artist/album/01 Song.flac', 3, 120)", []).unwrap();
+            conn.execute("INSERT INTO plays VALUES ('ARTIST/ALBUM/01 SONG.FLAC', 4, 280)", []).unwrap();
+
+            conn.execute("INSERT INTO listens VALUES ('artist/album/01 Song.flac', 10, 'app', 1)", []).unwrap();
+            conn.execute("INSERT INTO listens VALUES ('Artist/Album/01 Song.flac', 10, 'app', 1)", []).unwrap();
+            conn.execute("INSERT INTO listens VALUES ('ARTIST/ALBUM/01 SONG.FLAC', 20, 'ipod', 1)", []).unwrap();
+            conn.execute("INSERT INTO listens VALUES ('artist/album/01 Song.flac', 30, 'app', 0)", []).unwrap();
+
+            conn.execute("INSERT INTO dj_bans VALUES ('artist/album/01 Song.flac', 40)", []).unwrap();
+            conn.execute("INSERT INTO dj_bans VALUES ('ARTIST/ALBUM/01 SONG.FLAC', 90)", []).unwrap();
+
+            conn.execute("INSERT INTO sounds VALUES ('artist/album/01 Song.flac', 1, '{\"tempo\":100}')", []).unwrap();
+            conn.execute("INSERT INTO sounds VALUES ('ARTIST/ALBUM/01 SONG.FLAC', 1, '{}')", []).unwrap();
+        }
+
+        let db = LibraryDb::open(&db_path).unwrap();
+        let tracks = db.load().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].rel, "Artist/Album/01 Song.flac");
+        assert_eq!(tracks[0].added, 100);
+        assert_eq!(tracks[0].mtime, 300);
+
+        let ratings = db.ratings().unwrap();
+        assert_eq!(ratings.len(), 1);
+        assert_eq!(ratings.get("Artist/Album/01 Song.flac"), Some(&(5, 250)));
+
+        let plays = db.plays().unwrap();
+        assert_eq!(plays.len(), 1);
+        assert_eq!(plays.get("Artist/Album/01 Song.flac"), Some(&(7, 280)));
+
+        let listens = db.listens().unwrap();
+        assert_eq!(listens.len(), 1);
+        let mut skips = listens["artist/album/01 song.flac"].skips.clone();
+        skips.sort();
+        assert_eq!(skips, vec![10, 20]);
+        assert_eq!(listens["artist/album/01 song.flac"].last_full, Some(30));
+
+        assert_eq!(db.dj_bans().unwrap(), vec!["Artist/Album/01 Song.flac".to_string()]);
+        assert_eq!(db.sounds().unwrap()["artist/album/01 song.flac"], (1, "{\"tempo\":100}".into()));
+    }
+
+    #[test]
+    fn reindex_returns_only_changed_rows() {
+        let lib = tempfile::tempdir().unwrap();
+        let dbdir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(lib.path().join("Artist/Album")).unwrap();
+        for f in ["01 One.flac", "02 Two.flac", "03 Three.flac"] {
+            std::fs::write(lib.path().join("Artist/Album").join(f), f).unwrap();
+        }
+        let mut db = LibraryDb::open(&dbdir.path().join("lib.db")).unwrap();
+        db.refresh(lib.path(), &|_, _| {}).unwrap();
+
+        std::fs::write(lib.path().join("Artist/Album/02 Two.flac"), b"updated contents").unwrap();
+        let changed = db.reindex(lib.path(), &["Artist/Album/02 Two.flac".into()]).unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].rel, "Artist/Album/02 Two.flac");
+        assert_eq!(changed[0].size, 16);
+        assert_eq!(db.load().unwrap().len(), 3);
     }
 }

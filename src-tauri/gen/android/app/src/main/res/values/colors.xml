@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- eSync brand (brand/brand-tokens.json) -->
+    <color name="esync_crimson">#FFD90429</color>
+    <color name="esync_crimson_oled">#FFE1062C</color>
+    <color name="esync_obsidian">#FF0A0A0C</color>
+    <color name="esync_gunmetal">#FF23252A</color>
+    <color name="esync_titanium">#FFF2F2F4</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

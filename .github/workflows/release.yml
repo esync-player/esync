@@ -228,10 +228,90 @@ jobs:
           path: out/
           retention-days: 30
 
+  # The Android app (an APK for 64-bit ARM phones, which is nearly all of
+  # them). Signed with eSync's Android key from the ANDROID_KEYSTORE secret
+  # ("password:base64 of the .jks file", key alias "esync") so each APK
+  # installs over the last. Without the secret it's signed with a throwaway
+  # test key, and main doesn't publish it.
+  # Only in the public project, where Actions minutes are free. To try an
+  # APK from a branch of the private project, run "Android test build".
+  android:
+    if: github.repository == 'esync-player/esync'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android
+
+      - name: Set the version
+        id: ver
+        run: |
+          v="${{ github.repository == 'esync-player/esync' && '1.0' || '0.2' }}.${{ github.run_number }}"
+          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$v';fs.writeFileSync(f,JSON.stringify(c,null,2))"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci --no-fund --no-audit
+
+      - name: Use eSync's Android key
+        id: key
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE" ]; then
+            echo "::warning::No ANDROID_KEYSTORE secret: this APK is signed with a test key and can't update an installed copy."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s' "${ANDROID_KEYSTORE#*:}" | base64 -d > "$RUNNER_TEMP/esync.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/esync.jks"
+            echo "keyAlias=esync"
+            echo "password=${ANDROID_KEYSTORE%%:*}"
+          } > src-tauri/gen/android/keystore.properties
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build the APK
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          npx tauri android build --apk --target aarch64 --ci
+
+      - name: Collect the APK
+        run: |
+          mkdir out
+          apk=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)
+          cp "$apk" out/esync-android.apk
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esync-android-${{ steps.ver.outputs.version }}${{ steps.key.outputs.signed == 'true' && '' || '-test' }}
+          path: out/
+          retention-days: 30
+
+    outputs:
+      signed: ${{ steps.key.outputs.signed }}
+      version: ${{ steps.ver.outputs.version }}
+
   # Only reviewed code on main reaches the installed app. A Mac build is
   # optional.
   publish:
-    needs: [build, mac]
+    needs: [build, mac, android]
     if: always() && needs.build.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
@@ -252,6 +332,13 @@ jobs:
           name: rockbox-sync-mac-${{ needs.build.outputs.version }}
           path: out
 
+      # Phones: only an APK signed with eSync's key can update an installed copy.
+      - uses: actions/download-artifact@v4
+        if: needs.android.result == 'success' && needs.android.outputs.signed == 'true'
+        with:
+          name: esync-android-${{ needs.build.outputs.version }}
+          path: apk
+
       - name: Write the update feed
         run: |
           cd out
@@ -271,6 +358,12 @@ jobs:
             jq --arg sig "$(cat rockbox-sync-mac.app.tar.gz.sig)" \
                --arg url "https://api.github.com/repos/${GITHUB_REPOSITORY}/contents/rockbox-sync-mac.app.tar.gz?ref=app-updates" \
                '.platforms["darwin-aarch64"] = {signature: $sig, url: $url}' latest.json > l && mv l latest.json
+          fi
+          # Phones download the APK from the release in their browser.
+          if [ -s ../apk/esync-android.apk ]; then
+            jq --arg v "$VERSION" \
+               --arg url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/eSync-${VERSION}.apk" \
+               '.android = {version: $v, url: $url}' latest.json > l && mv l latest.json
           fi
           cat latest.json
 
@@ -302,6 +395,10 @@ jobs:
           if [ "${{ needs.mac.result }}" = "success" ] && [ -f out/rockbox-sync-mac.dmg ]; then
             cp out/rockbox-sync-mac.dmg "out/eSync-${VERSION}-mac.dmg"
             files+=("out/eSync-${VERSION}-mac.dmg")
+          fi
+          if [ -s apk/esync-android.apk ]; then
+            cp apk/esync-android.apk "out/eSync-${VERSION}.apk"
+            files+=("out/eSync-${VERSION}.apk")
           fi
           # A re-run (e.g. after the Mac job waited for a machine) adds its
           # files to the release the first run made.

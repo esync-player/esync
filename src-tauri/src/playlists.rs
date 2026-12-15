@@ -8,10 +8,10 @@ use crate::player::PlayerState;
 use crate::{err, load_settings, settings_path, CmdResult, Settings};
 use rbsync_core::pc_playlists::{self, Config, Info, Item, PendingOps};
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 pub(crate) fn ops_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(app.path().app_config_dir().map_err(err)?.join("playlist-ops.json"))
+    Ok(crate::dirs::config(&app).map_err(err)?.join("playlist-ops.json"))
 }
 
 pub(crate) fn config(s: &Settings) -> Config {
@@ -81,7 +81,7 @@ pub async fn playlist_create(app: AppHandle, st: State<'_, PlayerState>, name: S
     if s.extra_playlist_dir.trim().is_empty() {
         // Nowhere to keep playlists yet: use a folder of the app's own, and
         // remember it so syncs pick the playlists up.
-        let dir = app.path().app_data_dir().map_err(err)?.join("Playlists");
+        let dir = crate::dirs::data(&app).map_err(err)?.join("Playlists");
         std::fs::create_dir_all(&dir).map_err(err)?;
         s.extra_playlist_dir = dir.display().to_string();
         let p = settings_path(&app)?;

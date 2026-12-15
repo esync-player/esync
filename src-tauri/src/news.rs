@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 const DAY: i64 = 86_400;
 static REFRESHING: AtomicBool = AtomicBool::new(false);
@@ -20,7 +20,7 @@ fn now() -> i64 {
 }
 
 fn news_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(app.path().app_config_dir().map_err(err)?.join("dj-news.json"))
+    Ok(crate::dirs::config(&app).map_err(err)?.join("dj-news.json"))
 }
 
 /// The last fetched news (empty if none, or if news is turned off).

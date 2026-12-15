@@ -26,6 +26,8 @@ export interface Settings {
   set_aside_dir: string;
   /** Close cloud backup apps while an album is being fixed. */
   pause_cloud: boolean;
+  /** Share ratings, plays and song details with the phone app through the library folder (Google Drive). */
+  share_with_phone?: boolean;
   /** The CD drive's read offset correction in samples (null = not set). */
   cd_offset: number | null;
   /** Fix good rips that replace nothing without asking first. */
@@ -320,7 +322,7 @@ export interface EditResult {
   batch: number | null;
   written: number;
   skipped: [string, string][];
-  tracks: Track[];
+  changed: Track[];
 }
 
 export type SmartField = "title" | "artist" | "album" | "album_artist" | "genre" | "year" | "rating" | "plays" | "last_played" | "added" | "duration" | "format" | "sample_rate" | "bits" | "folder";
@@ -618,12 +620,80 @@ export interface PlayerStatus {
   settings: PlayerSettings;
   queue_version: number;
   error: string | null;
+  os_media?: boolean;
+  /** The podcast episode playing, when it is one. */
+  podcast?: PodcastNow | null;
+}
+
+export interface PodcastNow {
+  show_id: string;
+  show: string;
+  guid: string;
+  title: string;
+}
+
+export interface PodcastEpisode {
+  guid: string;
+  title: string;
+  summary: string;
+  /** Unix seconds it came out. */
+  at: number;
+  /** Length in seconds (0 when the feed doesn't say). */
+  secs: number;
+  downloaded: boolean;
+  downloading: boolean;
+  pos_ms: number;
+  dur_ms: number;
+  played: boolean;
+}
+
+export interface PodcastShow {
+  id: string;
+  title: string;
+  feed: string;
+  cover: string | null;
+  fetched_at: number;
+  error: string | null;
+  episodes: PodcastEpisode[];
+  builtin: boolean;
+}
+
+export interface PodcastsView {
+  shows: PodcastShow[];
+  auto_download: boolean;
+}
+
+export interface DriveStatus {
+  enabled: boolean;
+  signed_in: boolean;
+  folder: string;
+  songs: number;
+  on_phone: number;
+  downloads: number;
+  used_gb: number;
+  cache_gb: number;
+  last_sync: number;
+  pc_shared: boolean;
+}
+
+export interface DriveFolder {
+  id: string;
+  name: string;
+  place: string;
+  /** Folders directly inside (artists, for a music library). The list comes most likely first. */
+  subfolders: number;
+}
+
+export interface SleepView {
+  seconds: number | null;
+  end_of_song: boolean;
 }
 
 export interface QueueItem {
   id: number;
   path: string;
   rel: string | null;
+  podcast?: PodcastNow | null;
 }
 
 export interface QueueView {
@@ -634,6 +704,18 @@ export interface QueueView {
 export type PlayerCommand = "toggle" | "play" | "pause" | "stop" | "next" | "prev" | "clear" | "seek" | "jump" | "remove";
 
 export const api = {
+  podcasts: (refresh = false) => invoke<PodcastsView>("podcasts_list", { refresh }),
+  podcastCover: (show: string) => invoke<string | null>("podcast_cover", { show }),
+  podcastPlay: (show: string, guid: string) => invoke<void>("podcast_play", { show, guid }),
+  /** The newest episode of each show not yet heard. Returns how many. */
+  podcastPlayLatest: () => invoke<number>("podcast_play_latest"),
+  podcastDownload: (show: string, guid: string) => invoke<void>("podcast_download", { show, guid }),
+  podcastMark: (show: string, guid: string, played: boolean) => invoke<void>("podcast_mark", { show, guid, played }),
+  podcastAdd: (feed: string) => invoke<string>("podcast_add", { feed }),
+  podcastRemove: (id: string) => invoke<void>("podcast_remove", { id }),
+  podcastRestoreDefaults: () => invoke<void>("podcast_restore_defaults"),
+  podcastSetAuto: (on: boolean) => invoke<void>("podcast_set_auto", { on }),
+  onPodcasts: (cb: () => void): Promise<UnlistenFn> => listen("podcasts", () => cb()),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   detectDevices: () => invoke<DeviceInfo[]>("detect_devices"),
@@ -650,7 +732,21 @@ export const api = {
   revertTheme: () => invoke<void>("revert_theme"),
   removeTheme: (pkg: string) => invoke<void>("remove_theme", { package: pkg }),
   appVersion: () => invoke<{ version: string; installed: boolean }>("app_version"),
-  checkForUpdate: () => invoke<{ version: string; notes: string | null; date: string | null } | null>("check_for_update"),
+  playerSleep: (minutes: number | null, endOfSong: boolean) => invoke<SleepView | null>("player_sleep", { minutes, endOfSong }),
+  driveStatus: () => invoke<DriveStatus>("drive_status"),
+  driveSync: () => invoke<DriveStatus>("drive_sync"),
+  driveFindFolders: (name: string) => invoke<DriveFolder[]>("drive_find_folders", { name }),
+  driveUseFolder: (id: string | null, name: string | null) => invoke<void>("drive_use_folder", { id, name }),
+  driveSetCache: (gb: number) => invoke<void>("drive_set_cache", { gb }),
+  /** keep = true: keep these songs on the phone; false: let them go. Returns how many are waiting to download. */
+  driveDownload: (rels: string[], keep: boolean) => invoke<number>("drive_download", { rels, keep }),
+  driveOnPhone: () => invoke<{ on_phone: string[]; downloads: string[] }>("drive_on_phone"),
+  onDriveProgress: (cb: (p: { done: number; total: number; error: string | null }) => void): Promise<UnlistenFn> =>
+    listen("drive-progress", (e) => cb(e.payload as { done: number; total: number; error: string | null })),
+  onDriveSync: (cb: (p: { songs: number; step: string }) => void): Promise<UnlistenFn> =>
+    listen("drive-sync", (e) => cb(e.payload as { songs: number; step: string })),
+  playerSleepStatus: () => invoke<SleepView | null>("player_sleep_status"),
+  checkForUpdate: () => invoke<{ version: string; notes: string | null; date: string | null; url?: string } | null>("check_for_update"),
   installUpdate: () => invoke<void>("install_update"),
   onUpdateProgress: (cb: (p: { done: number; total: number | null }) => void): Promise<UnlistenFn> =>
     listen<{ done: number; total: number | null }>("update-progress", (e) => cb(e.payload)),
@@ -693,6 +789,8 @@ export const api = {
   djBan: (rels: string[], banned: boolean) => invoke<void>("dj_ban", { rels, banned }),
   djWriteIntros: (show: DjShow) => invoke<DjShow>("dj_write_intros", { show }),
   djPlayShow: (show: DjShow) => invoke<void>("dj_play_show", { show }),
+  /** Phone: the PC's newest recorded show (spoken in the DJ's own voice) not yet played. */
+  djPcShow: () => invoke<{ made: number; voice: string; show: DjShow } | null>("dj_pc_show"),
   voiceStatus: () => invoke<VoiceStatus>("voice_status"),
   voiceSetup: (which?: "studio") => invoke<void>("voice_setup", { which: which ?? null }),
   voiceCancelSetup: () => invoke<void>("voice_cancel_setup"),
@@ -731,6 +829,13 @@ export const api = {
   movesUndo: (batch: number) => invoke<MoveResult>("moves_undo", { batch }),
   playerStatus: () => invoke<PlayerStatus>("player_status"),
   playerQueue: () => invoke<QueueView>("player_queue"),
+  onPlayerStatus: (cb: (s: PlayerStatus) => void): Promise<UnlistenFn> =>
+    listen<PlayerStatus>("player-status", (e) => cb(e.payload)),
+  /** Stars set outside the page (lock screen, notification, car). */
+  onRatingsChanged: (cb: (r: { rels: string[]; stars: number }) => void): Promise<UnlistenFn> =>
+    listen<{ rels: string[]; stars: number }>("ratings-changed", (e) => cb(e.payload)),
+  onPlayerQueue: (cb: (q: QueueView) => void): Promise<UnlistenFn> =>
+    listen<QueueView>("player-queue", (e) => cb(e.payload)),
   play: (rels: string[], start: number) => invoke<void>("player_play", { rels, start }),
   enqueue: (rels: string[], next: boolean) => invoke<void>("player_enqueue", { rels, next }),
   playerCommand: (cmd: PlayerCommand, arg?: number) => invoke<void>("player_command", { cmd, arg: arg ?? null }),

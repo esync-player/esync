@@ -27,14 +27,24 @@ include_dir = "0.7"
 tauri-plugin-updater = "2"
 # Launching the app again focuses the window that is already open.
 tauri-plugin-single-instance = "2"
-ureq = { version = "2", features = ["json"] }
-# Reading audio CDs (Windows, Mac, Linux).
-cd-da-reader = "1"
 walkdir = "2"
+ureq = { version = "2", features = ["json"] }
+semver = "1"
 
 # The Roku developer password lives in Windows Credential Manager (Keychain on a Mac).
+# The phone's lock-screen and Bluetooth controls call into the player.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
+
+# OS-wide media keys and Now Playing (Windows SMTC, macOS Now Playing, Linux MPRIS).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# Reading audio CDs (Windows, Mac, Linux; not on the phone).
+cd-da-reader = "1"
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+raw-window-handle = "0.6"

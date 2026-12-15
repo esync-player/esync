@@ -21,6 +21,7 @@ pub mod queue;
 pub mod vis;
 
 pub use engine::{Player, PlayerSettings, Status};
+pub use symphonia;
 
 use serde::{Deserialize, Serialize};
 

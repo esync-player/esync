@@ -1,6 +1,7 @@
 import { IconButton, InputAdornment, TextField } from "@mui/material";
 import FolderOpenIcon from "@mui/icons-material/FolderOpen";
 import { open } from "@tauri-apps/plugin-dialog";
+import { isPhone } from "../platform";
 
 export default function FolderField(props: { label: string; value: string; helperText?: string; onChange: (v: string) => void }) {
   const browse = async () => {
@@ -13,7 +14,8 @@ export default function FolderField(props: { label: string; value: string; helpe
       value={props.value}
       helperText={props.helperText}
       onChange={(e) => props.onChange(e.target.value)}
-      slotProps={{
+      // A phone has no folder picker that gives a real path: type it.
+      slotProps={isPhone ? undefined : {
         input: {
           endAdornment: (
             <InputAdornment position="end">

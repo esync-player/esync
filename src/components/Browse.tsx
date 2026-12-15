@@ -1,3 +1,4 @@
+import { isPhone } from "../platform";
 import { useEffect, useRef, useState } from "react";
 import { Box, IconButton, Typography } from "@mui/material";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
@@ -81,14 +82,16 @@ function useSize(ref: React.RefObject<HTMLElement>) {
 
 const CARD = 176;
 const GAP = 20;
-const CARD_H = CARD + 56;
 
 /** Album covers in a grid. Only the rows on screen are drawn. */
 export function AlbumGrid({ albums, onOpen, onPlay }: { albums: Album[]; onOpen: (a: Album) => void; onPlay: (a: Album) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const { w, h } = useSize(ref);
   const [top, setTop] = useState(0);
-  const cols = Math.max(1, Math.floor((w - 16 + GAP) / (CARD + GAP)));
+  // A phone fits two (or three) covers across, sized to fill the width.
+  const cols = isPhone ? Math.max(2, Math.floor((w - 16 + GAP) / (150 + GAP))) : Math.max(1, Math.floor((w - 16 + GAP) / (CARD + GAP)));
+  const card = isPhone ? Math.max(100, Math.floor((w - 16 - GAP * (cols - 1)) / cols)) : CARD;
+  const CARD_H = card + 56;
   const rows = Math.ceil(albums.length / cols);
   const rowH = CARD_H + GAP;
   const first = Math.max(0, Math.floor(top / rowH) - 2);
@@ -106,13 +109,13 @@ export function AlbumGrid({ albums, onOpen, onPlay }: { albums: Album[]; onOpen:
         {shown.map(({ a, r, c }) => (
           <Box key={a.key} onClick={() => onOpen(a)} onDoubleClick={() => onPlay(a)}
             sx={{
-              position: "absolute", top: r * rowH + 8, left: c * (CARD + GAP), width: CARD, cursor: "pointer",
+              position: "absolute", top: r * rowH + 8, left: c * (card + GAP), width: card, cursor: "pointer",
               "&:hover .play": { opacity: 1 },
             }}>
             <Box sx={{ position: "relative" }}>
-              <Cover rel={a.rels[0]} size={256} px={CARD} />
+              <Cover rel={a.rels[0]} size={256} px={card} />
               <IconButton className="play" aria-label={`Play ${a.title}`} onClick={(e) => { e.stopPropagation(); onPlay(a); }}
-                sx={{ position: "absolute", right: 8, bottom: 8, opacity: 0, transition: "opacity .15s", bgcolor: "primary.main", color: "primary.contrastText", "&:hover": { bgcolor: "primary.dark" } }}>
+                sx={{ position: "absolute", right: 8, bottom: 8, opacity: isPhone ? 1 : 0, transition: "opacity .15s", bgcolor: "primary.main", color: "primary.contrastText", "&:hover": { bgcolor: "primary.dark" } }}>
                 <PlayArrowIcon />
               </IconButton>
             </Box>

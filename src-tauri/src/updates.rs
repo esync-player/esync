@@ -12,13 +12,18 @@
 //!   `bundled_firmware_dir`), so a computer that's offline still has
 //!   something to install.
 
+// Phones use only the APK check below.
+#![cfg_attr(mobile, allow(unused_imports, dead_code))]
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::Update;
+#[cfg(desktop)]
+use tauri_plugin_updater::UpdaterExt;
 
 use crate::{err, AppState, CmdResult};
 
@@ -66,6 +71,9 @@ pub struct UpdateInfo {
     version: String,
     notes: Option<String>,
     date: Option<String>,
+    /// Phones: the new APK, opened in the browser to download and install.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
 }
 
 /// Builds made from the code folder have the version in tauri.conf.json
@@ -80,7 +88,40 @@ pub fn app_version(app: AppHandle) -> AppVersion {
     AppVersion { version: app.package_info().version.to_string(), installed: is_installed_build(&app) }
 }
 
+/// Phones: `latest.json` names the newest APK under `android`. Android
+/// installs it from the browser's download after the listener taps it.
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn check_for_update(app: AppHandle) -> CmdResult<Option<UpdateInfo>> {
+    if !is_installed_build(&app) {
+        return Err("This is a test build. Install a released APK to get updates.".into());
+    }
+    let feed: serde_json::Value = tauri::async_runtime::spawn_blocking(|| {
+        get(&contents_url("latest.json", UPDATE_BRANCH), RAW, 30)?.into_json::<serde_json::Value>().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(err)??;
+    let Some(a) = feed.get("android") else { return Ok(None) };
+    let (Some(v), Some(url)) = (a["version"].as_str(), a["url"].as_str()) else { return Ok(None) };
+    let newer = semver::Version::parse(v)
+        .map(|v| v > app.package_info().version)
+        .unwrap_or(false);
+    Ok(newer.then(|| UpdateInfo {
+        version: v.to_string(),
+        notes: feed["notes"].as_str().map(str::to_string),
+        date: feed["pub_date"].as_str().map(str::to_string),
+        url: Some(url.to_string()),
+    }))
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn install_update() -> CmdResult<()> {
+    Err("On a phone, the update downloads in your browser.".into())
+}
+
 /// Look for a newer version. Returns None when this is the newest.
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn check_for_update(app: AppHandle, st: State<'_, UpdateState>) -> CmdResult<Option<UpdateInfo>> {
     if !is_installed_build(&app) {
@@ -104,13 +145,14 @@ pub async fn check_for_update(app: AppHandle, st: State<'_, UpdateState>) -> Cmd
         r => r,
     }
     .map_err(|e| format!("Couldn't check for updates: {e}"))?;
-    let info = found.as_ref().map(|u| UpdateInfo { version: u.version.clone(), notes: u.body.clone(), date: u.date.map(|d| d.to_string()) });
+    let info = found.as_ref().map(|u| UpdateInfo { version: u.version.clone(), notes: u.body.clone(), date: u.date.map(|d| d.to_string()), url: None });
     *st.pending.lock().unwrap() = found;
     Ok(info)
 }
 
 /// Download and install the update found by `check_for_update`. The installer
 /// closes the app, updates it and opens it again.
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn install_update(app: AppHandle, state: State<'_, AppState>, st: State<'_, UpdateState>) -> CmdResult<()> {
     if state.running.load(Ordering::SeqCst) {
@@ -145,7 +187,7 @@ pub fn bundled_firmware_dir(app: &AppHandle) -> Option<PathBuf> {
 
 /// Where firmware packages from GitHub are kept.
 pub fn firmware_dir(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(app.path().app_data_dir().map_err(err)?.join("firmware-builds"))
+    Ok(crate::dirs::data(&app).map_err(err)?.join("firmware-builds"))
 }
 
 #[derive(Deserialize)]

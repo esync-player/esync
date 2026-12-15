@@ -1,11 +1,13 @@
-import { Card, CardContent, FormControlLabel, Stack, Switch, MenuItem, TextField, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
+import { Box, Card, CardContent, FormControlLabel, Stack, Switch, MenuItem, TextField, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
 import type { ThemePref } from "../App";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button } from "@mui/material";
 import { api } from "../api";
 import FolderField from "../components/FolderField";
-import { Settings } from "../api";
+import { DriveFolder, DriveStatus, Settings } from "../api";
 import { AboutSection } from "../components/Updates";
+import { android, isPhone } from "../platform";
+import { usePlayer } from "../player/PlayerContext";
 
 export default function SettingsPage({ settings, onChange, themePref, onThemeChange }: {
   settings: Settings;
@@ -15,17 +17,32 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
 }) {
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => onChange({ ...settings, [k]: v });
   return (
-    <Stack spacing={3} sx={{ maxWidth: 760 }}>
-      <Typography variant="h4">Settings</Typography>
+    <Stack spacing={isPhone ? 2 : 3} sx={{ maxWidth: 760 }}>
+      <Typography variant={isPhone ? "h5" : "h4"}>Settings</Typography>
 
       <Section title="Appearance">
         <ToggleButtonGroup exclusive value={themePref} onChange={(_, v) => v && onThemeChange(v)} aria-label="Theme" size="small">
           <ToggleButton value="light" sx={{ px: 3 }}>Light</ToggleButton>
           <ToggleButton value="dark" sx={{ px: 3 }}>Dark</ToggleButton>
-          <ToggleButton value="system" sx={{ px: 3 }}>{navigator.userAgent.includes("Mac") ? "Match macOS" : "Match Windows"}</ToggleButton>
+          <ToggleButton value="system" sx={{ px: 3 }}>{isPhone ? "Match phone" : navigator.userAgent.includes("Mac") ? "Match macOS" : "Match Windows"}</ToggleButton>
         </ToggleButtonGroup>
       </Section>
 
+      {isPhone && (
+        <Section title="Music on this phone">
+          <FolderField label="Music folder" value={settings.library_root} onChange={(v) => set("library_root", v)}
+            helperText="The folder on this phone that holds your songs, subfolders included. Copy music here from your computer." />
+          <MusicAccess />
+        </Section>
+      )}
+
+      {isPhone && (
+        <Section title="Google Drive">
+          <DriveSection onLibraryMoved={() => api.getSettings().then(onChange)} />
+        </Section>
+      )}
+
+      {!isPhone && <>
       <Section title="Library">
         <FolderField label="Music library folder" value={settings.library_root} onChange={(v) => set("library_root", v)}
           helperText="Everything in here is mirrored to the iPod's Music folder." />
@@ -36,6 +53,14 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
         <TextField type="number" label="Copy at most this many GB per sync (0 = no limit)" value={settings.batch_gb ?? 0}
           onChange={(e) => set("batch_gb", Math.max(0, Math.floor(Number(e.target.value) || 0)))}
           helperText="Big syncs run in smaller batches. Whatever is left is copied by the next sync." sx={{ maxWidth: 360 }} />
+      </Section>
+
+      <Section title="Phone app">
+        <Toggle label="Share with eSync on my phone" checked={settings.share_with_phone ?? false} onChange={(v) => set("share_with_phone", v)} />
+        <Typography variant="body2" color="text.secondary">
+          For a library folder that Google Drive backs up: eSync leaves your ratings, play counts and song details in a small
+          ".esync" folder inside it, and brings back what you rated and played on the phone.
+        </Typography>
       </Section>
 
       <Section title="CD rips">
@@ -87,6 +112,7 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
         <WinampImport />
         <Toggle label="Keep Winamp updated with my ratings and play counts" checked={settings.winamp_export} onChange={(v) => set("winamp_export", v)} />
       </Section>
+      </>}
 
       <Section title="About and updates">
         <AboutSection />
@@ -169,6 +195,135 @@ function WinampImport() {
         Winamp's ratings replace these where Winamp's were changed more recently, play counts keep the higher number, and playlists you don't have yet are copied in.
       </Typography>
       {msg && <Alert severity={msg.ok ? "success" : "warning"}>{msg.text}</Alert>}
+    </Stack>
+  );
+}
+
+/** Phone: Android asks once whether eSync may read the music folders. */
+function MusicAccess() {
+  const [ok, setOk] = useState(() => android?.hasMusicAccess() ?? true);
+  useEffect(() => {
+    const again = () => setOk(android?.hasMusicAccess() ?? true);
+    document.addEventListener("visibilitychange", again);
+    return () => document.removeEventListener("visibilitychange", again);
+  }, []);
+  if (ok) return null;
+  return (
+    <Alert severity="warning" action={<Button color="inherit" onClick={() => android?.askMusicAccess()}>Allow</Button>}>
+      eSync can't see your music yet. Allow access, then come back.
+    </Alert>
+  );
+}
+
+/** Phone: play the music folder on Google Drive, streaming or downloaded, like a music service. */
+function DriveSection({ onLibraryMoved }: { onLibraryMoved: () => void }) {
+  const [st, setSt] = useState<DriveStatus | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [name, setName] = useState("Music");
+  const [found, setFound] = useState<DriveFolder[] | null>(null);
+  const [dl, setDl] = useState<{ done: number; total: number } | null>(null);
+
+  const { setTracks } = usePlayer();
+  const reload = () => api.libraryLoad().then(setTracks);
+  const refresh = () => api.driveStatus().then(setSt).catch(() => {});
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, 4000);
+    const u1 = api.onDriveSync((p) => setBusy(`${p.step}… (${p.songs.toLocaleString()} songs)`));
+    const u2 = api.onDriveProgress((p) => {
+      setDl(p.total > 0 && p.done < p.total ? p : null);
+      if (p.error) setError(p.error);
+    });
+    return () => { clearInterval(t); u1.then((f) => f()); u2.then((f) => f()); };
+  }, []);
+
+  const run = async (label: string, f: () => Promise<unknown>) => {
+    setBusy(label);
+    setError(null);
+    try { await f(); } catch (e) { setError(String(e)); } finally { setBusy(null); refresh(); }
+  };
+
+  // Signed in and no folder yet: look for "Music" right away.
+  const autoFound = useRef(false);
+  useEffect(() => {
+    if (!st?.signed_in || st.enabled || found || autoFound.current) return;
+    autoFound.current = true;
+    run("Looking on Drive…", async () => setFound(await api.driveFindFolders(name)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [st?.signed_in, st?.enabled]);
+
+  if (!st) return null;
+  const signIn = () => {
+    setError(null);
+    android?.driveSignIn?.();
+    setTimeout(() => { const e = android?.driveError?.(); if (e) setError(e); }, 8000);
+  };
+
+  return (
+    <Stack spacing={1.5}>
+      <Typography variant="body2" color="text.secondary">
+        Play the music folder you keep on Google Drive. Songs stream when you play them and stay on the phone for next time.
+        Pick albums or playlists to download for when you're offline. Ratings, plays and likes travel to eSync on your computer through Drive.
+      </Typography>
+      {!st.signed_in && (
+        <Button variant="contained" onClick={signIn} sx={{ alignSelf: "flex-start" }}>Sign in with Google</Button>
+      )}
+      {st.signed_in && !st.enabled && (
+        <Stack spacing={1}>
+          <Stack direction="row" spacing={1}>
+            <TextField size="small" label="Music folder on Drive" value={name} onChange={(e) => setName(e.target.value)} sx={{ flex: 1 }} />
+            <Button variant="outlined" disabled={!!busy || !name.trim()} onClick={() => run("Looking on Drive…", async () => setFound(await api.driveFindFolders(name)))}>Find</Button>
+          </Stack>
+          {found && found.length === 0 && <Typography variant="body2">No folder called "{name}" on your Drive.</Typography>}
+          {!found && <Typography variant="body2">Next: find your music folder on Drive (the one Google Drive copies from your computer), then pick it.</Typography>}
+          {found && found.length > 0 && <Typography variant="body2">Pick your music library. The first one, with the most artist folders, is most likely it.</Typography>}
+          {found?.map((f, i) => (
+            <Button key={f.id} variant="outlined" sx={{ justifyContent: "flex-start", textTransform: "none" }} disabled={!!busy}
+              onClick={() => run("Reading your music on Google Drive…", async () => {
+                await api.driveUseFolder(f.id, f.name);
+                onLibraryMoved();
+                await api.driveSync();
+                await reload();
+              })}>
+              <Box sx={{ textAlign: "left" }}>
+                <Box>{f.name}{i === 0 && f.subfolders > 0 ? "  ★ most likely" : ""}</Box>
+                <Typography variant="body2" color="text.secondary">{f.place} · {f.subfolders.toLocaleString()} folders inside</Typography>
+              </Box>
+            </Button>
+          ))}
+        </Stack>
+      )}
+      {st.enabled && (
+        <Stack spacing={1}>
+          <Typography variant="body2">
+            <b>{st.folder || "Drive folder"}</b>: {st.songs.toLocaleString()} songs, {st.on_phone.toLocaleString()} on this phone
+            ({st.used_gb.toFixed(1)} of {st.cache_gb} GB), {st.downloads.toLocaleString()} kept for offline.
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {st.last_sync ? `Last checked ${new Date(st.last_sync * 1000).toLocaleString()}.` : "Not checked yet."}{" "}
+            {st.pc_shared ? "Your computer's ratings and plays are included." : "Turn on \"Share with the phone\" in eSync on your computer to bring its ratings and plays."}
+          </Typography>
+          {dl && <Typography variant="body2">Downloading {dl.done} of {dl.total}…</Typography>}
+          <TextField select size="small" label="Room for music on this phone" value={st.cache_gb} sx={{ maxWidth: 260 }}
+            onChange={(e) => run("", () => api.driveSetCache(Number(e.target.value)))}>
+            {[2, 5, 10, 20, 50, 100, 200].map((g) => <MenuItem key={g} value={g}>{g} GB</MenuItem>)}
+          </TextField>
+          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+            <Button variant="outlined" disabled={!!busy || !st.signed_in} onClick={() => run("Checking Drive…", async () => {
+              await api.driveSync();
+              await reload();
+            })}>Check for new music</Button>
+            <Button color="inherit" disabled={!!busy} onClick={() => run("", async () => {
+              await api.driveUseFolder(null, null);
+              onLibraryMoved();
+              await reload();
+            })}>Use the phone's own folder</Button>
+          </Stack>
+        </Stack>
+      )}
+      {busy && <Typography variant="body2" color="text.secondary">{busy}</Typography>}
+      {error && <Alert severity="error">{error}</Alert>}
     </Stack>
   );
 }

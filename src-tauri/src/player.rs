@@ -16,8 +16,10 @@ pub struct PlayerState {
     player: Player,
     pub(crate) tracks: Mutex<Vec<Track>>,
     /// The app's star ratings, by lower-cased library path.
-    ratings: Mutex<HashMap<String, u8>>,
+    pub(crate) ratings: Mutex<HashMap<String, u8>>,
     art_cache: Mutex<lru::Cache>,
+    /// True once OS media controls (SMTC / Now Playing / MPRIS) are attached.
+    pub(crate) os_media: std::sync::atomic::AtomicBool,
 }
 
 mod lru {
@@ -49,7 +51,7 @@ impl PlayerState {
 }
 
 fn config_dir(app: &AppHandle) -> CmdResult<PathBuf> {
-    app.path().app_config_dir().map_err(err)
+    crate::dirs::config(&app).map_err(err)
 }
 
 fn player_settings_path(app: &AppHandle) -> CmdResult<PathBuf> {
@@ -80,6 +82,7 @@ pub fn init(app: &AppHandle) -> PlayerState {
         tracks: Mutex::new(Vec::new()),
         ratings: Mutex::new(HashMap::new()),
         art_cache: Mutex::new(lru::Cache::default()),
+        os_media: std::sync::atomic::AtomicBool::new(false),
     }
 }
 
@@ -99,11 +102,11 @@ pub(crate) fn abs(root: &Path, rel: &str) -> PathBuf {
     rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part))
 }
 
-fn rel_of(root: &Path, p: &str) -> Option<String> {
+pub(crate) fn rel_of(root: &Path, p: &str) -> Option<String> {
     Path::new(p).strip_prefix(root).ok().map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct TrackView {
     #[serde(flatten)]
     pub(crate) track: Track,
@@ -116,8 +119,31 @@ pub(crate) fn views(_app: &AppHandle, _root: &Path, st: &PlayerState) -> Vec<Tra
     tracks.iter().map(|t| TrackView { rating: ratings.get(&t.rel.to_lowercase()).copied().unwrap_or(0), track: t.clone() }).collect()
 }
 
+/// Merge re-indexed tracks into `st.tracks` in place and return only their views.
+pub(crate) fn merge_tracks(st: &PlayerState, changed: &[Track]) -> Vec<TrackView> {
+    if !changed.is_empty() {
+        let mut tracks = st.tracks.lock().unwrap();
+        let mut by_key: HashMap<String, usize> = tracks.iter().enumerate().map(|(i, t)| (t.rel.to_lowercase(), i)).collect();
+        for c in changed {
+            let k = c.rel.to_lowercase();
+            if let Some(&idx) = by_key.get(&k) {
+                tracks[idx] = c.clone();
+            } else {
+                by_key.insert(k, tracks.len());
+                tracks.push(c.clone());
+            }
+        }
+        rbsync_core::library::sort_default(&mut tracks);
+    }
+    let ratings = st.ratings.lock().unwrap();
+    changed
+        .iter()
+        .map(|t| TrackView { rating: ratings.get(&t.rel.to_lowercase()).copied().unwrap_or(0), track: t.clone() })
+        .collect()
+}
+
 pub(crate) fn library_db(app: &AppHandle) -> CmdResult<LibraryDb> {
-    LibraryDb::open(&app.path().app_data_dir().map_err(err)?.join("library.db")).map_err(err)
+    LibraryDb::open(&crate::dirs::data(&app).map_err(err)?.join("library.db")).map_err(err)
 }
 
 /// Read the app's ratings into memory (after anything changed them).
@@ -154,6 +180,23 @@ pub struct RefreshResult {
 #[tauri::command]
 pub async fn library_refresh(app: AppHandle, st: State<'_, PlayerState>) -> CmdResult<RefreshResult> {
     let root = library_root(&app)?;
+    if crate::drive::enabled(&app) {
+        // The library is the folder on Google Drive. Offline, the last list stands.
+        // Reading the whole Drive folder takes a while: at most every 15 minutes from here.
+        let a = app.clone();
+        let synced = if crate::drive::synced_within(&app, 15 * 60) {
+            Err("checked recently".to_string())
+        } else {
+            tauri::async_runtime::spawn_blocking(move || crate::drive::sync_now(&a)).await.map_err(err)?
+        };
+        if let Err(e) = &synced {
+            eprintln!("[drive] sync: {e}");
+            *st.tracks.lock().unwrap() = library_db(&app)?.load().map_err(err)?;
+            load_ratings(&app, &st);
+        }
+        let total = st.tracks.lock().unwrap().len();
+        return Ok(RefreshResult { tracks: views(&app, &root, &st), report: rbsync_core::library::RefreshReport { total, ..Default::default() } });
+    }
     let mut db = library_db(&app)?;
     let app2 = app.clone();
     let (tracks, report) = db
@@ -179,40 +222,63 @@ pub async fn set_rating(app: AppHandle, st: State<'_, PlayerState>, rels: Vec<St
     Ok(true)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct StatusView {
     #[serde(flatten)]
-    status: Status,
+    pub(crate) status: Status,
     /// The playing file relative to the library, when it's in it.
-    rel: Option<String>,
+    pub(crate) rel: Option<String>,
+    /// OS media controls are attached and handle hardware media keys globally.
+    pub(crate) os_media: bool,
+    /// The podcast episode playing, when it is one.
+    pub(crate) podcast: Option<crate::podcasts::PodcastNow>,
+}
+
+pub(crate) fn build_status_view(app: &AppHandle, st: &PlayerState) -> StatusView {
+    let status = st.player.status();
+    let root = PathBuf::from(load_settings(app).library_root);
+    let rel = status.path.as_deref().and_then(|p| rel_of(&root, p));
+    let os_media = st.os_media.load(std::sync::atomic::Ordering::Relaxed);
+    let podcast = if rel.is_none() { status.path.as_deref().and_then(|p| crate::podcasts::now_playing(app, p)) } else { None };
+    StatusView { status, rel, os_media, podcast }
 }
 
 #[tauri::command]
 pub fn player_status(app: AppHandle, st: State<'_, PlayerState>) -> StatusView {
-    let status = st.player.status();
-    let root = PathBuf::from(load_settings(&app).library_root);
-    let rel = status.path.as_deref().and_then(|p| rel_of(&root, p));
-    StatusView { status, rel }
+    build_status_view(&app, &st)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct QueueView {
     items: Vec<QueueItemView>,
     current: Option<usize>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct QueueItemView {
     #[serde(flatten)]
     entry: QueueEntry,
     rel: Option<String>,
+    /// For a podcast episode: its title and show.
+    podcast: Option<crate::podcasts::PodcastNow>,
+}
+
+pub(crate) fn build_queue_view(app: &AppHandle, st: &PlayerState) -> QueueView {
+    let root = PathBuf::from(load_settings(app).library_root);
+    let (items, current) = st.player.queue();
+    QueueView { items: items
+            .into_iter()
+            .map(|e| {
+                let rel = rel_of(&root, &e.path);
+                let podcast = if rel.is_none() { crate::podcasts::now_playing(app, &e.path) } else { None };
+                QueueItemView { rel, podcast, entry: e }
+            })
+            .collect(), current }
 }
 
 #[tauri::command]
 pub fn player_queue(app: AppHandle, st: State<'_, PlayerState>) -> QueueView {
-    let root = PathBuf::from(load_settings(&app).library_root);
-    let (items, current) = st.player.queue();
-    QueueView { items: items.into_iter().map(|e| QueueItemView { rel: rel_of(&root, &e.path), entry: e }).collect(), current }
+    build_queue_view(&app, &st)
 }
 
 /// Play library tracks (by relative path), starting at `start`.
@@ -254,12 +320,16 @@ pub fn player_command(app: AppHandle, st: State<'_, PlayerState>, cmd: String, a
     Ok(())
 }
 
-#[tauri::command]
-pub fn player_set_settings(app: AppHandle, st: State<'_, PlayerState>, settings: PlayerSettings) -> CmdResult<()> {
+pub(crate) fn apply_player_settings(app: &AppHandle, st: &PlayerState, settings: PlayerSettings) -> CmdResult<()> {
     st.player.send(Cmd::Settings(settings.clone()));
-    let p = player_settings_path(&app)?;
+    let p = player_settings_path(app)?;
     std::fs::create_dir_all(p.parent().expect("has parent")).map_err(err)?;
     std::fs::write(p, serde_json::to_string_pretty(&settings).map_err(err)?).map_err(err)
+}
+
+#[tauri::command]
+pub fn player_set_settings(app: AppHandle, st: State<'_, PlayerState>, settings: PlayerSettings) -> CmdResult<()> {
+    apply_player_settings(&app, &st, settings)
 }
 
 /// Turn shuffle off (and remember that), so a DJ show plays in its order.
@@ -341,13 +411,21 @@ pub fn vis_monitors(app: AppHandle) -> CmdResult<Vec<MonitorView>> {
 /// `vis_monitors`, or None for a monitor other than the app's.
 #[tauri::command]
 pub async fn vis_window(app: AppHandle, open: bool, monitor: Option<usize>, fullscreen: bool) -> CmdResult<()> {
-    use tauri::{WebviewUrl, WebviewWindowBuilder};
     if !open {
         if let Some(w) = app.get_webview_window("vis") {
             w.close().map_err(err)?;
         }
         return Ok(());
     }
+    // A phone has one window: the visualizer shows inside the app there.
+    #[cfg(mobile)]
+    {
+        let _ = (monitor, fullscreen);
+        return Err("The pop-out visualizer needs a computer.".into());
+    }
+    #[cfg(desktop)]
+    {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
     let main = app.get_webview_window("main").ok_or("no main window")?;
     let monitors = main.available_monitors().map_err(err)?;
     let app_mon = main.current_monitor().map_err(err)?.map(|m| *m.position());
@@ -379,4 +457,72 @@ pub async fn vis_window(app: AppHandle, open: bool, monitor: Option<usize>, full
     let _ = w.set_focus();
     let _ = app.emit("vis-window", true);
     Ok(())
+    }
+}
+
+// ---------------------------------------------------------------- sleep timer
+
+/// When the sleep timer pauses the music: at a time, or when the song that
+/// is playing now ends. Kept here, not in the page, so it works with the
+/// screen off.
+#[derive(Clone, Copy)]
+enum Sleep {
+    At(std::time::Instant),
+    EndOf(Option<u64>),
+}
+
+static SLEEP: Mutex<Option<Sleep>> = Mutex::new(None);
+
+#[derive(Serialize)]
+pub struct SleepView {
+    /// Seconds left, for a timer set in minutes.
+    seconds: Option<u64>,
+    /// Pausing when this song ends.
+    end_of_song: bool,
+}
+
+fn sleep_view() -> Option<SleepView> {
+    match *SLEEP.lock().unwrap() {
+        None => None,
+        Some(Sleep::At(t)) => Some(SleepView { seconds: Some(t.saturating_duration_since(std::time::Instant::now()).as_secs()), end_of_song: false }),
+        Some(Sleep::EndOf(_)) => Some(SleepView { seconds: None, end_of_song: true }),
+    }
+}
+
+/// Set the sleep timer: `minutes`, or `end_of_song`; neither turns it off.
+#[tauri::command]
+pub fn player_sleep(st: State<'_, PlayerState>, minutes: Option<u32>, end_of_song: bool) -> Option<SleepView> {
+    let next = if end_of_song {
+        Some(Sleep::EndOf(st.player.status().item_id))
+    } else {
+        minutes.filter(|m| *m > 0).map(|m| Sleep::At(std::time::Instant::now() + std::time::Duration::from_secs(m as u64 * 60)))
+    };
+    *SLEEP.lock().unwrap() = next;
+    sleep_view()
+}
+
+#[tauri::command]
+pub fn player_sleep_status() -> Option<SleepView> {
+    sleep_view()
+}
+
+/// Watches the sleep timer once a second.
+pub fn start_sleep_timer(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let Some(sleep) = *SLEEP.lock().unwrap() else { continue };
+        let st = app.state::<PlayerState>();
+        let due = match sleep {
+            Sleep::At(t) => std::time::Instant::now() >= t,
+            Sleep::EndOf(item) => {
+                let s = st.player.status();
+                s.item_id != item || s.state == rbsync_player::engine::PlayState::Stopped
+            }
+        };
+        if due {
+            *SLEEP.lock().unwrap() = None;
+            st.player.send(Cmd::Pause);
+        }
+    });
 }

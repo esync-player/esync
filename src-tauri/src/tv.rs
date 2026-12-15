@@ -19,6 +19,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Browser flags shared by every window: keep drawing when covered or in
 /// the background (WebView2 needs the same flags on all its windows).
+#[cfg(desktop)]
 pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
 
 const PORTS: std::ops::Range<u16> = 47810..47820;
@@ -83,7 +84,7 @@ pub struct TvSettingsView {
 }
 
 fn settings_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(app.path().app_config_dir().map_err(err)?.join("tv.json"))
+    Ok(crate::dirs::config(&app).map_err(err)?.join("tv.json"))
 }
 
 fn load(app: &AppHandle) -> TvSettings {
@@ -750,6 +751,12 @@ pub fn tv_error(app: AppHandle, message: String) {
     set_status(&app, |s| s.error = Some(message));
 }
 
+#[cfg(mobile)]
+fn open_window(_app: &AppHandle) -> CmdResult<()> {
+    Err("Sending to the TV needs a computer.".into())
+}
+
+#[cfg(desktop)]
 fn open_window(app: &AppHandle) -> CmdResult<()> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     if app.get_webview_window("tv").is_some() {

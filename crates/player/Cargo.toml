@@ -6,7 +6,8 @@ license.workspace = true
 description = "Audio playback engine: gapless decode, DSP, and WASAPI shared / exclusive bit-perfect output"
 
 [dependencies]
-symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "aac", "isomp4", "alac", "vorbis", "ogg", "wav", "pcm", "adpcm", "mkv"] }
+symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "aac", "isomp4", "alac", "vorbis", "ogg", "wav", "aiff", "pcm", "adpcm", "mkv"] }
+opus-rs = "0.1"
 rand = "0.8"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }

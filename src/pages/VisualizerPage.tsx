@@ -1,3 +1,4 @@
+import { android, isPhone } from "../platform";
 import { useEffect, useMemo, useState } from "react";
 import { Autocomplete, Box, Button, FormControlLabel, IconButton, MenuItem, Slider, Stack, Switch, TextField, Tooltip, Typography } from "@mui/material";
 import SkipNextIcon from "@mui/icons-material/SkipNextRounded";
@@ -9,6 +10,7 @@ import StarIcon from "@mui/icons-material/Star";
 import StarBorderIcon from "@mui/icons-material/StarBorder";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 import CloseFullscreenIcon from "@mui/icons-material/CloseFullscreen";
+import FullscreenIcon from "@mui/icons-material/Fullscreen";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import VisCanvas, { VisControl, VisPresetInfo } from "../vis/VisCanvas";
@@ -62,6 +64,8 @@ export default function VisualizerPage({ notify }: { notify: Notify }) {
   };
   const names = useMemo(() => info?.names ?? [], [info?.names]);
 
+  if (isPhone) return <PhoneVisualizer info={info} fav={fav} toggleFav={toggleFav} />;
+
   return (
     <Stack spacing={2} sx={{ height: "100%", minHeight: 0 }}>
       <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap>
@@ -81,11 +85,12 @@ export default function VisualizerPage({ notify }: { notify: Notify }) {
           </IconButton>
         </Tooltip>
         <Box sx={{ flex: 1 }} />
-        {poppedOut ? (
+        {/* A phone has no second window to pop out to. */}
+        {!isPhone && (poppedOut ? (
           <Button startIcon={<CloseFullscreenIcon />} onClick={() => popOut(false)}>Bring back</Button>
         ) : (
           <Button variant="contained" startIcon={<OpenInNewIcon />} onClick={() => popOut(true)}>Pop out</Button>
-        )}
+        ))}
       </Stack>
 
       <Box sx={{ flex: 1, minHeight: 0, borderRadius: 3, overflow: "hidden", bgcolor: "#000", display: "grid", placeItems: "center" }}>
@@ -104,6 +109,7 @@ export default function VisualizerPage({ notify }: { notify: Notify }) {
         </TextField>
         <FormControlLabel control={<Switch checked={prefs.favoritesOnly} onChange={(e) => setPrefs({ favoritesOnly: e.target.checked })} />}
           label={`Favorites only (${prefs.favorites.length})`} />
+        {!isPhone && <>
         <TextField select label="Pop-out monitor" value={prefs.monitor ?? -1} sx={{ width: 260 }}
           onChange={(e) => {
             const m = Number(e.target.value);
@@ -120,6 +126,7 @@ export default function VisualizerPage({ notify }: { notify: Notify }) {
         </TextField>
         <FormControlLabel control={<Switch checked={prefs.fullscreen} onChange={(e) => (poppedOut ? popOut(true, { fullscreen: e.target.checked }) : setPrefs({ fullscreen: e.target.checked }))} />}
           label="Pop out fullscreen" />
+        </>}
         <TextField select label="Render resolution" value={prefs.renderScale} sx={{ width: 170 }} onChange={(e) => setPrefs({ renderScale: Number(e.target.value) })}>
           <MenuItem value={1}>Full</MenuItem>
           <MenuItem value={0.75}>75% (faster)</MenuItem>
@@ -132,5 +139,68 @@ export default function VisualizerPage({ notify }: { notify: Notify }) {
       </Stack>
       <TvPanel notify={notify} />
     </Stack>
+  );
+}
+
+/**
+ * Phone: the visual fills the page, with the few controls a thumb needs
+ * underneath. Full screen covers everything; a tap brings the controls back.
+ */
+function PhoneVisualizer({ info, fav, toggleFav }: { info: VisPresetInfo | null; fav: boolean; toggleFav: () => void }) {
+  const [full, setFull] = useState(false);
+  const [showControls, setShowControls] = useState(true);
+  useEffect(() => {
+    if (!full || !showControls) return;
+    const t = window.setTimeout(() => setShowControls(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [full, showControls]);
+  // Full screen hides the phone's own bars and keeps the screen on.
+  useEffect(() => {
+    android?.immersive?.(full);
+    return () => android?.immersive?.(false);
+  }, [full]);
+  // Back leaves full screen first.
+  useEffect(() => {
+    if (!full) return;
+    const w = window as unknown as { esyncBack?: () => boolean };
+    const before = w.esyncBack;
+    w.esyncBack = () => { setFull(false); return true; };
+    return () => { w.esyncBack = before; };
+  }, [full]);
+
+  const bar = (
+    <Stack direction="row" alignItems="center" justifyContent="center" spacing={0.5}>
+      <IconButton aria-label="Previous preset" onClick={() => control({ action: "prev" })}><SkipPreviousIcon /></IconButton>
+      <IconButton aria-label="Random preset" onClick={() => control({ action: "random" })}><ShuffleIcon /></IconButton>
+      <IconButton aria-label="Next preset" onClick={() => control({ action: "next" })}><SkipNextIcon /></IconButton>
+      <IconButton aria-label={fav ? "Remove from favorites" : "Add to favorites"} onClick={toggleFav} color={fav ? "primary" : "default"}>{fav ? <StarIcon /> : <StarBorderIcon />}</IconButton>
+      <IconButton aria-label={info?.locked ? "Unlock preset" : "Lock preset"} onClick={() => control({ action: "lock", locked: !info?.locked })} color={info?.locked ? "primary" : "default"}>
+        {info?.locked ? <LockIcon /> : <LockOpenIcon />}
+      </IconButton>
+      <IconButton aria-label={full ? "Leave full screen" : "Full screen"} onClick={() => { setFull(!full); setShowControls(true); }}>
+        {full ? <CloseFullscreenIcon /> : <FullscreenIcon />}
+      </IconButton>
+    </Stack>
+  );
+
+  return (
+    <Box sx={full
+      ? { position: "fixed", inset: 0, zIndex: 1500, bgcolor: "#000", display: "flex", flexDirection: "column" }
+      : { height: "100%", minHeight: 0, display: "flex", flexDirection: "column", gap: 1 }}>
+      <Box onClick={() => full && setShowControls(true)}
+        sx={{ flex: 1, minHeight: 240, borderRadius: full ? 0 : 3, overflow: "hidden", bgcolor: "#000", display: "grid", placeItems: "stretch", position: "relative" }}>
+        <VisCanvas />
+        {full && showControls && (
+          <Box sx={{ position: "absolute", left: 0, right: 0, bottom: 0, pb: 2, pt: 4, background: "linear-gradient(transparent, rgba(0,0,0,0.7))", color: "#fff" }}>
+            <Typography variant="caption" component="div" align="center" noWrap sx={{ px: 2, opacity: 0.8 }}>{info?.name ?? ""}</Typography>
+            {bar}
+          </Box>
+        )}
+      </Box>
+      {!full && <>
+        <Typography variant="caption" align="center" noWrap color="text.secondary">{info?.name ?? "Starting…"}</Typography>
+        {bar}
+      </>}
+    </Box>
   );
 }

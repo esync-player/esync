@@ -60,6 +60,9 @@
     },
     "resources": {
       "firmware-bundled/": "firmware-bundled/"
+    },
+    "android": {
+      "minSdkVersion": 26
     }
   },
   "plugins": {

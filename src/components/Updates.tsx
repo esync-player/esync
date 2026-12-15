@@ -4,16 +4,23 @@
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Box, Button, LinearProgress, Stack, Typography } from "@mui/material";
 import { api } from "../api";
+import { android } from "../platform";
 
-type Found = { version: string; notes: string | null; date: string | null };
+type Found = { version: string; notes: string | null; date: string | null; url?: string };
 
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 
 function useInstaller() {
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const install = useCallback(async () => {
+  const install = useCallback(async (found?: Found | null) => {
     setError(null);
+    // Phone: the browser downloads the new APK; tapping it installs over this one.
+    if (found?.url) {
+      if (android) android.openUrl(found.url);
+      setError("Your browser is downloading the update. When it finishes, tap it to install.");
+      return;
+    }
     setProgress(0);
     const off = await api.onUpdateProgress(({ done, total }) => setProgress(total ? Math.round((done / total) * 100) : 0));
     try {
@@ -48,9 +55,9 @@ export function UpdateBanner() {
   if (!found || dismissed) return null;
   return (
     <Alert severity="info" sx={{ borderRadius: 0 }} onClose={progress === null ? () => setDismissed(true) : undefined}
-      action={progress === null && <Button color="inherit" onClick={install}>Update now</Button>}>
+      action={progress === null && <Button color="inherit" onClick={() => install(found)}>Update now</Button>}>
       {progress === null
-        ? <>Version {found.version} of eSync is ready. Updating takes about a minute, and the app opens again when it's done.</>
+        ? <>Version {found.version} of eSync is ready.{found.url ? "" : " Updating takes about a minute, and the app opens again when it's done."}</>
         : <Box sx={{ minWidth: 280 }}>Downloading the update… <LinearProgress variant={progress ? "determinate" : "indeterminate"} value={progress} sx={{ mt: 1 }} /></Box>}
       {error && <Typography variant="body2" sx={{ mt: 1 }}>{error}</Typography>}
     </Alert>
@@ -80,13 +87,13 @@ export function AboutSection() {
 
   if (!ver) return null;
   if (!ver.installed) {
-    return <Typography variant="body2" color="text.secondary">Running from the code folder. Update and Run keeps this copy up to date.</Typography>;
+    return <Typography variant="body2" color="text.secondary">{android ? "This is a test build, so it doesn't update itself. Install a released APK to get updates." : "Running from the code folder. Update and Run keeps this copy up to date."}</Typography>;
   }
   return (
     <Stack spacing={1.5}>
       <Typography variant="body2">eSync version {ver.version}. It checks for updates when it starts and every few hours.</Typography>
       {typeof state === "object" ? (
-        <Alert severity="info" action={progress === null && <Button color="inherit" onClick={install}>Update now</Button>}>
+        <Alert severity="info" action={progress === null && <Button color="inherit" onClick={() => install(state)}>Update now</Button>}>
           Version {state.version} is ready.
           {progress !== null && <LinearProgress variant={progress ? "determinate" : "indeterminate"} value={progress} sx={{ mt: 1 }} />}
         </Alert>

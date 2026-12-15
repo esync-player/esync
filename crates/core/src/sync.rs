@@ -12,7 +12,6 @@ use crate::fatname::fat_key;
 use crate::manifest::{Manifest, Mapping};
 use crate::plan::{profile_variant, Action, Plan};
 use crate::transcode::{self, Profile};
-use rayon::prelude::*;
 use std::collections::HashMap;
 use crate::scan::{hash_file, mtime_secs};
 use crate::{Error, Result};
@@ -78,8 +77,9 @@ pub fn execute(
     let mut done_bytes = 0u64;
     progress.event(ProgressEvent::Started { actions: plan.actions.len(), bytes: total });
 
-    // Transcodes are encoded a window at a time, just ahead of the copies
-    // that need them, so the PC never holds more than a few encoded files.
+    // Transcodes run on background producer threads through a bounded channel
+    // while this thread writes completed files to the iPod, so encoding and
+    // USB transfers overlap without staging more than `window` files on disk.
     let jobs: Vec<(usize, Profile, PathBuf)> = plan
         .actions
         .iter()
@@ -97,81 +97,156 @@ pub fn execute(
             _ => return Err(Error::Other("ffmpeg is needed to transcode. Install it from the Settings page.".into())),
         }
     };
-    let window = (rayon::current_num_threads() * 2).max(4);
-    let mut next_job = 0usize;
-    let mut encoded: HashMap<usize, Result<PathBuf>> = HashMap::new();
+    let workers = rayon::current_num_threads().max(1);
+    let window = (workers * 2).max(4);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let next_job = std::sync::atomic::AtomicUsize::new(0);
     let encodes_done = std::sync::atomic::AtomicUsize::new(0);
 
-    // Manifest writes are committed in batches (a crash loses at most one
-    // batch of records, and the next preview adopts those files again).
-    manifest.begin()?;
-    let mut since_commit = 0usize;
-
-    for (index, action) in plan.actions.iter().enumerate() {
-        if progress.cancelled() {
-            report.cancelled = true;
-            break;
-        }
-        if let Some((ffmpeg, cache)) = &encoder {
-            if next_job < jobs.len() && jobs[next_job].0 <= index {
-                let batch = &jobs[next_job..(next_job + window).min(jobs.len())];
-                next_job += batch.len();
-                let results: Vec<(usize, Result<PathBuf>)> = batch
-                    .par_iter()
-                    .map(|(i, profile, src)| {
-                        let r = if progress.cancelled() {
-                            Err(Error::Cancelled)
-                        } else {
-                            transcode::transcode_cached_cancellable(ffmpeg, *profile, src, cache, &|| progress.cancelled())
+    std::thread::scope(|scope| -> Result<()> {
+        let mut pipe = encoder.as_ref().map(|(ffmpeg, cache)| {
+            let (permit_tx, permit_rx) = std::sync::mpsc::sync_channel::<()>(window);
+            for _ in 0..window.min(jobs.len()) {
+                let _ = permit_tx.send(());
+            }
+            let permit_rx = std::sync::Arc::new(std::sync::Mutex::new(permit_rx));
+            let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<(usize, Result<PathBuf>)>(window);
+            let n_workers = workers.min(jobs.len());
+            for _ in 0..n_workers {
+                let done_tx = done_tx.clone();
+                let permit_rx = permit_rx.clone();
+                let jobs = &jobs;
+                let stop = &stop;
+                let next_job = &next_job;
+                let encodes_done = &encodes_done;
+                scope.spawn(move || {
+                    loop {
+                        if stop.load(std::sync::atomic::Ordering::SeqCst) || progress.cancelled() {
+                            break;
+                        }
+                        // Wait for a slot in the bounded staging window before claiming a job.
+                        let got_permit = {
+                            let Ok(rx) = permit_rx.lock() else { break };
+                            rx.recv()
                         };
+                        if got_permit.is_err() || stop.load(std::sync::atomic::Ordering::SeqCst) || progress.cancelled() {
+                            break;
+                        }
+                        let j = next_job.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let Some((action_idx, profile, src)) = jobs.get(j) else {
+                            break;
+                        };
+                        let r = transcode::transcode_cached_cancellable(ffmpeg, *profile, src, cache, &|| {
+                            stop.load(std::sync::atomic::Ordering::SeqCst) || progress.cancelled()
+                        });
                         let n = encodes_done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                        progress.event(ProgressEvent::Encoding { done: n, total: jobs.len() });
-                        (*i, r)
-                    })
-                    .collect();
-                encoded.extend(results);
+                        if !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                            progress.event(ProgressEvent::Encoding { done: n, total: jobs.len() });
+                        }
+                        if let Err(sent) = done_tx.send((*action_idx, r)) {
+                            if let Ok(p) = sent.0 .1 {
+                                let _ = std::fs::remove_file(p);
+                            }
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(done_tx);
+            (permit_tx, done_rx)
+        });
+
+        let mut encoded: HashMap<usize, Result<PathBuf>> = HashMap::new();
+
+        // Manifest writes are committed in batches (a crash loses at most one
+        // batch of records, and the next preview adopts those files again).
+        manifest.begin()?;
+        let mut since_commit = 0usize;
+
+        for (index, action) in plan.actions.iter().enumerate() {
+            if progress.cancelled() {
+                report.cancelled = true;
+                break;
+            }
+            let needs_encode = matches!(
+                action,
+                Action::Copy { encode: Some(_), .. } | Action::Replace { encode: Some(_), .. }
+            );
+            let staged = if needs_encode {
+                if let Some((_, done_rx)) = &pipe {
+                    while !encoded.contains_key(&index) {
+                        match done_rx.recv() {
+                            Ok((i, r)) => {
+                                encoded.insert(i, r);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
                 if progress.cancelled() {
                     report.cancelled = true;
                     break;
                 }
+                Some(encoded.remove(&index).unwrap_or_else(|| Err(Error::Cancelled)))
+            } else {
+                None
+            };
+
+            progress.event(ProgressEvent::ActionStarted { index, action: action.clone() });
+            let res = run_action(action, staged, library_root, device_root, manifest, &opts, &mut |n| {
+                done_bytes += n;
+                progress.event(ProgressEvent::Bytes { done: done_bytes, total });
+                !progress.cancelled()
+            });
+            if needs_encode {
+                if let Some((permit_tx, _)) = &pipe {
+                    let _ = permit_tx.try_send(());
+                }
             }
-        }
-        progress.event(ProgressEvent::ActionStarted { index, action: action.clone() });
-        let res = run_action(action, encoded.remove(&index), library_root, device_root, manifest, &opts, &mut |n| {
-            done_bytes += n;
-            progress.event(ProgressEvent::Bytes { done: done_bytes, total });
-            !progress.cancelled()
-        });
-        since_commit += 1;
-        if since_commit >= MANIFEST_BATCH {
-            manifest.commit()?;
-            manifest.begin()?;
-            since_commit = 0;
-        }
-        match res {
-            Ok(written) => {
-                report.done += 1;
-                report.bytes_written += written;
+            since_commit += 1;
+            if since_commit >= MANIFEST_BATCH {
+                manifest.commit()?;
+                manifest.begin()?;
+                since_commit = 0;
             }
-            Err(Error::Cancelled) => {
-                report.cancelled = true;
-                break;
-            }
-            Err(e) => {
-                let fatal = is_fatal(&e, device_root);
-                progress.event(ProgressEvent::ActionFailed { index, error: e.to_string() });
-                report.failed.push((describe(action), e.to_string()));
-                if fatal {
+            match res {
+                Ok(written) => {
+                    report.done += 1;
+                    report.bytes_written += written;
+                }
+                Err(Error::Cancelled) => {
+                    report.cancelled = true;
                     break;
+                }
+                Err(e) => {
+                    let fatal = is_fatal(&e, device_root);
+                    progress.event(ProgressEvent::ActionFailed { index, error: e.to_string() });
+                    report.failed.push((describe(action), e.to_string()));
+                    if fatal {
+                        break;
+                    }
                 }
             }
         }
-    }
-    manifest.commit()?;
-    // Encodes made for actions that never ran (cancel, device full).
-    for p in encoded.into_values().flatten() {
-        let _ = std::fs::remove_file(p);
-    }
+        let commit_res = manifest.commit();
+
+        // Stop producers, wake any worker waiting on a permit, and remove
+        // staged encodes made for actions that never ran (cancel, device full).
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some((permit_tx, done_rx)) = pipe.take() {
+            drop(permit_tx);
+            while let Ok((_, r)) = done_rx.recv() {
+                if let Ok(p) = r {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        for p in encoded.into_values().flatten() {
+            let _ = std::fs::remove_file(p);
+        }
+        commit_res
+    })?;
+
     progress.event(ProgressEvent::Finished { report: report.clone() });
     Ok(report)
 }
@@ -214,11 +289,12 @@ fn run_action(
                 Some(r) => (r?, true),
                 None => (s.clone(), false),
             };
-            let n = copy_atomic(&from, &d, opts.verify_hash, on_bytes)?;
+            let copy_res = copy_atomic(&from, &d, opts.verify_hash, on_bytes);
             if is_encoded {
                 // Encodes are only staged on the PC; don't keep a second library.
                 let _ = std::fs::remove_file(&from);
             }
+            let n = copy_res?;
             record(manifest, src, dst, &s, &d, profile_variant(*encode))?;
             // A format change with a new extension: the new file is safely in
             // place (and recorded), so the old one can go now.
@@ -952,5 +1028,85 @@ mod tests {
         // Nothing to do on the next run.
         let plan = build(&lib_files, &dev_scan(dev.path()), &m.mappings().unwrap(), &popts);
         assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+    }
+
+    #[test]
+    fn transcoding_overlaps_device_writes_and_cleans_up_on_cancel() {
+        let Some(ffmpeg) = transcode::find_ffmpeg() else { return };
+        let lib = tempfile::tempdir().unwrap();
+        let dev = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(lib.path().join("A")).unwrap();
+
+        // Build one template FLAC and copy it to several tracks (> staging window or multi-batch).
+        let template = lib.path().join("template.flac");
+        assert!(std::process::Command::new(&ffmpeg)
+            .args(["-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1:sample_rate=44100", "-c:a", "flac", "-y"])
+            .arg(&template)
+            .status()
+            .unwrap()
+            .success());
+        let raw = std::fs::read(&template).unwrap();
+        std::fs::remove_file(&template).unwrap();
+
+        let count = (rayon::current_num_threads() * 2).max(4) + 3;
+        let mut popts = PlanOptions { delete_removed: true, ..Default::default() };
+        for i in 0..count {
+            let rel = format!("A/{i:02}.flac");
+            std::fs::write(lib.path().join(&rel), &raw).unwrap();
+            popts.encodes.insert(rel, crate::plan::Encode { profile: Profile::Mp3, est_size: 1000 });
+        }
+
+        struct OverlapCheck {
+            writing: std::sync::atomic::AtomicBool,
+            overlapped: std::sync::atomic::AtomicBool,
+            max_cached: std::sync::atomic::AtomicUsize,
+            cache: PathBuf,
+        }
+        impl Progress for OverlapCheck {
+            fn event(&self, ev: ProgressEvent) {
+                let cached = std::fs::read_dir(&self.cache).map(|r| r.count()).unwrap_or(0);
+                self.max_cached.fetch_max(cached, std::sync::atomic::Ordering::SeqCst);
+                match ev {
+                    ProgressEvent::Bytes { .. } => {
+                        self.writing.store(true, std::sync::atomic::Ordering::SeqCst);
+                        // Simulate a slow USB 2.0 write so background encodes finish concurrently.
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                        self.writing.store(false, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    ProgressEvent::Encoding { .. } => {
+                        if self.writing.load(std::sync::atomic::Ordering::SeqCst) {
+                            self.overlapped.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let lib_files = scan(lib.path(), is_syncable).unwrap();
+        let plan = build(&lib_files, &[], &[], &popts);
+        let m = Manifest::in_memory().unwrap();
+        let obs = OverlapCheck {
+            writing: Default::default(),
+            overlapped: Default::default(),
+            max_cached: Default::default(),
+            cache: cache.path().to_path_buf(),
+        };
+        let opts = ExecOptions { ffmpeg: Some(ffmpeg.clone()), encode_cache: Some(cache.path().into()), verify_hash: true };
+        let r = execute(&plan, lib.path(), dev.path(), &m, opts, &obs).unwrap();
+        assert_eq!((r.done, r.failed.len()), (count, 0), "{:?}", r.failed);
+        assert!(obs.overlapped.load(std::sync::atomic::Ordering::SeqCst), "expected encoding to overlap with USB writes");
+        assert_eq!(clean_temp_files(dev.path()).unwrap(), 0, "no .rbsync-tmp files left behind");
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0, "staging cache emptied");
+
+        // Cancelled run: pre-encoded files that never reached the device are cleaned up.
+        let dev2 = tempfile::tempdir().unwrap();
+        let m2 = Manifest::in_memory().unwrap();
+        let opts2 = ExecOptions { ffmpeg: Some(ffmpeg), encode_cache: Some(cache.path().into()), ..Default::default() };
+        let r2 = execute(&plan, lib.path(), dev2.path(), &m2, opts2, &CancelAfter(Default::default(), 1)).unwrap();
+        assert!(r2.cancelled);
+        assert_eq!(clean_temp_files(dev2.path()).unwrap(), 0);
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0, "unused encodes removed on cancel");
     }
 }

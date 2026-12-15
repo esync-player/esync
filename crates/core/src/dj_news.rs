@@ -374,7 +374,7 @@ pub fn summary_of(raw: &str, title: &str) -> String {
 }
 
 /// HTML entities decoded, curly quotes and dashes made plain, spaces squeezed.
-fn tidy(s: &str) -> String {
+pub(crate) fn tidy(s: &str) -> String {
     let mut d = String::new();
     let mut rest = s;
     while let Some(a) = rest.find('&') {

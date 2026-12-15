@@ -1,7 +1,7 @@
 //! Library management commands: editing song info (with undo) and finding
 //! songs that need attention.
 
-use crate::player::{library_db, library_root, load_ratings, views, PlayerState, TrackView};
+use crate::player::{library_db, library_root, load_ratings, merge_tracks, views, PlayerState, TrackView};
 use crate::{err, CmdResult};
 use rbsync_core::library::Track;
 use rbsync_core::tags::{self, Batch, Change, Edit};
@@ -25,15 +25,14 @@ pub struct EditResult {
     batch: Option<i64>,
     written: usize,
     skipped: Vec<(String, String)>,
-    tracks: Vec<TrackView>,
+    changed: Vec<TrackView>,
 }
 
 fn finish(app: &AppHandle, st: &PlayerState, report: tags::ApplyReport, db: &mut rbsync_core::library::LibraryDb) -> CmdResult<EditResult> {
     let root = library_root(app)?;
-    let tracks = db.reindex(&root, &report.written).map_err(err)?;
-    *st.tracks.lock().unwrap() = tracks;
-    load_ratings(app, st);
-    Ok(EditResult { batch: report.batch, written: report.written.len(), skipped: report.skipped, tracks: views(app, &root, st) })
+    let updated = db.reindex(&root, &report.written).map_err(err)?;
+    let changed = merge_tracks(st, &updated);
+    Ok(EditResult { batch: report.batch, written: report.written.len(), skipped: report.skipped, changed })
 }
 
 /// Write `edit` into the songs' files.
@@ -108,12 +107,11 @@ pub(crate) fn after_moves(app: &AppHandle, st: &PlayerState, moved: &[Move], pla
 /// iPod copies instead of deleting and copying them again. A problem here
 /// only costs a re-copy, so it doesn't fail the rename.
 pub(crate) fn follow_in_sync_records(app: &AppHandle, root: &std::path::Path, moved: &[(String, String)]) {
-    use tauri::Manager;
     let moved: Vec<&(String, String)> = moved.iter().filter(|(from, to)| !to.starts_with(organize::REMOVED_DIR) && !from.starts_with(organize::REMOVED_DIR)).collect();
     if moved.is_empty() {
         return;
     }
-    let Ok(dir) = app.path().app_data_dir().map(|d| d.join("manifests")) else { return };
+    let Ok(dir) = crate::dirs::data(&app).map(|d| d.join("manifests")) else { return };
     let Ok(rd) = std::fs::read_dir(&dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
@@ -227,7 +225,8 @@ pub async fn moves_undo(app: AppHandle, st: State<'_, PlayerState>, batch: i64) 
     rbsync_core::standard::update_folder_playlists(&root, &renamed);
     if !back.is_empty() {
         let mut db = library_db(&app)?;
-        *st.tracks.lock().unwrap() = db.reindex(&root, &back).map_err(err)?;
+        let restored = db.reindex(&root, &back).map_err(err)?;
+        merge_tracks(&st, &restored);
         tracks = views(&app, &root, &st);
     }
     Ok(MoveResult { batch: None, moved: r.moved.len(), skipped: r.skipped, tracks })
@@ -328,8 +327,8 @@ pub async fn standard_apply(
         let label = format!("Fixed track numbers in {albums} album{}", if albums == 1 { "" } else { "s" });
         let mut db = library_db(&app)?;
         let report = tags::apply(db.conn_mut(), &root, &index, &changes, &label).map_err(err)?;
-        let tracks = db.reindex(&root, &report.written).map_err(err)?;
-        *st.tracks.lock().unwrap() = tracks;
+        let updated = db.reindex(&root, &report.written).map_err(err)?;
+        merge_tracks(&st, &updated);
         tag_batch = report.batch;
         retagged = report.written.len();
         skipped.extend(report.skipped);

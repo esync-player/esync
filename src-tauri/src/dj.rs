@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -72,15 +72,15 @@ impl Default for DjSettings {
 }
 
 fn settings_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(app.path().app_config_dir().map_err(err)?.join("dj.json"))
+    Ok(crate::dirs::config(&app).map_err(err)?.join("dj.json"))
 }
 
 fn on_ipod_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(app.path().app_config_dir().map_err(err)?.join("dj-on-ipod.json"))
+    Ok(crate::dirs::config(&app).map_err(err)?.join("dj-on-ipod.json"))
 }
 
 fn history_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(app.path().app_config_dir().map_err(err)?.join("dj-history.json"))
+    Ok(crate::dirs::config(&app).map_err(err)?.join("dj-history.json"))
 }
 
 /// The shows the DJ played lately (empty if none or unreadable).
@@ -368,6 +368,21 @@ impl IpodClips {
             }
         }
     }
+}
+
+/// A show to be played later (on the phone): no time of day in the
+/// opener, the AI's intros when it's set up. Remembered like the iPod's, so
+/// the next shows don't repeat it.
+#[cfg(desktop)]
+pub(crate) fn later_show(app: &AppHandle, st: &PlayerState) -> CmdResult<dj::Show> {
+    let cfg = load_dj_settings(app);
+    let inp = inputs(app, st)?;
+    let p = inp.profile();
+    let mut show = dj::show(&p, &ShowOptions { minutes: cfg.show_minutes, seed: seed(), history: load_history(app), news: crate::news::load_news(app), sounds: crate::sound::load_sounds(app), ipod: true, sign: cfg.sign() });
+    show.opener = dj::anytime_opener(&p, show.seed);
+    crate::voice::write_show_intros(app, st, &mut show);
+    remember_ipod_show(app, &show);
+    Ok(show)
 }
 
 /// Write the DJ playlists to the iPod (fresh picks every sync), and remove

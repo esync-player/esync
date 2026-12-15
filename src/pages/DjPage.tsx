@@ -1,5 +1,6 @@
 // The DJ: shows made of short themed sets, stations, and the songs the DJ
 // is holding back because you skipped or banned them.
+import { isPhone } from "../platform";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, Chip, CircularProgress, Collapse, FormControlLabel, IconButton, MenuItem, Stack, Switch, TextField, Tooltip, Typography,
@@ -18,6 +19,8 @@ import type { Notify } from "../App";
 
 // Kept while the app is open, so leaving the page doesn't lose the show.
 let lastShow: DjShow | null = null;
+// When the show on screen was recorded on the PC (phone only).
+let lastPcMade: number | null = null;
 let lastStations: DjStation[] | null = null;
 
 const LENGTHS = [30, 60, 90, 120, 180];
@@ -47,6 +50,7 @@ export default function DjPage({ notify }: { notify: Notify }) {
   const player = usePlayer();
   const { byRel, tracks, setTracks, status } = player;
   const [show, setShow] = useState<DjShow | null>(lastShow);
+  const [pcMade, setPcMade] = useState<number | null>(lastPcMade);
   const [stations, setStations] = useState<DjStation[] | null>(lastStations);
   const [held, setHeld] = useState<DjHeldBack[]>([]);
   const [settings, setSettings] = useState<DjSettings | null>(null);
@@ -64,6 +68,8 @@ export default function DjPage({ notify }: { notify: Notify }) {
     try {
       let s = await api.djShow(minutes);
       lastShow = s;
+      lastPcMade = null;
+      setPcMade(null);
       setShow(s);
       if (voiceRef.current?.words_ready && settingsRef.current?.ai_intros) {
         setBusy("intros");
@@ -107,7 +113,14 @@ export default function DjPage({ notify }: { notify: Notify }) {
       setSettings(cfg);
       settingsRef.current = cfg;
       voiceRef.current = await api.voiceStatus().catch(() => null);
-      if (!lastShow) await newShow(cfg?.show_minutes);
+      // Phone: a show the PC recorded in the DJ's own voice comes first.
+      const pc = isPhone ? await api.djPcShow().catch(() => null) : null;
+      if (pc && (!lastShow || lastPcMade === null) && lastShow?.seed !== pc.show.seed) {
+        lastShow = pc.show;
+        lastPcMade = pc.made;
+        setShow(pc.show);
+        setPcMade(pc.made);
+      } else if (!lastShow) await newShow(cfg?.show_minutes);
       if (!lastStations) await newStations();
       loadHeld();
     })();
@@ -162,16 +175,16 @@ export default function DjPage({ notify }: { notify: Notify }) {
   const playFrom = (rels: string[], start: number) => player.play(rels, start);
 
   return (
-    <Stack spacing={3} sx={{ maxWidth: 1000 }}>
+    <Stack spacing={isPhone ? 2 : 3} sx={{ maxWidth: 1000 }}>
       <Box>
-        <Typography variant="h4" sx={{ fontWeight: 700 }}>DJ</Typography>
+        <Typography variant={isPhone ? "h5" : "h4"} sx={{ fontWeight: 700 }}>DJ</Typography>
         <Typography color="text.secondary">
           Picked from your own listening and nothing else. Skip a song a few times and the DJ drops it.
         </Typography>
       </Box>
 
       {/* The show */}
-      <Box sx={{ bgcolor: "background.paper", borderRadius: 4, p: 3 }}>
+      <Box sx={{ bgcolor: "background.paper", borderRadius: 4, p: isPhone ? 2 : 3 }}>
         <Stack direction="row" alignItems="center" spacing={1.5} flexWrap="wrap" useFlexGap>
           <Typography variant="h6" sx={{ fontWeight: 700, flex: 1 }}>Your show</Typography>
           {show && <Typography variant="body2" color="text.secondary">{show.sets.length} sets · {formatTime(show.duration_ms)}</Typography>}
@@ -190,6 +203,11 @@ export default function DjPage({ notify }: { notify: Notify }) {
               api.djPlayShow(show).catch((e) => notify(String(e), "error")).finally(() => setBusy((b) => (b === "starting" ? null : b)));
             }}>{busy === "starting" ? "DJ warming up…" : "Play show"}</Button>
         </Stack>
+        {show && pcMade !== null && (
+          <Typography variant="body2" color="primary" sx={{ mt: 1.5, fontWeight: 600 }}>
+            Recorded on your PC in the DJ's own voice, {new Date(pcMade * 1000).toLocaleDateString(undefined, { weekday: "long" })}. New show makes a fresh one here.
+          </Typography>
+        )}
         {show && (
           <Typography sx={{ mt: 2, fontStyle: "italic" }} color="text.secondary">"{show.opener}"</Typography>
         )}
@@ -225,7 +243,19 @@ export default function DjPage({ notify }: { notify: Notify }) {
 
       {settings && <DjMoodCard settings={settings} onSettings={saveSettings} />}
 
-      {settings && (
+      {/* On the phone the DJ speaks with the phone's own voice. */}
+      {settings && isPhone && (
+        <Box sx={{ bgcolor: "background.paper", borderRadius: 4, p: 2 }}>
+          <FormControlLabel control={<Switch checked={settings.voice_enabled} onChange={(e) => saveSettings({ ...settings, voice_enabled: e.target.checked })} />}
+            label="The DJ speaks the intros" />
+          <Typography variant="body2" color="text.secondary">
+            On the phone the DJ uses the phone's own voice. The first intro takes a few seconds to get ready.
+          </Typography>
+        </Box>
+      )}
+
+      {/* The DJ's voice runs on a computer's graphics card. */}
+      {settings && !isPhone && (
         <DjVoiceCard settings={settings} onSettings={saveSettings} notify={notify}
           onReady={(v) => {
             const was = voiceRef.current?.words_ready ?? true;

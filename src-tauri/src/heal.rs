@@ -100,7 +100,8 @@ fn reindex_folder(db: &mut LibraryDb, root: &Path, folder: &str) -> CmdResult<Ve
     if !gone.is_empty() {
         db.forget(&gone).map_err(err)?;
     }
-    db.reindex(root, &on_disk).map_err(err)
+    db.reindex(root, &on_disk).map_err(err)?;
+    db.load().map_err(err)
 }
 
 /// Look at one folder and work out its fix. Updates the index for it.
@@ -235,12 +236,15 @@ fn apply(app: &AppHandle, folder: &str, fingerprint: &str) -> CmdResult<HealResu
     let aside_done = files.set_aside;
     if !aside_done.is_empty() {
         db.forget(&aside_done).map_err(err)?;
+        let gone: HashSet<String> = aside_done.iter().map(|r| r.to_lowercase()).collect();
+        st.tracks.lock().unwrap().retain(|t| !gone.contains(&t.rel.to_lowercase()));
     }
     let made_cover = files.cover_made;
     let written = files.written;
     let mut journal = files.changes;
-    let index = db.reindex(&root, &written).map_err(err)?;
-    *st.tracks.lock().unwrap() = index.clone();
+    let updated = db.reindex(&root, &written).map_err(err)?;
+    crate::player::merge_tracks(&st, &updated);
+    let index = st.tracks.lock().unwrap().clone();
 
     // 4. File names.
     let moves: Vec<Move> = plan

@@ -35,7 +35,8 @@ fn main() -> rbsync_core::Result<()> {
         files.skipped
     );
     db.forget(&files.set_aside)?;
-    let index = db.reindex(&root, &files.written)?;
+    db.reindex(&root, &files.written)?;
+    let index = db.load()?;
     let moves: Vec<_> = plan
         .songs
         .iter()

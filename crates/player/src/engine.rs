@@ -151,6 +151,8 @@ struct Shared {
     /// What the output thread says is being heard right now.
     clock: Mutex<Clock>,
     vis: Mutex<crate::vis::VisRing>,
+    /// Monotonic counter and condition variable woken whenever status changes.
+    events: (Mutex<u64>, std::sync::Condvar),
 }
 
 /// Lock, ignoring poisoning: a panic elsewhere shouldn't take the player down.
@@ -182,6 +184,13 @@ impl Shared {
     fn state(&self) -> PlayState {
         state_from(self.state.load(Ordering::SeqCst))
     }
+
+    fn notify_change(&self) {
+        let mut seq = lock(&self.events.0);
+        *seq = seq.wrapping_add(1);
+        drop(seq);
+        self.events.1.notify_all();
+    }
 }
 
 pub struct Player {
@@ -207,6 +216,7 @@ impl Player {
             clock: Mutex::new(Clock::default()),
             settings: Mutex::new(settings),
             vis: Mutex::new(crate::vis::VisRing::default()),
+            events: (Mutex::new(0), std::sync::Condvar::new()),
         });
         let (tx, rx) = channel();
         shared.pipe.set_notify(tx.clone());
@@ -223,6 +233,26 @@ impl Player {
 
     pub fn send(&self, cmd: Cmd) {
         let _ = self.tx.send(Msg::Cmd(cmd));
+    }
+
+    /// Monotonic counter bumped whenever playback state, track, queue, settings or errors change.
+    pub fn change_seq(&self) -> u64 {
+        *lock(&self.shared.events.0)
+    }
+
+    /// Block until the player's state changes after `seen` (or `timeout` elapses).
+    pub fn wait_change(&self, seen: u64, timeout: Option<Duration>) -> u64 {
+        let g = lock(&self.shared.events.0);
+        if *g != seen {
+            return *g;
+        }
+        match timeout {
+            Some(d) => {
+                let (ng, _) = self.shared.events.1.wait_timeout_while(g, d, |v| *v == seen).unwrap_or_else(PoisonError::into_inner);
+                *ng
+            }
+            None => *self.shared.events.1.wait_while(g, |v| *v == seen).unwrap_or_else(PoisonError::into_inner),
+        }
     }
 
     pub fn settings(&self) -> PlayerSettings {
@@ -296,6 +326,7 @@ impl Drop for Player {
         let _ = self.tx.send(Msg::Shutdown);
         self.shared.pipe.lock().shutdown = true;
         self.shared.pipe.wake();
+        self.shared.notify_change();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -332,10 +363,12 @@ impl Engine {
         }
         drop(p);
         self.sh.pipe.wake();
+        self.sh.notify_change();
     }
 
     fn bump_queue(&self) {
         self.sh.core().queue_version += 1;
+        self.sh.notify_change();
     }
 
     fn run(mut self) {
@@ -407,6 +440,7 @@ impl Engine {
             }
             Err(e) => {
                 self.sh.core().error = Some(e.to_string());
+                self.sh.notify_change();
                 self.decoder = None;
                 self.pending_advance = true;
             }
@@ -418,7 +452,7 @@ impl Engine {
         let mut item = item;
         let mut tries = self.sh.core().queue.len();
         loop {
-            match Decoder::open(&item.path) {
+            match Decoder::open_to_play(&item.path) {
                 Ok(mut dec) => {
                     let mut frame = 0;
                     if ms > 0 {
@@ -443,10 +477,13 @@ impl Engine {
                     drop(core);
                     self.frame = frame;
                     self.decoder = Some(dec);
+                    self.sh.notify_change();
                     return;
                 }
                 Err(e) => {
-                    self.sh.core().error = Some(format!("{}: {e}", item.path.display()));
+                    // Said once, plainly; the next song plays instead.
+                    let name = item.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| item.path.display().to_string());
+                    self.sh.core().error = Some(format!("Can't play {name}, so it was skipped ({e})."));
                     tries = tries.saturating_sub(1);
                     let next = if tries > 0 { self.sh.core().queue.advance(true).cloned() } else { None };
                     self.bump_queue();
@@ -621,6 +658,7 @@ impl Engine {
                     if paused {
                         self.set_state(PlayState::Paused);
                     }
+                    self.sh.notify_change();
                 }
             }
             Cmd::Settings(new) => {
@@ -647,6 +685,7 @@ impl Engine {
                         self.set_state(PlayState::Paused);
                     }
                 }
+                self.sh.notify_change();
             }
         }
     }
@@ -695,6 +734,8 @@ impl Out {
             self.history.pop_front();
         }
         let mut c = lock(&self.sh.clock);
+        let prev_seq = c.seq;
+        let prev_opened = c.opened.clone();
         c.gen = self.gen;
         let mut vis_heard = None;
         if let Some(w) = self.history.iter().rev().find(|w| w.start <= heard && w.seq.is_some()) {
@@ -706,15 +747,26 @@ impl Out {
             // Silence before the first real audio is heard.
             vis_heard = Some((w.pidx, false));
         }
-        c.opened = self.opened.as_ref().map(|o| o.1.clone());
+        let new_opened = self.opened.as_ref().map(|o| o.1.clone());
+        let changed = c.seq != prev_seq || new_opened != prev_opened;
+        c.opened = new_opened;
         drop(c);
+        if changed {
+            self.sh.notify_change();
+        }
         if let Some((pos, running)) = vis_heard {
             lock(&self.sh.vis).set_heard(self.gen, pos, running);
         }
     }
 
     fn set_error(&self, e: Option<String>) {
-        lock(&self.sh.clock).error = e;
+        let mut c = lock(&self.sh.clock);
+        let changed = c.error != e;
+        c.error = e;
+        drop(c);
+        if changed {
+            self.sh.notify_change();
+        }
     }
 
     /// Let what's queued play out (end of the queue, or before a format change).
@@ -811,12 +863,13 @@ impl Out {
             if cur.is_none() {
                 match self.sh.pipe.pop(Duration::from_millis(100)) {
                     Some(Item::Audio(c)) => {
-                        if c.gen == self.gen {
+                        if c.gen == self.sh.pipe.gen() {
                             cur = Some((c, 0));
                         }
                     }
                     Some(Item::End { gen }) => {
-                        if gen == self.gen {
+                        if gen == self.sh.pipe.gen() {
+                            self.gen = gen;
                             self.drain();
                             self.publish();
                             self.close();
@@ -1093,5 +1146,44 @@ mod tests {
         let ahead = p.vis_bytes(64, 3500);
         assert!(ahead.iter().all(|&b| b == 192), "{:?}", &ahead[..8]);
         p.send(Cmd::Stop);
+    }
+
+    #[test]
+    fn notifies_subscribers_without_polling() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("t.wav");
+        write_wav(&wav, 44_100, 2, 16, &ramp(44_100 * 5, 2, 16, 1));
+        let p = Player::with_backend(PlayerSettings::default(), Box::new(Null::realtime()));
+
+        let mut seq = p.change_seq();
+        // Idle: wait_change times out cleanly when nothing changes.
+        assert_eq!(p.wait_change(seq, Some(Duration::from_millis(30))), seq);
+
+        // Settings update wakes wait_change immediately.
+        p.send(Cmd::Settings(PlayerSettings { volume: 0.42, ..Default::default() }));
+        let next = p.wait_change(seq, Some(Duration::from_secs(2)));
+        assert_ne!(next, seq);
+        assert_eq!(p.status().settings.volume, 0.42);
+        seq = next;
+
+        // Play, pause and stop each push an immediate notification.
+        p.send(Cmd::PlayQueue { paths: vec![wav], start: 0 });
+        while p.status().state != PlayState::Playing {
+            let next = p.wait_change(seq, Some(Duration::from_secs(2)));
+            assert_ne!(next, seq);
+            seq = next;
+        }
+        p.send(Cmd::Pause);
+        while p.status().state != PlayState::Paused {
+            let next = p.wait_change(seq, Some(Duration::from_secs(2)));
+            assert_ne!(next, seq);
+            seq = next;
+        }
+        p.send(Cmd::Stop);
+        while p.status().state != PlayState::Stopped {
+            let next = p.wait_change(seq, Some(Duration::from_secs(2)));
+            assert_ne!(next, seq);
+            seq = next;
+        }
     }
 }
