@@ -1,0 +1,33 @@
+{
+  "brand": "eSync",
+  "tagline": "Unplug the feed. Own the drive.",
+  "colors": {
+    "crimson_primary": "#D90429",
+    "crimson_oled": "#E1062C",
+    "obsidian_canvas": "#0A0A0C",
+    "void_black": "#050505",
+    "gunmetal_hairline": "#23252A",
+    "titanium_white": "#F2F2F4"
+  },
+  "typography": {
+    "wordmark": "Space Grotesk Bold (fallback: Chakra Petch SemiBold, Inter Bold)",
+    "monospace": "JetBrains Mono"
+  },
+  "responsive_tiers": {
+    "tier_1_hero": {
+      "min_px": 48,
+      "artwork": "Circular crimson lowercase 'e' with 45-degree negative-space greater-than chevron on #0A0A0C matte obsidian.",
+      "master_svg": "svg/esync-hero-dark.svg"
+    },
+    "tier_2_micro": {
+      "range_px": "16-32",
+      "artwork": "Matte obsidian box with 1px #23252A hairline and heavy 45-degree #D90429 '>' chevron.",
+      "master_svg": "svg/esync-micro-dark.svg"
+    },
+    "tier_3_status": {
+      "range_px": "16-24",
+      "artwork": "1-bit monochrome rounded box with knocked-out transparent '>' chevron.",
+      "master_svg": "svg/esync-status-mono-white.svg"
+    }
+  }
+}

@@ -4,7 +4,7 @@ FW="${FW:-$(cd "$(dirname "$0")/.." && pwd)}"
 set -eu
 D="$FW/themes/Material/.rockbox"
 I="$D/wps/Material"; mkdir -p "$I"
-SURF='#141218'; SC='#4a4458'; PRI='#d0bcff'; ONS='#e6e0e9'
+SURF='#0a0a0c'; SC='#4a0d18'; PRI='#e1062c'; ONS='#f2f2f4'
 convert -size 12x12 xc:'#ff00ff' +antialias -fill "$ONS" -draw 'polygon 2,1 2,10 10,5.5' BMP3:"$I/play.bmp"
 convert -size 12x12 xc:'#ff00ff' +antialias -fill "$ONS" -draw 'rectangle 2,1 4,10' -draw 'rectangle 7,1 9,10' BMP3:"$I/pause.bmp"
 # selected-row pill (secondary container), fully rounded ends, on surface

@@ -502,44 +502,15 @@ pub fn channel_zip(server: &str, build: u32) -> Result<Vec<u8>> {
         add("components/MainScene.xml", SCENE_XML.as_bytes())?;
         add("components/MainScene.brs", SCENE_BRS.as_bytes())?;
         add("components/ControlTask.xml", TASK_XML.as_bytes())?;
-        add("images/icon_focus_hd.png", &icon(336, 210)?)?;
-        add("images/icon_side_hd.png", &icon(108, 69)?)?;
-        add("images/icon_focus_fhd.png", &icon(540, 405)?)?;
-        add("images/icon_side_fhd.png", &icon(246, 140)?)?;
-        add("images/splash_fhd.png", &solid_png(1920, 1080)?)?;
+        // eSync brand artwork: the crimson "e" mark on obsidian.
+        add("images/icon_focus_hd.png", include_bytes!("../roku/images/icon_focus_hd.png"))?;
+        add("images/icon_side_hd.png", include_bytes!("../roku/images/icon_side_hd.png"))?;
+        add("images/icon_focus_fhd.png", include_bytes!("../roku/images/icon_focus_fhd.png"))?;
+        add("images/icon_side_fhd.png", include_bytes!("../roku/images/icon_side_fhd.png"))?;
+        add("images/splash_fhd.png", include_bytes!("../roku/images/splash_fhd.png"))?;
         z.finish().map_err(zerr)?;
     }
     Ok(cur.into_inner())
-}
-
-fn png(img: image::RgbImage) -> Result<Vec<u8>> {
-    let mut out = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut out, image::ImageFormat::Png)
-        .map_err(|e| Error::Other(e.to_string()))?;
-    Ok(out.into_inner())
-}
-
-fn solid_png(w: u32, h: u32) -> Result<Vec<u8>> {
-    png(image::RgbImage::new(w, h))
-}
-
-/// A MilkDrop-ish swirl: glowing rings on black.
-fn icon(w: u32, h: u32) -> Result<Vec<u8>> {
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-    let r0 = h.min(w) as f32 * 0.42;
-    let img = image::RgbImage::from_fn(w, h, |x, y| {
-        let (dx, dy) = (x as f32 - cx, y as f32 - cy);
-        let d = (dx * dx + dy * dy).sqrt() / r0;
-        let a = dy.atan2(dx);
-        let wave = (d * 9.0 - a * 3.0).sin() * 0.5 + 0.5;
-        let glow = (-((d - 0.75).powi(2)) * 18.0).exp() + (-(d * d) * 6.0).exp() * 0.6;
-        let v = (glow * (0.45 + 0.55 * wave)).clamp(0.0, 1.0);
-        let r = (v * 120.0 + v * v * 135.0) as u8;
-        let g = (v * v * 200.0) as u8;
-        let b = (v * 255.0) as u8;
-        image::Rgb([r, g, b])
-    });
-    png(img)
 }
 
 #[cfg(test)]

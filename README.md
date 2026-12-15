@@ -1,3 +1,5 @@
+<p align="center"><img src="brand/github/esync-readme-banner.png" alt="eSync: unplug the feed, own the drive" width="100%"></p>
+
 # eSync
 
 A free music player and library app for Windows and Mac, with an AI DJ that builds radio-style shows from your own music, and two-way sync to an iPod running [Rockbox](https://www.rockbox.org/).

@@ -26,6 +26,7 @@ import RipPage from "./pages/RipPage";
 import { PlayerProvider, usePlayer } from "./player/PlayerContext";
 import NowPlayingBar from "./components/NowPlayingBar";
 import QueueDrawer from "./components/QueueDrawer";
+import BrandMark from "./components/BrandMark";
 import SoundDialog from "./components/SoundDialog";
 import { UpdateBanner } from "./components/Updates";
 import WelcomeDialog from "./components/WelcomeDialog";
@@ -86,13 +87,16 @@ export default function App() {
     document.body.style.backgroundColor = theme.palette.background.default;
   }, [mode, theme]);
   const [page, setPage] = useState<Page>("library");
-  // On short windows the rail drops its labels (they show as tooltips) so it
-  // always fits, instead of pushing the whole window into scrolling.
-  const tallRail = useMediaQuery("(min-height: 720px)");
   const fill = FILL_PAGES.includes(page);
   const [queueOpen, setQueueOpen] = useState(false);
   const [soundOpen, setSoundOpen] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const nav = NAV.filter((n) => settings?.ipod !== false || !IPOD_PAGES.includes(n.id));
+  // On short windows the rail drops its labels (they show as tooltips) so it
+  // always fits, instead of pushing the whole window into scrolling. A labelled
+  // item is about 57px plus 2px spacing; the rail also holds the eSync mark and
+  // the dark mode toggle, and sits above the 88px now playing bar.
+  const tallRail = useMediaQuery(`(min-height: ${nav.length * 59 + 128 + 88}px)`);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [toast, setToast] = useState<{ message: string; severity: "success" | "error" | "info" | "warning"; action?: { label: string; run: () => void } } | null>(null);
 
@@ -147,8 +151,12 @@ export default function App() {
       <UpdateBanner />
       <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
         {/* Material 3 navigation rail */}
-        <Stack component="nav" alignItems="center" spacing={tallRail ? 1.5 : 1} sx={{ width: 88, flexShrink: 0, py: tallRail ? 3 : 2, bgcolor: "background.default", borderRight: 1, borderColor: "divider", overflow: "hidden" }}>
-          {NAV.filter((n) => settings?.ipod !== false || !IPOD_PAGES.includes(n.id)).map((n) => {
+        <Stack component="nav" alignItems="center" spacing={tallRail ? 0.25 : 1} sx={{ width: 88, flexShrink: 0, pt: 0, pb: 0.5, bgcolor: "background.default", borderRight: 1, borderColor: "divider", overflow: "hidden" }}>
+          {/* eSync mark, centred over the rail with a hairline under it */}
+          <Box sx={{ width: "100%", display: "flex", justifyContent: "center", py: "12px", mb: 0, borderBottom: 1, borderColor: "divider", flexShrink: 0 }}>
+            <BrandMark size={63} />
+          </Box>
+          {nav.map((n) => {
             const active = page === n.id;
             const item = (
               <Box key={n.id} onClick={() => setPage(n.id)} role="button" aria-label={n.label} aria-current={active ? "page" : undefined}

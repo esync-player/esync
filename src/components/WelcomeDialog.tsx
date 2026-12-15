@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Stack, Switch, Typography } from "@mui/material";
 import FolderField from "./FolderField";
+import BrandMark, { Wordmark } from "./BrandMark";
 import { Settings } from "../api";
 
 export default function WelcomeDialog({ settings, onDone }: { settings: Settings; onDone: (s: Settings, goToDj: boolean) => void }) {
@@ -10,7 +11,10 @@ export default function WelcomeDialog({ settings, onDone }: { settings: Settings
   const finish = (goToDj: boolean) => onDone({ ...settings, library_root: library, ipod, welcomed: true }, goToDj);
   return (
     <Dialog open maxWidth="sm" fullWidth>
-      <DialogTitle sx={{ fontWeight: 700 }}>Welcome to eSync</DialogTitle>
+      <DialogTitle sx={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 1.5 }}>
+        <BrandMark size={40} />
+        <span>Welcome to <Wordmark size={22} /></span>
+      </DialogTitle>
       <DialogContent>
         <Stack spacing={2.5} sx={{ mt: 0.5 }}>
           <Typography variant="body2" color="text.secondary">
