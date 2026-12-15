@@ -298,9 +298,11 @@ jobs:
           cp "$apk" out/esync-android.apk
           ls -l out
 
+      # (Not "signed && '' || '-test'": an empty string counts as false
+      # there, so that always gave "-test".)
       - uses: actions/upload-artifact@v4
         with:
-          name: esync-android-${{ steps.ver.outputs.version }}${{ steps.key.outputs.signed == 'true' && '' || '-test' }}
+          name: esync-android-${{ steps.ver.outputs.version }}${{ steps.key.outputs.signed != 'true' && '-test' || '' }}
           path: out/
           retention-days: 30
 
