@@ -158,7 +158,15 @@ fn send(app: &AppHandle, cmd: &str, arg: i64) {
 fn art_b64(app: &AppHandle, rel: &str) -> String {
     if let Some(rest) = rel.strip_prefix("podcast:") {
         let show = rest.split('/').next().unwrap_or("");
+        if !rbsync_core::pathmap::is_safe_rel(show) {
+            return String::new();
+        }
         return crate::podcasts::cover_jpeg(app, show).map(|j| base64::engine::general_purpose::STANDARD.encode(j)).unwrap_or_default();
+    }
+    // Asked for by other apps too (the cover provider): only songs inside
+    // the library.
+    if !rbsync_core::pathmap::is_safe_rel(rel) {
+        return String::new();
     }
     let Ok(root) = library_root(app) else { return String::new() };
     let path = abs(&root, rel);
@@ -309,6 +317,16 @@ pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativePlaySearch<'l>(mut 
     let q = jin(&mut env, &query);
     let r = APP.get().map(|a| result_json(crate::car::play_search(a, &q))).unwrap_or_else(|| "Open eSync on your phone first.".into());
     jstr(&env, r)
+}
+
+/// Stars for one song by its library path (the lock-screen rating card,
+/// which may still be open after the next song started).
+#[no_mangle]
+pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeRateSong<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, rel: JString<'l>, stars: jlong) {
+    let rel = jin(&mut env, &rel);
+    if let Some(a) = APP.get() {
+        let _ = crate::car::rate_song(a, &rel, stars.clamp(0, 5) as u8);
+    }
 }
 
 /// Stars for the song playing now (lock screen, notification, car).

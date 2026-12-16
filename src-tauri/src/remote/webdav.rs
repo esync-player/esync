@@ -99,7 +99,15 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 fn name_of(href: &str) -> String {
-    decode(href.trim_end_matches('/').rsplit('/').next().unwrap_or(""))
+    let name = decode(href.trim_end_matches('/').rsplit('/').next().unwrap_or(""));
+    // One name, one level: an encoded slash ("%2F") or a "." / ".." name
+    // must not add folders to (or climb out of) the phone's copy.
+    let name = name.replace(['/', '\\'], "_");
+    if name == "." || name == ".." {
+        "_".to_string()
+    } else {
+        name
+    }
 }
 
 /// A PROPFIND answer: one entry per file or folder.
@@ -270,7 +278,9 @@ mod tests {
         assert_eq!(v.len(), 3);
         assert!(v[0].folder && v[0].etag == "abc");
         assert!(v[1].folder);
-        assert_eq!(name_of(&v[1].href), "AC/DC Live");
+        assert_eq!(name_of(&v[1].href), "AC_DC Live");
+        assert_eq!(name_of("/dav/x%2F..%2F..%2Fevil.mp3"), "x_.._.._evil.mp3");
+        assert_eq!(name_of("/dav/../"), "_");
         assert!(!v[2].folder);
         assert_eq!(v[2].size, 12345);
         assert_eq!(name_of(&v[2].href), "01 - Song.flac");

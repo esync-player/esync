@@ -157,6 +157,14 @@ impl LibraryDb {
 
     /// Star ratings (1-5), the app's own: rel -> (stars, when set).
     pub fn ratings(&self) -> Result<HashMap<String, (u8, i64)>> {
+        let mut st = self.conn.prepare("SELECT rel, stars, updated FROM ratings WHERE stars > 0")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?.clamp(0, 5) as u8, r.get::<_, i64>(2)?))))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Ratings including cleared ones (0 stars, with when they were
+    /// cleared), so another device's older rating doesn't come back.
+    fn ratings_and_clears(&self) -> Result<HashMap<String, (u8, i64)>> {
         let mut st = self.conn.prepare("SELECT rel, stars, updated FROM ratings")?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?.clamp(0, 5) as u8, r.get::<_, i64>(2)?))))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -170,13 +178,10 @@ impl LibraryDb {
                 "INSERT INTO ratings (rel, stars, updated) VALUES (?1, ?2, ?3)
                  ON CONFLICT(rel) DO UPDATE SET stars = excluded.stars, updated = excluded.updated",
             )?;
-            let mut del = tx.prepare("DELETE FROM ratings WHERE rel = ?1")?;
+            // 0 stars is kept as a cleared rating (not shown as a rating),
+            // so sharing with the phone knows it was cleared, and when.
             for (rel, stars, at) in rows {
-                if *stars == 0 {
-                    del.execute([rel])?;
-                } else {
-                    set.execute(params![rel, (*stars).min(5), at])?;
-                }
+                set.execute(params![rel, (*stars).min(5), at])?;
             }
         }
         tx.commit()?;
@@ -460,11 +465,14 @@ impl LibraryDb {
     pub fn merge_from(&mut self, other: &LibraryDb) -> Result<usize> {
         // Paths match whatever their capitalization (the two sides may spell
         // a folder differently).
-        let mine: HashMap<String, (u8, i64)> = self.ratings()?.into_iter().map(|(r, v)| (r.to_lowercase(), v)).collect();
-        let theirs = other.ratings()?;
+        let mine: HashMap<String, (u8, i64)> = self.ratings_and_clears()?.into_iter().map(|(r, v)| (r.to_lowercase(), v)).collect();
+        let theirs = other.ratings_and_clears()?;
         let newer: Vec<(String, u8, i64)> = theirs
             .into_iter()
-            .filter(|(rel, (stars, at))| mine.get(&rel.to_lowercase()).is_none_or(|&(s, m)| *at > m && s != *stars))
+            .filter(|(rel, (stars, at))| match mine.get(&rel.to_lowercase()) {
+                None => *stars > 0,
+                Some(&(s, m)) => *at > m && s != *stars,
+            })
             .map(|(rel, (stars, at))| (rel, stars, at))
             .collect();
         let changed = newer.len();
@@ -1003,6 +1011,23 @@ mod tests {
         // Nothing new the second time.
         assert_eq!(pc.merge_from(&theirs).unwrap(), 0);
         assert_eq!(pc.fingerprint().unwrap(), pc.fingerprint().unwrap());
+
+        // Cleared on the phone later: the PC clears it too, and the PC's
+        // older 5 stars don't come back to the phone.
+        phone.set_ratings(&[("b.flac".into(), 0, 400)]).unwrap();
+        assert!(!phone.ratings().unwrap().contains_key("b.flac"));
+        let before = pc.fingerprint().unwrap();
+        phone.snapshot_to(&dir.path().join("snap2.db")).unwrap();
+        pc.merge_from(&LibraryDb::open(&dir.path().join("snap2.db")).unwrap()).unwrap();
+        assert!(!pc.ratings().unwrap().contains_key("b.flac"));
+        assert_ne!(pc.fingerprint().unwrap(), before);
+        phone.set_ratings(&[("b.flac".into(), 0, 400)]).unwrap();
+        let pc_snap = dir.path().join("pc-snap.db");
+        let mut pc_old = LibraryDb::open(&dir.path().join("pc-old.db")).unwrap();
+        pc_old.set_ratings(&[("b.flac".into(), 5, 100)]).unwrap();
+        pc_old.snapshot_to(&pc_snap).unwrap();
+        phone.merge_from(&LibraryDb::open(&pc_snap).unwrap()).unwrap();
+        assert!(!phone.ratings().unwrap().contains_key("b.flac"));
     }
 
     use super::*;

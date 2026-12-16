@@ -24,6 +24,7 @@ object EsyncNative {
   @JvmStatic private external fun nativePlayItem(id: String): String
   @JvmStatic private external fun nativePlaySearch(query: String): String
   @JvmStatic private external fun nativeRate(stars: Long)
+  @JvmStatic private external fun nativeRateSong(rel: String, stars: Long)
   @JvmStatic private external fun nativeQueue(): String
 
   /** Called from Rust (android.rs): the DJ's line, spoken into a WAV. "" when it worked. */
@@ -53,6 +54,11 @@ object EsyncNative {
 
   fun rate(stars: Int) {
     if (loaded) try { nativeRate(stars.toLong()) } catch (e: Throwable) { }
+  }
+
+  /** Stars for one song (its library path), whatever is playing now. */
+  fun rateSong(rel: String, stars: Int) {
+    if (loaded) try { nativeRateSong(rel, stars.toLong()) } catch (e: Throwable) { }
   }
 
   /** The sign-in page's answer (Dropbox, OneDrive), to finish signing in. */

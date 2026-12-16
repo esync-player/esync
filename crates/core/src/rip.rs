@@ -1078,7 +1078,11 @@ pub fn move_out(src: &Path, dest: &Path) -> Result<()> {
         return Ok(());
     }
     let len = std::fs::metadata(src)?.len();
-    std::fs::copy(src, dest)?;
+    if let Err(e) = std::fs::copy(src, dest) {
+        // A half-written copy would block the next try ("already exists").
+        let _ = std::fs::remove_file(dest);
+        return Err(e.into());
+    }
     if std::fs::metadata(dest)?.len() != len {
         let _ = std::fs::remove_file(dest);
         return Err(Error::Other(format!(
@@ -1086,7 +1090,12 @@ pub fn move_out(src: &Path, dest: &Path) -> Result<()> {
             src.display()
         )));
     }
-    std::fs::remove_file(src)?;
+    if let Err(e) = std::fs::remove_file(src) {
+        // Still in the library (open in another program?): don't leave a
+        // second copy set aside too.
+        let _ = std::fs::remove_file(dest);
+        return Err(e.into());
+    }
     Ok(())
 }
 

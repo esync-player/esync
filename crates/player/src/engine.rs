@@ -102,6 +102,9 @@ pub enum Cmd {
     Move { from: usize, to: usize },
     /// Bring back a saved queue without playing it.
     Restore(Saved),
+    /// Ask the mark check again for every queued song (the library or
+    /// ratings changed, or weren't loaded yet when the queue came back).
+    Remark,
     Remove(usize),
     Clear,
     Jump(usize),
@@ -265,6 +268,12 @@ impl Player {
     /// Monotonic counter bumped whenever playback state, track, queue, settings or errors change.
     pub fn change_seq(&self) -> u64 {
         *lock(&self.shared.events.0)
+    }
+
+    /// Wake everyone waiting in [`Self::wait_change`]: something they show
+    /// besides the player itself changed (e.g. the playing song's rating).
+    pub fn poke(&self) {
+        self.shared.notify_change();
     }
 
     /// Block until the player's state changes after `seen` (or `timeout` elapses).
@@ -704,6 +713,15 @@ impl Engine {
                     }
                     drop(core);
                     self.bump_queue();
+                }
+            }
+            Cmd::Remark => {
+                let paths = self.sh.core().queue.paths();
+                let marks = self.marks(&paths);
+                let mut core = self.sh.core();
+                // Unchanged meanwhile (a command can't run in between, but be safe).
+                if core.queue.paths() == paths {
+                    core.queue.set_marks(&marks);
                 }
             }
             Cmd::Remove(pos) => {

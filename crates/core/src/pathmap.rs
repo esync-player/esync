@@ -87,6 +87,15 @@ impl PathMap {
 
 /// Split `dir/name.ext` into (`dir/name`, `Some("ext")`), looking only at the
 /// last path component.
+/// A library-relative path that stays inside the folder it's joined to:
+/// not empty, no drive or leading slash, no "." or ".." parts.
+pub fn is_safe_rel(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.starts_with(['/', '\\'])
+        && !rel.contains(':')
+        && rel.split(['/', '\\']).all(|p| !p.is_empty() && p != "." && p != "..")
+}
+
 pub fn split_ext(rel: &str) -> (&str, Option<&str>) {
     let name_start = rel.rfind('/').map(|i| i + 1).unwrap_or(0);
     match rel[name_start..].rfind('.') {
@@ -145,6 +154,15 @@ pub fn pc_rel_to_abs(rel: &str, library_root: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn safe_rels() {
+        assert!(is_safe_rel("Band/Album/01 - Song.flac"));
+        assert!(is_safe_rel("clip [ab12].wav"));
+        for bad in ["", "../x.mp3", "a/../../b", "/etc/x", "\\\\server\\x", "C:\\x", "a//b", "./a"] {
+            assert!(!is_safe_rel(bad), "{bad}");
+        }
+    }
+
     use super::*;
 
     #[test]

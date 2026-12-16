@@ -212,6 +212,23 @@ impl Queue {
         true
     }
 
+    /// Every entry's file, in list order.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.items.iter().map(|i| i.path.clone()).collect()
+    }
+
+    /// Give the entries new shuffle marks (in list order, as [`Self::paths`]),
+    /// e.g. once the library and ratings have loaded after a restore, or a
+    /// rating changed. The current lap keeps its order; the next shuffle
+    /// uses the new marks.
+    pub fn set_marks(&mut self, marks: &[Mark]) {
+        if marks.len() == self.items.len() {
+            for (i, m) in self.items.iter_mut().zip(marks) {
+                i.mark = *m;
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -652,6 +669,18 @@ mod tests {
         let mut bad = saved;
         bad.order[0] = bad.order[1];
         assert!(!q(1).restore(bad, &[]));
+    }
+
+    #[test]
+    fn marks_can_come_later() {
+        let mut q = Queue::with_rng(StdRng::seed_from_u64(7));
+        q.replace(marked(4, &[]), 0);
+        assert_eq!(q.paths().len(), 4);
+        q.set_marks(&[Mark::FILLER, Mark::default(), Mark::FILLER, Mark::default()]);
+        assert_eq!(q.in_order().0.iter().filter(|i| i.mark.filler).count(), 2);
+        // A list of the wrong length is ignored.
+        q.set_marks(&[Mark::default()]);
+        assert_eq!(q.in_order().0.iter().filter(|i| i.mark.filler).count(), 2);
     }
 
     fn marked(n: usize, filler: &[usize]) -> Vec<Entry> {

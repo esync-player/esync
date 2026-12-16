@@ -23,6 +23,7 @@ import androidx.appcompat.app.AppCompatActivity
 class RatingActivity : AppCompatActivity() {
   private val handler = Handler(Looper.getMainLooper())
   private val close = Runnable { finish() }
+  private var rel = ""
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -38,6 +39,8 @@ class RatingActivity : AppCompatActivity() {
 
     val s = EsyncNative.status()
     val title = s.optString("title")
+    // The song shown is the one rated, even if the next one starts meanwhile.
+    rel = s.optString("rel")
     val artist = s.optString("artist")
     var stars = s.optInt("rating", 0)
     val dp = resources.displayMetrics.density
@@ -120,7 +123,8 @@ class RatingActivity : AppCompatActivity() {
 
   /** Save now; close a little later so you can see what you picked. */
   private fun save(stars: Int) {
-    Thread({ EsyncNative.rate(stars) }, "esync-rate").start()
+    val song = rel
+    Thread({ if (song.isEmpty()) EsyncNative.rate(stars) else EsyncNative.rateSong(song, stars) }, "esync-rate").start()
     handler.removeCallbacks(close)
     handler.postDelayed(close, 1500)
   }

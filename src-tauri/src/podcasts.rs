@@ -284,9 +284,11 @@ fn download(app: &AppHandle, show: &str, ep: &Episode) -> CmdResult<PathBuf> {
 /// each show, never the one playing; and everything of shows unfollowed.
 fn tidy(app: &AppHandle) {
     let Ok(root) = data_dir(app) else { return };
-    let playing = app.state::<PlayerState>().player().status().path.map(PathBuf::from);
+    let player = app.state::<PlayerState>();
+    let playing = player.player().status().path.map(PathBuf::from);
     let shows = with_saved(app, |s| s.shows.clone());
-    let mut keep: HashSet<PathBuf> = HashSet::new();
+    // Episodes waiting in the play queue stay until they've played.
+    let mut keep: HashSet<PathBuf> = player.player().saved_queue().paths.into_iter().collect();
     for s in &shows {
         let Ok(dir) = show_dir(app, &s.id) else { continue };
         keep.insert(dir.join("cover.jpg"));

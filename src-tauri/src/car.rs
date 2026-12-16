@@ -335,6 +335,13 @@ pub fn play_search(app: &AppHandle, query: &str) -> CmdResult<()> {
 pub fn rate_current(app: &AppHandle, stars: u8) -> CmdResult<()> {
     let st = app.state::<PlayerState>();
     let rel = crate::player::build_status_view(app, &st).rel.ok_or("Nothing is playing.")?;
+    rate_song(app, &rel, stars)
+}
+
+/// Stars for one song by its library path.
+pub fn rate_song(app: &AppHandle, rel: &str, stars: u8) -> CmdResult<()> {
+    let st = app.state::<PlayerState>();
+    let rel = rel.to_string();
     tauri::async_runtime::block_on(crate::player::set_rating(app.clone(), st.clone(), vec![rel.clone()], stars))?;
     let _ = app.emit("ratings-changed", serde_json::json!({ "rels": [rel], "stars": stars }));
     Ok(())

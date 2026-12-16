@@ -555,7 +555,16 @@ struct SyncProgress {
     step: String,
 }
 
+/// One sync at a time: the timer, the Library page and Settings can each
+/// start one, and they share temporary files and the library database.
+static SYNCING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn sync_now(app: &AppHandle) -> CmdResult<()> {
+    let _one = SYNCING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    sync_locked(app)
+}
+
+fn sync_locked(app: &AppHandle) -> CmdResult<()> {
     let mut s = load(app);
     if !s.enabled || s.root_id.is_empty() {
         return Err("Choose your music folder in Settings first.".into());
@@ -625,7 +634,13 @@ pub fn sync_now(app: &AppHandle) -> CmdResult<()> {
 /// spoken clips, so they play even offline.
 fn fetch_pc_shows(app: &AppHandle, b: &dyn Backend, idx: &Index) -> CmdResult<()> {
     let dir = crate::pc_shows::local_dir(app)?;
+    // Names come from files in the cloud folder: one plain file name each,
+    // so nothing is written outside the shows folder.
+    let plain = |n: &str| rbsync_core::pathmap::is_safe_rel(n) && !n.contains(['/', '\\']);
     for name in crate::pc_shows::wanted(app, idx.share_files.keys().map(String::as_str)) {
+        if !plain(&name) {
+            continue;
+        }
         let path = dir.join(&name);
         if !path.is_file() {
             let tmp = dir.join(format!("{name}.partial"));
@@ -634,6 +649,9 @@ fn fetch_pc_shows(app: &AppHandle, b: &dyn Backend, idx: &Index) -> CmdResult<()
         }
         let show: crate::pc_shows::PcShow = serde_json::from_slice(&std::fs::read(&path).map_err(err)?).map_err(err)?;
         for c in show.clips {
+            if !plain(&c.file) {
+                continue;
+            }
             let to = dir.join(&c.file);
             if to.is_file() {
                 continue;

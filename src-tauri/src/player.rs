@@ -224,6 +224,9 @@ pub async fn library_load(app: AppHandle, st: State<'_, PlayerState>) -> CmdResu
     *st.tracks.lock().unwrap() = tracks;
     crate::winamp_link::first_run(&app);
     load_ratings(&app, &st);
+    // A queue brought back at start-up was marked before the library and
+    // ratings were in: mark it again so shuffle skips filler and weights stars.
+    st.player.send(Cmd::Remark);
     crate::winamp_link::export_if_wanted(&app);
     Ok(views(&app, &root, &st))
 }
@@ -282,6 +285,9 @@ pub async fn set_rating(app: AppHandle, st: State<'_, PlayerState>, rels: Vec<St
     let rows: Vec<(String, u8, i64)> = rels.iter().map(|r| (r.clone(), stars.min(5), now)).collect();
     library_db(&app)?.set_ratings(&rows).map_err(err)?;
     load_ratings(&app, &st);
+    st.player.send(Cmd::Remark);
+    // The lock screen and notification show the playing song's stars.
+    st.player.poke();
     crate::winamp_link::export_if_wanted(&app);
     Ok(true)
 }
