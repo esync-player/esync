@@ -96,7 +96,11 @@ mod imp {
     pub fn resume(paused: &[Paused]) {
         for p in paused {
             if let Relaunch::Exe(exe) = &p.relaunch {
-                let mut c = std::process::Command::new(exe);
+                // Through Explorer, like the Start menu: started as eSync's
+                // own child it would go down with whatever closes eSync's
+                // process group (an app update, a remote session ending).
+                let mut c = std::process::Command::new("explorer.exe");
+                c.arg(exe);
                 c.creation_flags(DETACHED_PROCESS);
                 if let Err(e) = c.spawn() {
                     eprintln!("[cloud] couldn't start {} again: {e}", p.name);
