@@ -17,7 +17,7 @@ use crate::player::PlayerState;
 use crate::{err, CmdResult};
 use base64::Engine;
 use rbsync_core::podcast::{self, Episode, Feed, Show};
-use rbsync_player::engine::Cmd;
+use rbsync_player::engine::{Cmd, Entry, Place};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -359,24 +359,29 @@ fn find(app: &AppHandle, show: &str, guid: &str) -> CmdResult<Episode> {
     with_feeds(app, |m| m.get(show).and_then(|c| c.feed.episodes.iter().find(|e| e.guid == guid).cloned())).ok_or_else(|| "That episode is no longer in the show's feed.".to_string())
 }
 
-/// Play episodes in order (downloading them first if needed), the first
-/// from where you stopped.
-pub(crate) fn play_episodes(app: &AppHandle, eps: &[(String, Episode)]) -> CmdResult<()> {
-    let mut paths = Vec::new();
+/// Play episodes in order (downloading them first if needed), each from
+/// where you stopped. `place` None replaces the queue; otherwise they go
+/// into it (now, next or at the end).
+pub(crate) fn play_episodes(app: &AppHandle, eps: &[(String, Episode)], place: Option<Place>) -> CmdResult<()> {
+    if eps.is_empty() {
+        return Err("Nothing to play.".into());
+    }
+    let mut entries = Vec::new();
     for (show, ep) in eps {
-        paths.push(download(app, show, ep)?);
+        let path = download(app, show, ep)?;
+        let start_ms = with_saved(app, |s| s.episodes.get(&ep_key(show, &ep.guid)).map(|e| podcast::resume_at(e.pos_ms, e.dur_ms)).unwrap_or(0));
+        entries.push(Entry::at(path, start_ms));
     }
-    let Some((show, first)) = eps.first() else { return Err("Nothing to play.".into()) };
-    let resume = with_saved(app, |s| s.episodes.get(&ep_key(show, &first.guid)).map(|e| podcast::resume_at(e.pos_ms, e.dur_ms)).unwrap_or(0));
     let st = app.state::<PlayerState>();
-    // Several episodes play in their order, not shuffled.
-    if paths.len() > 1 {
-        crate::player::shuffle_off(app, &st);
-    }
-    st.player().send(Cmd::PlayQueue { paths, start: 0 });
-    if resume > 0 {
-        st.player().send(Cmd::Seek(resume));
-    }
+    // Inserted episodes keep their order even while shuffling.
+    let place = match place {
+        Some(p) => p,
+        None => {
+            st.player().send(Cmd::Clear);
+            Place::Now
+        }
+    };
+    st.player().send(Cmd::Enqueue { entries, place });
     Ok(())
 }
 
@@ -438,7 +443,8 @@ pub(crate) fn play_car(app: &AppHandle, id: &str) -> CmdResult<()> {
     if eps.is_empty() {
         return Err("You're all caught up: no new episodes.".into());
     }
-    play_episodes(app, &eps)
+    // The news cuts in, then the music carries on.
+    play_episodes(app, &eps, if id == "news" { Some(Place::Now) } else { None })
 }
 
 /// Follow what's played: remember where each episode got to, and mark it
@@ -607,21 +613,34 @@ pub fn podcast_cover(app: AppHandle, show: String) -> Option<String> {
 pub async fn podcast_play(app: AppHandle, show: String, guid: String) -> CmdResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let ep = find(&app, &show, &guid)?;
-        play_episodes(&app, &[(show, ep)])
+        play_episodes(&app, &[(show, ep)], None)
     })
     .await
     .map_err(err)?
 }
 
-/// "Play the news": the newest episode of each show you haven't finished.
+/// Put an episode in the queue: now (then back to the music), next, or at the end.
 #[tauri::command]
-pub async fn podcast_play_latest(app: AppHandle) -> CmdResult<usize> {
+pub async fn podcast_enqueue(app: AppHandle, show: String, guid: String, place: Place) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let ep = find(&app, &show, &guid)?;
+        play_episodes(&app, &[(show, ep)], Some(place))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// "Play the news": the newest episode of each show you haven't finished,
+/// in your show order, then back to the music that was playing (or, with
+/// another `place`, next or at the end of the queue).
+#[tauri::command]
+pub async fn podcast_play_latest(app: AppHandle, place: Option<Place>) -> CmdResult<usize> {
     tauri::async_runtime::spawn_blocking(move || {
         let eps = latest_unplayed(&app);
         if eps.is_empty() {
             return Err("You're all caught up: no new episodes.".into());
         }
-        play_episodes(&app, &eps)?;
+        play_episodes(&app, &eps, Some(place.unwrap_or(Place::Now)))?;
         Ok(eps.len())
     })
     .await
@@ -695,6 +714,21 @@ pub fn podcast_remove(app: AppHandle, id: String) {
     store_feeds(&app);
     let a = app.clone();
     std::thread::spawn(move || tidy(&a));
+}
+
+/// Move a show up or down: "Play the news" goes in this order.
+#[tauri::command]
+pub fn podcast_move_show(app: AppHandle, id: String, up: bool) {
+    with_saved(&app, |s| {
+        if let Some(i) = s.shows.iter().position(|x| x.id == id) {
+            let j = if up { i.checked_sub(1) } else { Some(i + 1).filter(|&j| j < s.shows.len()) };
+            if let Some(j) = j {
+                s.shows.swap(i, j);
+            }
+        }
+    });
+    store_saved(&app);
+    let _ = app.emit("podcasts", ());
 }
 
 /// Put back the shows eSync starts with (after removing one).

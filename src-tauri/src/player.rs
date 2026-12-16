@@ -4,7 +4,7 @@ use crate::{err, load_settings, CmdResult};
 use base64::Engine;
 use rbsync_core::art::{self, ArtOptions};
 use rbsync_core::library::{LibraryDb, RefreshReport, Track};
-use rbsync_player::engine::{Cmd, QueueEntry};
+use rbsync_player::engine::{Cmd, Entry, Mark, Place, QueueEntry, Saved};
 use rbsync_player::{Player, PlayerSettings, Status};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -77,13 +77,62 @@ pub fn init(app: &AppHandle) -> PlayerState {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    let player = Player::new(settings);
+    player.set_mark_check(mark_check(app.clone()));
+    restore_queue(app, &player);
     PlayerState {
-        player: Player::new(settings),
+        player,
         tracks: Mutex::new(Vec::new()),
         ratings: Mutex::new(HashMap::new()),
         art_cache: Mutex::new(lru::Cache::default()),
         os_media: std::sync::atomic::AtomicBool::new(false),
     }
+}
+
+/// Shuffle weight of a song rated 1 star (percent of a normal song's).
+const ONE_STAR_WEIGHT: u8 = 25;
+/// Shuffle weight of a song rated 2 stars.
+const TWO_STAR_WEIGHT: u8 = 50;
+
+/// How shuffle treats songs: it skips intros, outros, skits and silence, by
+/// title and length (see `rbsync_core::filler`), unless rated 4 or 5 stars,
+/// and plays songs rated 1 or 2 stars less often.
+fn mark_check(app: AppHandle) -> rbsync_player::engine::MarkCheck {
+    std::sync::Arc::new(move |paths: &[PathBuf]| marks_for(&app, paths))
+}
+
+fn marks_for(app: &AppHandle, paths: &[PathBuf]) -> Vec<Mark> {
+    let Some(st) = app.try_state::<PlayerState>() else { return Vec::new() };
+    let root = PathBuf::from(load_settings(app).library_root);
+    let rels: Vec<Option<String>> = paths.iter().map(|p| rel_of(&root, &p.display().to_string()).map(|r| r.to_lowercase())).collect();
+    let wanted: std::collections::HashSet<&str> = rels.iter().flatten().map(String::as_str).collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let filler: std::collections::HashSet<String> = {
+        let tracks = st.tracks.lock().unwrap();
+        tracks
+            .iter()
+            .map(|t| (t.rel.to_lowercase(), t))
+            .filter(|(r, t)| wanted.contains(r.as_str()) && rbsync_core::filler::is_filler(t))
+            .map(|(r, _)| r)
+            .collect()
+    };
+    let ratings = st.ratings.lock().unwrap();
+    rels.iter()
+        .map(|r| {
+            let Some(r) = r else { return Mark::default() };
+            let stars = ratings.get(r).copied().unwrap_or(0);
+            Mark {
+                filler: filler.contains(r) && stars < 4,
+                weight: match stars {
+                    1 => ONE_STAR_WEIGHT,
+                    2 => TWO_STAR_WEIGHT,
+                    _ => 100,
+                },
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn key(path: &Path) -> String {
@@ -248,19 +297,28 @@ pub fn player_status(app: AppHandle, st: State<'_, PlayerState>) -> StatusView {
     build_status_view(&app, &st)
 }
 
+/// One library song with its rating (for windows that don't load the
+/// whole library, like the pop-out visualizer).
+#[tauri::command]
+pub fn track_info(st: State<'_, PlayerState>, rel: String) -> Option<TrackView> {
+    let track = st.tracks.lock().unwrap().iter().find(|t| t.rel.eq_ignore_ascii_case(&rel))?.clone();
+    let rating = st.ratings.lock().unwrap().get(&rel.to_lowercase()).copied().unwrap_or(0);
+    Some(TrackView { track, rating })
+}
+
 #[derive(Serialize, Clone)]
 pub struct QueueView {
-    items: Vec<QueueItemView>,
-    current: Option<usize>,
+    pub(crate) items: Vec<QueueItemView>,
+    pub(crate) current: Option<usize>,
 }
 
 #[derive(Serialize, Clone)]
 pub struct QueueItemView {
     #[serde(flatten)]
-    entry: QueueEntry,
-    rel: Option<String>,
+    pub(crate) entry: QueueEntry,
+    pub(crate) rel: Option<String>,
     /// For a podcast episode: its title and show.
-    podcast: Option<crate::podcasts::PodcastNow>,
+    pub(crate) podcast: Option<crate::podcasts::PodcastNow>,
 }
 
 pub(crate) fn build_queue_view(app: &AppHandle, st: &PlayerState) -> QueueView {
@@ -281,21 +339,111 @@ pub fn player_queue(app: AppHandle, st: State<'_, PlayerState>) -> QueueView {
     build_queue_view(&app, &st)
 }
 
-/// Play library tracks (by relative path), starting at `start`.
+/// Play library tracks (by relative path), starting at `start`. No `start`
+/// shuffles them (whether or not shuffle is on), leaving out intros, outros,
+/// skits and silence, with songs rated 1 or 2 stars mostly near the end.
 #[tauri::command]
-pub fn player_play(app: AppHandle, st: State<'_, PlayerState>, rels: Vec<String>, start: usize) -> CmdResult<()> {
+pub fn player_play(app: AppHandle, st: State<'_, PlayerState>, rels: Vec<String>, start: Option<usize>) -> CmdResult<()> {
     let root = library_root(&app)?;
-    st.player.send(Cmd::PlayQueue { paths: rels.iter().map(|r| abs(&root, r)).collect(), start });
+    let mut paths: Vec<PathBuf> = rels.iter().map(|r| abs(&root, r)).collect();
+    let start = match start {
+        Some(i) => i,
+        None => {
+            let mut marks = marks_for(&app, &paths);
+            marks.resize(paths.len(), Mark::default());
+            if marks.iter().any(|m| !m.filler) {
+                (paths, marks) = paths.into_iter().zip(marks).filter(|(_, m)| !m.filler).unzip();
+            }
+            let weights: Vec<u8> = marks.iter().map(|m| m.weight).collect();
+            let order = rbsync_player::queue::weighted_order(&weights, &mut rand::thread_rng());
+            let mut slots: Vec<Option<PathBuf>> = paths.into_iter().map(Some).collect();
+            paths = order.into_iter().filter_map(|i| slots[i].take()).collect();
+            0
+        }
+    };
+    st.player.send(Cmd::PlayQueue { paths, start });
     Ok(())
 }
 
-/// Add to the queue: at the end, or right after the current song.
+/// Add library tracks to the queue: at the end, right after the current
+/// song, or now (then back to what was playing).
 #[tauri::command]
-pub fn player_enqueue(app: AppHandle, st: State<'_, PlayerState>, rels: Vec<String>, next: bool) -> CmdResult<()> {
+pub fn player_enqueue(app: AppHandle, st: State<'_, PlayerState>, rels: Vec<String>, place: Place) -> CmdResult<()> {
     let root = library_root(&app)?;
-    let paths = rels.iter().map(|r| abs(&root, r)).collect();
-    st.player.send(if next { Cmd::PlayNext(paths) } else { Cmd::Append(paths) });
+    let entries = rels.iter().map(|r| Entry::from(abs(&root, r))).collect();
+    st.player.send(Cmd::Enqueue { entries, place });
     Ok(())
+}
+
+/// Move a queue entry from one play position to another.
+#[tauri::command]
+pub fn player_move(st: State<'_, PlayerState>, from: usize, to: usize) {
+    st.player.send(Cmd::Move { from, to });
+}
+
+fn queue_path(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(config_dir(app)?.join("queue.json"))
+}
+
+/// Save the queue (and where the current song got to) for next time.
+pub(crate) fn save_queue(app: &AppHandle, st: &PlayerState) {
+    let Ok(p) = queue_path(app) else { return };
+    let saved = st.player.saved_queue();
+    if let Ok(json) = serde_json::to_vec(&saved) {
+        let tmp = p.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+}
+
+/// Bring back last run's queue, paused on the song you were hearing. Files
+/// that are gone are dropped.
+fn restore_queue(app: &AppHandle, player: &Player) {
+    let Some(mut saved) = queue_path(app)
+        .ok()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice::<Saved>(&b).ok())
+    else {
+        return;
+    };
+    if saved.paths.is_empty() {
+        return;
+    }
+    // Only drop files missing from a folder that's there (an unplugged
+    // drive comes back). The phone streams Drive songs it hasn't stored, so
+    // it keeps everything.
+    let gone: Vec<bool> = if cfg!(target_os = "android") {
+        vec![false; saved.paths.len()]
+    } else {
+        saved.paths.iter().map(|p| !p.exists() && p.parent().is_some_and(|d| d.is_dir())).collect()
+    };
+    if gone.iter().any(|&g| g) {
+        let cur = saved.pos.map(|p| saved.order[p]);
+        let mut new_index = vec![None; saved.paths.len()];
+        let mut paths = Vec::new();
+        for (i, p) in saved.paths.iter().enumerate() {
+            if !gone[i] {
+                new_index[i] = Some(paths.len());
+                paths.push(p.clone());
+            }
+        }
+        let order: Vec<usize> = saved.order.iter().filter_map(|&i| new_index[i]).collect();
+        let pos = match cur {
+            Some(c) if new_index[c].is_some() => order.iter().position(|&i| Some(i) == new_index[c]),
+            Some(c) => {
+                saved.position_ms = 0;
+                // The next one still there, in play order.
+                let at = saved.order.iter().position(|&i| i == c).unwrap_or(0);
+                saved.order[at..].iter().find_map(|&i| new_index[i]).and_then(|n| order.iter().position(|&i| i == n))
+            }
+            None => None,
+        };
+        saved.paths = paths;
+        saved.order = order;
+        saved.pos = pos;
+    }
+    player.send(Cmd::Restore(saved));
 }
 
 #[tauri::command]

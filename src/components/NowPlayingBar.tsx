@@ -15,7 +15,6 @@ import MusicNoteIcon from "@mui/icons-material/MusicNoteRounded";
 import { api, formatQuality, formatTime } from "../api";
 import { usePlayer } from "../player/PlayerContext";
 import Stars from "./Stars";
-import StarSlider from "./StarSlider";
 import { isPhone } from "../platform";
 
 export default function NowPlayingBar({ onQueue, onSound, onExpand }: { onQueue: () => void; onSound: () => void; onExpand?: () => void }) {
@@ -50,35 +49,36 @@ export default function NowPlayingBar({ onQueue, onSound, onExpand }: { onQueue:
   const nextRepeat = s.repeat === "off" ? "all" : s.repeat === "all" ? "one" : "off";
 
   if (isPhone) {
-    // Phone: one compact bar above the page tabs.
+    // Phone: one compact bar above the page tabs, with only the buttons you
+    // need without looking (play/pause, next). Stars, shuffle, the queue and
+    // seeking live in the full-screen player (tap the bar, or swipe it up),
+    // where they have room and can't be hit by accident. The line along the
+    // bottom only shows how far in the song is.
+    const pct = dur > 0 && !stopped ? Math.min(100, (pos / dur) * 100) : 0;
+    let swipeY: number | null = null;
     return (
-      <Box sx={{ flexShrink: 0, borderTop: 1, borderColor: "divider", bgcolor: "background.paper", px: 1.5, pt: 1 }}>
-        <Stack direction="row" spacing={1.25} alignItems="center">
-          <Box onClick={onExpand} sx={{ width: 48, height: 48, borderRadius: 1.5, flexShrink: 0, overflow: "hidden", bgcolor: "action.hover", display: "grid", placeItems: "center" }}>
-            {art ? <img src={art} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <MusicNoteIcon color="disabled" />}
-          </Box>
-          <Box sx={{ minWidth: 0, flex: 1 }} onClick={onExpand} role="button" aria-label="Open the player">
-            <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>{stopped ? "Nothing playing" : title}</Typography>
-            {!stopped && <Typography variant="caption" noWrap component="div" color="text.secondary">{artist}</Typography>}
-            {track && !stopped && <StarSlider value={track.rating} size={18} onChange={(v) => player.rate([track.rel], v)} />}
-          </Box>
-          <IconButton size="small" onClick={() => player.updateSettings({ shuffle: !s.shuffle })} color={s.shuffle ? "primary" : "default"} aria-label="Shuffle">
-            <ShuffleIcon fontSize="small" />
-          </IconButton>
+      <Box sx={{ flexShrink: 0, borderTop: 1, borderColor: "divider", bgcolor: "background.paper", position: "relative" }}
+        onTouchStart={(e) => { swipeY = e.touches[0].clientY; }}
+        onTouchEnd={(e) => { if (swipeY !== null && swipeY - e.changedTouches[0].clientY > 40) onExpand?.(); swipeY = null; }}>
+        <Stack direction="row" spacing={1.5} alignItems="center" sx={{ px: 1.5, py: 1 }}>
+          <Stack direction="row" spacing={1.5} alignItems="center" sx={{ minWidth: 0, flex: 1, cursor: "pointer" }} onClick={onExpand} role="button" aria-label="Open the player">
+            <Box sx={{ width: 48, height: 48, borderRadius: 1.5, flexShrink: 0, overflow: "hidden", bgcolor: "action.hover", display: "grid", placeItems: "center" }}>
+              {art ? <img src={art} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <MusicNoteIcon color="disabled" />}
+            </Box>
+            <Box sx={{ minWidth: 0, flex: 1 }}>
+              <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>{stopped ? "Nothing playing" : title}</Typography>
+              {!stopped && <Typography variant="caption" noWrap component="div" color="text.secondary">{artist}</Typography>}
+            </Box>
+          </Stack>
           <IconButton onClick={() => player.command("toggle")} aria-label={status.state === "playing" ? "Pause" : "Play"}
-            sx={{ bgcolor: "primary.main", color: "primary.contrastText", "&:hover": { bgcolor: "primary.main" }, width: 44, height: 44 }}>
+            sx={{ bgcolor: "primary.main", color: "primary.contrastText", "&:hover": { bgcolor: "primary.main" }, width: 44, height: 44, flexShrink: 0 }}>
             {status.state === "playing" ? <PauseIcon /> : <PlayArrowIcon />}
           </IconButton>
-          <IconButton onClick={() => player.command("next")} aria-label="Next"><SkipNextIcon /></IconButton>
-          <IconButton size="small" onClick={onQueue} aria-label="Queue"><QueueMusicIcon fontSize="small" /></IconButton>
+          <IconButton onClick={() => player.command("next")} aria-label="Next" sx={{ flexShrink: 0 }}><SkipNextIcon /></IconButton>
         </Stack>
-        <Slider size="small" min={0} max={Math.max(dur, 1)} value={Math.min(pos, dur)} disabled={stopped || !dur} aria-label="Position"
-          sx={{ py: "10px !important", display: "block" }}
-          onChange={(_, v) => setSeek(v as number)}
-          onChangeCommitted={(_, v) => {
-            player.command("seek", v as number);
-            window.setTimeout(() => setSeek(null), 400);
-          }} />
+        <Box sx={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 2, bgcolor: "action.hover", pointerEvents: "none" }}>
+          <Box sx={{ height: "100%", width: `${pct}%`, bgcolor: "primary.main" }} />
+        </Box>
       </Box>
     );
   }

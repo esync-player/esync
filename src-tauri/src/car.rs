@@ -7,9 +7,11 @@
 //! - `podcasts` → "The news" (newest of each show), then each show → its episodes
 //! - `playlists` → the saved playlists
 //! - `albums` → every album; `artists` → every artist → their albums
+//! - `folders` → the music folder as it is on the drive (`dir:<path>`)
 //!
 //! Playable ids: `show`, `station:<n>`, `smart:<id>`, `pl:<id>`,
-//! `album:<key>`, `artist:<name>`, `song:<rel>`, `news`, `podshow:<id>`
+//! `album:<key>`, `artist:<name>`, `song:<rel>`, `dir:<path>` (everything
+//! under it), `dirat:<rel>` (that folder from this song), `news`, `podshow:<id>`
 //! (its newest episode), `podcast:<show>|<guid>`.
 
 use crate::player::PlayerState;
@@ -96,7 +98,9 @@ fn tracks(app: &AppHandle) -> Vec<Track> {
 pub fn browse(app: &AppHandle, parent: &str) -> Vec<Item> {
     let st = app.state::<PlayerState>();
     match parent {
-        "root" => vec![folder("foryou", "For you", false), folder("podcasts", "Podcasts", false), folder("playlists", "Playlists", false), folder("albums", "Albums", true), folder("artists", "Artists", false)],
+        "root" => vec![folder("foryou", "For you", false), folder("podcasts", "Podcasts", false), folder("playlists", "Playlists", false), folder("albums", "Albums", true), folder("artists", "Artists", false), folder("folders", "Folders", false)],
+        "folders" => dir_items(&tracks(app), ""),
+        p if p.starts_with("dir:") => dir_items(&tracks(app), &p["dir:".len()..]),
         "foryou" => {
             let mut v = vec![Item { id: "show".into(), title: "DJ show".into(), subtitle: "A fresh show from your library".into(), playable: true, ..Default::default() }];
             if let Ok(stations) = tauri::async_runtime::block_on(crate::dj::dj_stations(app.clone(), st.clone(), Some(1))) {
@@ -162,6 +166,48 @@ pub fn browse(app: &AppHandle, parent: &str) -> Vec<Item> {
     }
 }
 
+/// Songs under `path` ("" is the top), in file-name order (track order in a
+/// tidy library), with `/`-separated relative paths.
+fn under<'a>(tracks: &'a [Track], path: &str) -> Vec<&'a Track> {
+    let prefix = if path.is_empty() { String::new() } else { format!("{}/", path.to_lowercase()) };
+    let mut v: Vec<&Track> = tracks.iter().filter(|t| t.rel.to_lowercase().starts_with(&prefix)).collect();
+    v.sort_by_key(|t| t.rel.to_lowercase());
+    v
+}
+
+/// A folder's subfolders, then its own songs.
+fn dir_items(tracks: &[Track], path: &str) -> Vec<Item> {
+    let skip = if path.is_empty() { 0 } else { path.len() + 1 };
+    let mut subs: BTreeMap<String, (String, usize, String)> = BTreeMap::new();
+    let mut songs = Vec::new();
+    for t in under(tracks, path) {
+        let rest = t.rel.get(skip..).unwrap_or(&t.rel);
+        match rest.split_once('/') {
+            Some((name, _)) => {
+                let e = subs.entry(name.to_lowercase()).or_insert_with(|| (name.to_string(), 0, t.rel.clone()));
+                e.1 += 1;
+            }
+            None => songs.push(t),
+        }
+    }
+    let mut v: Vec<Item> = subs
+        .into_values()
+        .map(|(name, n, rel)| {
+            let full = if path.is_empty() { name.clone() } else { format!("{path}/{name}") };
+            Item { id: format!("dir:{full}"), subtitle: format!("{n} songs"), title: name, browsable: true, playable: true, art: Some(rel), ..Default::default() }
+        })
+        .collect();
+    v.extend(songs.into_iter().map(|t| Item {
+        id: format!("dirat:{}", t.rel),
+        title: if t.title.is_empty() { t.rel.get(skip..).unwrap_or(&t.rel).to_string() } else { t.title.clone() },
+        subtitle: t.artist.clone(),
+        playable: true,
+        art: Some(t.rel.clone()),
+        ..Default::default()
+    }));
+    v
+}
+
 /// The songs an item stands for, in play order.
 fn songs_of(app: &AppHandle, id: &str) -> CmdResult<Vec<String>> {
     let st = app.state::<PlayerState>();
@@ -186,6 +232,7 @@ fn songs_of(app: &AppHandle, id: &str) -> CmdResult<Vec<String>> {
         "album" => albums(&tracks(app), None).into_iter().find(|(k, _)| k == rest).map(|(_, a)| a.rels.into_iter().map(|r| r.2).collect()).unwrap_or_default(),
         "artist" => albums(&tracks(app), Some(rest)).into_iter().flat_map(|(_, a)| a.rels.into_iter().map(|r| r.2)).collect(),
         "song" => vec![rest.to_string()],
+        "dir" => under(&tracks(app), rest).into_iter().map(|t| t.rel.clone()).collect(),
         _ => vec![],
     })
 }
@@ -208,11 +255,19 @@ pub fn play(app: &AppHandle, id: &str) -> CmdResult<()> {
     if id == "news" || id.starts_with("podshow:") || id.starts_with("podcast:") {
         return crate::podcasts::play_car(app, id);
     }
+    if let Some(rel) = id.strip_prefix("dirat:") {
+        // A song in a folder: the folder's own songs, from this one.
+        let folder = rel.rsplit_once('/').map_or("", |(d, _)| d);
+        let all = tracks(app);
+        let rels: Vec<String> = dir_items(&all, folder).into_iter().filter_map(|i| i.id.strip_prefix("dirat:").map(str::to_string)).collect();
+        let start = rels.iter().position(|r| r == rel).unwrap_or(0);
+        return crate::player::player_play(app.clone(), app.state::<PlayerState>(), rels, Some(start));
+    }
     let rels = songs_of(app, id)?;
     if rels.is_empty() {
         return Err("Nothing to play there.".into());
     }
-    crate::player::player_play(app.clone(), app.state::<PlayerState>(), rels, 0)
+    crate::player::player_play(app.clone(), app.state::<PlayerState>(), rels, Some(0))
 }
 
 fn fold(s: &str) -> String {

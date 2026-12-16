@@ -17,12 +17,14 @@ object EsyncNative {
   @JvmStatic private external fun nativeCommand(cmd: String, arg: Long): String
   @JvmStatic private external fun nativeArt(rel: String): String
   @JvmStatic private external fun nativeSetDriveToken(token: String, secs: Long)
+  @JvmStatic private external fun nativeOauthRedirect(url: String)
   @JvmStatic private external fun nativeWaitChange(seen: Long, timeoutMs: Long): Long
   @JvmStatic private external fun nativeBrowse(parent: String): String
   @JvmStatic private external fun nativeSearch(query: String): String
   @JvmStatic private external fun nativePlayItem(id: String): String
   @JvmStatic private external fun nativePlaySearch(query: String): String
   @JvmStatic private external fun nativeRate(stars: Long)
+  @JvmStatic private external fun nativeQueue(): String
 
   /** Called from Rust (android.rs): the DJ's line, spoken into a WAV. "" when it worked. */
   @JvmStatic fun speakToFile(text: String, path: String): String = Speech.toFile(text, path)
@@ -46,8 +48,16 @@ object EsyncNative {
 
   fun playSearch(query: String): String = if (!loaded) "eSync isn't running." else try { nativePlaySearch(query) } catch (e: Throwable) { e.toString() }
 
+  /** "Up next": the song playing, then what follows ({id, title, artist, rel}). */
+  fun queue(): org.json.JSONArray = if (!loaded) org.json.JSONArray() else try { list(nativeQueue()) } catch (e: Throwable) { org.json.JSONArray() }
+
   fun rate(stars: Int) {
     if (loaded) try { nativeRate(stars.toLong()) } catch (e: Throwable) { }
+  }
+
+  /** The sign-in page's answer (Dropbox, OneDrive), to finish signing in. */
+  fun oauthRedirect(url: String) {
+    if (loaded) try { nativeOauthRedirect(url) } catch (e: Throwable) { }
   }
 
   fun setDriveToken(token: String, secs: Long) {

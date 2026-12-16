@@ -150,6 +150,7 @@ export default function App() {
     if (playerOpen) { setPlayerOpen(false); return true; }
     if (queueOpen) { setQueueOpen(false); return true; }
     if (soundOpen) { setSoundOpen(false); return true; }
+    if ((window as unknown as { esyncPageBack?: () => boolean }).esyncPageBack?.()) return true;
     if (page !== "library") { setPage("library"); return true; }
     return false;
   };
@@ -231,7 +232,7 @@ export default function App() {
       )}
       </Box>
       {isPhone && <NowPlayingScreen open={playerOpen} onClose={() => setPlayerOpen(false)} onQueue={() => { setPlayerOpen(false); setQueueOpen(true); }} />}
-      <QueueDrawer open={queueOpen} onClose={() => setQueueOpen(false)} />
+      <QueueDrawer open={queueOpen} onClose={() => setQueueOpen(false)} notify={notify} />
       <SoundDialog open={soundOpen} onClose={() => setSoundOpen(false)} />
       {settings && !settings.welcomed && <WelcomeDialog settings={settings} onDone={(s, dj) => { updateSettings(s); setPage(dj ? "dj" : "library"); }} />}
       </PlayerProvider>

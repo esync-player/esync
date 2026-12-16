@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Button } from "@mui/material";
 import { api } from "../api";
 import FolderField from "../components/FolderField";
-import { DriveFolder, DriveStatus, Settings } from "../api";
+import { CloudBrowse, CloudService, DriveFolder, DriveStatus, Settings } from "../api";
 import { AboutSection } from "../components/Updates";
 import { android, isPhone } from "../platform";
 import { usePlayer } from "../player/PlayerContext";
@@ -37,7 +37,7 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
       )}
 
       {isPhone && (
-        <Section title="Google Drive">
+        <Section title="Music in the cloud">
           <DriveSection onLibraryMoved={() => api.getSettings().then(onChange)} />
         </Section>
       )}
@@ -58,7 +58,7 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
       <Section title="Phone app">
         <Toggle label="Share with eSync on my phone" checked={settings.share_with_phone ?? false} onChange={(v) => set("share_with_phone", v)} />
         <Typography variant="body2" color="text.secondary">
-          For a library folder that Google Drive backs up: eSync leaves your ratings, play counts and song details in a small
+          For a library folder that Google Drive, Dropbox, OneDrive or Nextcloud backs up: eSync leaves your ratings, play counts and song details in a small
           ".esync" folder inside it, and brings back what you rated and played on the phone.
         </Typography>
       </Section>
@@ -215,7 +215,19 @@ function MusicAccess() {
   );
 }
 
-/** Phone: play the music folder on Google Drive, streaming or downloaded, like a music service. */
+const SERVICES: { id: CloudService; name: string; hint?: string }[] = [
+  { id: "google", name: "Google Drive" },
+  { id: "dropbox", name: "Dropbox" },
+  { id: "onedrive", name: "OneDrive" },
+  { id: "webdav", name: "Nextcloud / WebDAV", hint: "Nextcloud, ownCloud, a home NAS (Synology, QNAP), pCloud, Koofr and other WebDAV servers" },
+];
+
+const openPage = (url: string) => {
+  if (android) android.openUrl(url);
+  else window.open(url, "_blank");
+};
+
+/** Phone: play the music folder kept on a cloud service (Google Drive, Dropbox, OneDrive, WebDAV), streaming or downloaded, like a music service. */
 function DriveSection({ onLibraryMoved }: { onLibraryMoved: () => void }) {
   const [st, setSt] = useState<DriveStatus | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -223,13 +235,18 @@ function DriveSection({ onLibraryMoved }: { onLibraryMoved: () => void }) {
   const [name, setName] = useState("Music");
   const [found, setFound] = useState<DriveFolder[] | null>(null);
   const [dl, setDl] = useState<{ done: number; total: number } | null>(null);
+  const [pick, setPick] = useState<CloudService | null>(null);
+  const [dav, setDav] = useState({ url: "", user: "", password: "" });
 
   const { setTracks } = usePlayer();
   const reload = () => api.libraryLoad().then(setTracks);
-  const refresh = () => api.driveStatus().then(setSt).catch(() => {});
+  const refresh = () => api.driveStatus().then((s) => {
+    setSt(s);
+    if (s.sign_in_error) setError(s.sign_in_error);
+  }).catch(() => {});
   useEffect(() => {
     refresh();
-    const t = setInterval(refresh, 4000);
+    const t = setInterval(refresh, 3000);
     const u1 = api.onDriveSync((p) => setBusy(`${p.step}… (${p.songs.toLocaleString()} songs)`));
     const u2 = api.onDriveProgress((p) => {
       setDl(p.total > 0 && p.done < p.total ? p : null);
@@ -244,32 +261,95 @@ function DriveSection({ onLibraryMoved }: { onLibraryMoved: () => void }) {
     try { await f(); } catch (e) { setError(String(e)); } finally { setBusy(null); refresh(); }
   };
 
-  // Signed in and no folder yet: look for "Music" right away.
+  // Signed in to Google Drive and no folder yet: look for "Music" right away.
   const autoFound = useRef(false);
   useEffect(() => {
-    if (!st?.signed_in || st.enabled || found || autoFound.current) return;
+    if (!st?.signed_in || st.enabled || st.service !== "google" || found || autoFound.current) return;
     autoFound.current = true;
     run("Looking on Drive…", async () => setFound(await api.driveFindFolders(name)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [st?.signed_in, st?.enabled]);
+  }, [st?.signed_in, st?.enabled, st?.service]);
 
   if (!st) return null;
-  const signIn = () => {
-    setError(null);
-    android?.driveSignIn?.();
-    setTimeout(() => { const e = android?.driveError?.(); if (e) setError(e); }, 8000);
-  };
+  const service = pick ?? st.service;
+  const serviceName = SERVICES.find((x) => x.id === service)?.name ?? st.service_name;
+
+  const signIn = (k: CloudService) => run("", async () => {
+    const url = await api.cloudSignIn(k);
+    if (k === "google") {
+      android?.driveSignIn?.();
+      setTimeout(() => { const e = android?.driveError?.(); if (e) setError(e); }, 8000);
+    } else if (url) {
+      openPage(url);
+    }
+    setPick(null);
+  });
+
+  const useFolder = (id: string, folderName: string) => run(`Reading your music on ${serviceName}…`, async () => {
+    await api.driveUseFolder(id, folderName);
+    onLibraryMoved();
+    await api.driveSync();
+    await reload();
+  });
+
+  const choosing = !st.signed_in && !st.enabled || pick !== null;
 
   return (
     <Stack spacing={1.5}>
       <Typography variant="body2" color="text.secondary">
-        Play the music folder you keep on Google Drive. Songs stream when you play them and stay on the phone for next time.
-        Pick albums or playlists to download for when you're offline. Ratings, plays and likes travel to eSync on your computer through Drive.
+        Play the music folder you keep in the cloud. Songs stream when you play them and stay on the phone for next time.
+        Pick albums or playlists to download for when you're offline. Ratings, plays and likes travel to eSync on your computer through the same folder.
       </Typography>
-      {!st.signed_in && (
-        <Button variant="contained" onClick={signIn} sx={{ alignSelf: "flex-start" }}>Sign in with Google</Button>
+
+      {choosing && (
+        <Stack spacing={1}>
+          <Typography variant="body2">Where is your music?</Typography>
+          <ToggleButtonGroup exclusive size="small" value={service} onChange={(_, v) => v && setPick(v)} sx={{ flexWrap: "wrap" }}>
+            {/* Services this copy of eSync can't sign in to (no app key built in) aren't offered. */}
+            {SERVICES.filter((x) => st.available.includes(x.id)).map((x) => (
+              <ToggleButton key={x.id} value={x.id} sx={{ textTransform: "none", px: 1.5 }}>{x.name}</ToggleButton>
+            ))}
+          </ToggleButtonGroup>
+          {SERVICES.find((x) => x.id === service)?.hint && <Typography variant="body2" color="text.secondary">{SERVICES.find((x) => x.id === service)?.hint}.</Typography>}
+          {service !== "webdav" && (
+            <Button variant="contained" disabled={!!busy || !st.available.includes(service)} onClick={() => signIn(service)} sx={{ alignSelf: "flex-start" }}>
+              Sign in with {serviceName}
+            </Button>
+          )}
+          {service !== "webdav" && service !== "google" && (
+            <Typography variant="body2" color="text.secondary">
+              {st.signing_in ? `Finish signing in to ${serviceName} in the browser, then come back here.` : `${serviceName}'s sign-in page opens in your browser.`}
+            </Typography>
+          )}
+          {service === "webdav" && (
+            <Stack spacing={1}>
+              <TextField size="small" label="Server address" placeholder="https://cloud.example.com/remote.php/dav/files/you/" value={dav.url}
+                onChange={(e) => setDav({ ...dav, url: e.target.value })} inputProps={{ autoCapitalize: "none", autoCorrect: "off" }}
+                helperText="Nextcloud shows it under Files › Settings › WebDAV." />
+              <TextField size="small" label="User name" value={dav.user} onChange={(e) => setDav({ ...dav, user: e.target.value })} inputProps={{ autoCapitalize: "none", autoCorrect: "off" }} />
+              <TextField size="small" label="Password" type="password" value={dav.password} onChange={(e) => setDav({ ...dav, password: e.target.value })}
+                helperText="On Nextcloud, make an app password under Settings › Security." />
+              <Button variant="contained" sx={{ alignSelf: "flex-start" }} disabled={!!busy || !dav.url.trim() || !dav.user.trim()}
+                onClick={() => run("Connecting…", async () => { await api.cloudWebdav(dav.url, dav.user, dav.password); setPick(null); })}>
+                Connect
+              </Button>
+            </Stack>
+          )}
+          {pick !== null && st.signed_in && <Button color="inherit" sx={{ alignSelf: "flex-start" }} onClick={() => setPick(null)}>Cancel</Button>}
+        </Stack>
       )}
-      {st.signed_in && !st.enabled && (
+
+      {!choosing && !st.signed_in && st.enabled && (
+        <Button variant="contained" onClick={() => signIn(st.service)} sx={{ alignSelf: "flex-start" }}>Sign in with {st.service_name}</Button>
+      )}
+
+      {!choosing && st.signed_in && (
+        <Typography variant="body2">
+          Using <b>{SERVICES.find((x) => x.id === st.service)?.name}</b>{st.who ? ` (${st.who})` : ""}.
+        </Typography>
+      )}
+
+      {!choosing && st.signed_in && !st.enabled && st.service === "google" && (
         <Stack spacing={1}>
           <Stack direction="row" spacing={1}>
             <TextField size="small" label="Music folder on Drive" value={name} onChange={(e) => setName(e.target.value)} sx={{ flex: 1 }} />
@@ -280,12 +360,7 @@ function DriveSection({ onLibraryMoved }: { onLibraryMoved: () => void }) {
           {found && found.length > 0 && <Typography variant="body2">Pick your music library. The first one, with the most artist folders, is most likely it.</Typography>}
           {found?.map((f, i) => (
             <Button key={f.id} variant="outlined" sx={{ justifyContent: "flex-start", textTransform: "none" }} disabled={!!busy}
-              onClick={() => run("Reading your music on Google Drive…", async () => {
-                await api.driveUseFolder(f.id, f.name);
-                onLibraryMoved();
-                await api.driveSync();
-                await reload();
-              })}>
+              onClick={() => useFolder(f.id, f.name)}>
               <Box sx={{ textAlign: "left" }}>
                 <Box>{f.name}{i === 0 && f.subfolders > 0 ? "  ★ most likely" : ""}</Box>
                 <Typography variant="body2" color="text.secondary">{f.place} · {f.subfolders.toLocaleString()} folders inside</Typography>
@@ -294,10 +369,15 @@ function DriveSection({ onLibraryMoved }: { onLibraryMoved: () => void }) {
           ))}
         </Stack>
       )}
-      {st.enabled && (
+
+      {!choosing && st.signed_in && !st.enabled && st.service !== "google" && (
+        <FolderBrowser serviceName={st.service_name} busy={!!busy} onPick={useFolder} onError={setError} />
+      )}
+
+      {!choosing && st.enabled && (
         <Stack spacing={1}>
           <Typography variant="body2">
-            <b>{st.folder || "Drive folder"}</b>: {st.songs.toLocaleString()} songs, {st.on_phone.toLocaleString()} on this phone
+            <b>{st.folder || "Music folder"}</b>: {st.songs.toLocaleString()} songs, {st.on_phone.toLocaleString()} on this phone
             ({st.used_gb.toFixed(1)} of {st.cache_gb} GB), {st.downloads.toLocaleString()} kept for offline.
           </Typography>
           <Typography variant="body2" color="text.secondary">
@@ -310,7 +390,7 @@ function DriveSection({ onLibraryMoved }: { onLibraryMoved: () => void }) {
             {[2, 5, 10, 20, 50, 100, 200].map((g) => <MenuItem key={g} value={g}>{g} GB</MenuItem>)}
           </TextField>
           <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-            <Button variant="outlined" disabled={!!busy || !st.signed_in} onClick={() => run("Checking Drive…", async () => {
+            <Button variant="outlined" disabled={!!busy || !st.signed_in} onClick={() => run(`Checking ${st.service_name}…`, async () => {
               await api.driveSync();
               await reload();
             })}>Check for new music</Button>
@@ -322,8 +402,72 @@ function DriveSection({ onLibraryMoved }: { onLibraryMoved: () => void }) {
           </Stack>
         </Stack>
       )}
+
+      {!choosing && (st.signed_in || st.enabled) && (
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+          <Button size="small" color="inherit" disabled={!!busy} onClick={() => { setPick(st.service); setFound(null); autoFound.current = false; }}>Use another service</Button>
+          {st.service !== "google" && (
+            <Button size="small" color="inherit" disabled={!!busy} onClick={() => run("", async () => {
+              await api.cloudSignOut();
+              onLibraryMoved();
+              await reload();
+            })}>Sign out</Button>
+          )}
+        </Stack>
+      )}
+
       {busy && <Typography variant="body2" color="text.secondary">{busy}</Typography>}
       {error && <Alert severity="error">{error}</Alert>}
+    </Stack>
+  );
+}
+
+/** Browse folders on Dropbox, OneDrive or a WebDAV server to pick the music folder. */
+function FolderBrowser({ serviceName, busy, onPick, onError }: {
+  serviceName: string;
+  busy: boolean;
+  onPick: (id: string, name: string) => void;
+  onError: (e: string) => void;
+}) {
+  // The folders opened so far, top first.
+  const [trail, setTrail] = useState<{ id: string | null; name: string }[]>([{ id: null, name: serviceName }]);
+  const [here, setHere] = useState<CloudBrowse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const at = trail[trail.length - 1];
+
+  useEffect(() => {
+    setLoading(true);
+    setHere(null);
+    api.cloudBrowse(at.id).then(setHere).catch((e) => onError(String(e))).finally(() => setLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [at.id]);
+
+  return (
+    <Stack spacing={1}>
+      <Typography variant="body2">Next: open your music folder (the one {serviceName} copies from your computer), then choose "Use this folder".</Typography>
+      <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap alignItems="center">
+        {trail.map((t, i) => (
+          <Box key={i} component="span" sx={{ display: "inline-flex", alignItems: "center" }}>
+            {i > 0 && <Typography component="span" color="text.secondary" sx={{ mx: 0.5 }}>›</Typography>}
+            <Button size="small" sx={{ textTransform: "none", minWidth: 0 }} disabled={i === trail.length - 1} onClick={() => setTrail(trail.slice(0, i + 1))}>{t.name}</Button>
+          </Box>
+        ))}
+      </Stack>
+      {here && trail.length > 1 && (
+        <Button variant="contained" disabled={busy} sx={{ alignSelf: "flex-start" }} onClick={() => onPick(here.id, at.name)}>
+          Use this folder ({here.folders.length.toLocaleString()} folders inside)
+        </Button>
+      )}
+      {loading && <Typography variant="body2" color="text.secondary">Opening…</Typography>}
+      {here && here.folders.length === 0 && <Typography variant="body2" color="text.secondary">No folders in here.</Typography>}
+      <Stack spacing={0.5}>
+        {here?.folders.map((f) => (
+          <Button key={f.id} variant="outlined" sx={{ justifyContent: "flex-start", textTransform: "none" }} disabled={busy}
+            onClick={() => setTrail([...trail, { id: f.id, name: f.name }])}>
+            {f.name}
+          </Button>
+        ))}
+      </Stack>
     </Stack>
   );
 }

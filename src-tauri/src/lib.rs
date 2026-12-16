@@ -34,6 +34,7 @@ mod cloud;
 mod dirs;
 mod dj;
 mod drive;
+mod remote;
 mod heal;
 mod news;
 mod pc_shows;
@@ -975,6 +976,10 @@ pub fn run() {
             drive::drive_set_cache,
             drive::drive_download,
             drive::drive_on_phone,
+            drive::cloud_browse,
+            drive::cloud_sign_in,
+            drive::cloud_webdav,
+            drive::cloud_sign_out,
             detect_devices,
             probe_device,
             winamp_running,
@@ -1053,6 +1058,8 @@ pub fn run() {
             podcasts::podcast_play,
             podcasts::podcast_cover,
             podcasts::podcast_play_latest,
+            podcasts::podcast_enqueue,
+            podcasts::podcast_move_show,
             podcasts::podcast_download,
             podcasts::podcast_mark,
             podcasts::podcast_add,
@@ -1073,9 +1080,11 @@ pub fn run() {
             voice::voice_builtin_names,
             voice::voice_try_name,
             player::player_status,
+            player::track_info,
             player::player_queue,
             player::player_play,
             player::player_enqueue,
+            player::player_move,
             player::player_command,
             player::player_set_settings,
             player::player_sleep,

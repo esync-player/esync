@@ -118,6 +118,8 @@ class PlaybackService : MediaBrowserServiceCompat() {
         override fun onSkipToPrevious() = command("prev")
         override fun onStop() = EsyncNative.send("pause")
         override fun onSeekTo(pos: Long) = EsyncNative.send("seek", pos)
+        // A song picked from "Up next" on the lock screen or in the car.
+        override fun onSkipToQueueItem(id: Long) = EsyncNative.send("jumpid", id)
         override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
           val id = mediaId ?: return
           background { report(EsyncNative.playItem(id)) }
@@ -133,6 +135,8 @@ class PlaybackService : MediaBrowserServiceCompat() {
         override fun onCustomAction(action: String?, extras: Bundle?) {
           // The star on the lock screen and notification: five stars, or clear them.
           if (action == ACTION_STAR) background { EsyncNative.rate(if (lastRating >= 5) 0 else 5) }
+          // "Rate": the star slider card (Android's media controls have no long press).
+          if (action == ACTION_RATE) openRating()
         }
       })
       setSessionActivity(openApp())
@@ -151,8 +155,16 @@ class PlaybackService : MediaBrowserServiceCompat() {
     Thread({
       var seen = 0L
       var coverRel: String? = null
+      var queueKey = ""
       while (alive) {
         val s = EsyncNative.status()
+        // "Up next" for the lock screen and the car, when the queue or the song changes.
+        val qk = "${s.optLong("queueVersion", -1)}:${s.optLong("item", -1)}"
+        if (qk != queueKey) {
+          queueKey = qk
+          val items = queueItems(EsyncNative.queue())
+          handler.post { session.setQueue(items); session.setQueueTitle("Up next") }
+        }
         val rel = s.optString("rel", "")
         if (rel != coverRel) {
           coverRel = rel
@@ -169,6 +181,16 @@ class PlaybackService : MediaBrowserServiceCompat() {
   }
 
   private fun background(f: () -> Unit) = Thread(f, "esync-command").start()
+
+  private fun queueItems(a: JSONArray): List<MediaSessionCompat.QueueItem> = (0 until a.length()).map { i ->
+    val o = a.getJSONObject(i)
+    val d = MediaDescriptionCompat.Builder()
+      .setMediaId("queue:${o.optLong("id")}")
+      .setTitle(o.optString("title"))
+      .setSubtitle(o.optString("artist"))
+      .build()
+    MediaSessionCompat.QueueItem(d, o.optLong("id"))
+  }
 
   /** Play/next/prev may need the service in the foreground first (car, Bluetooth). */
   private fun command(cmd: String) {
@@ -308,12 +330,20 @@ class PlaybackService : MediaBrowserServiceCompat() {
           PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or PlaybackStateCompat.ACTION_PLAY_PAUSE or
             PlaybackStateCompat.ACTION_SKIP_TO_NEXT or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
             PlaybackStateCompat.ACTION_SEEK_TO or PlaybackStateCompat.ACTION_STOP or PlaybackStateCompat.ACTION_SET_RATING or
-            PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID or PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH
+            PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID or PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH or
+            PlaybackStateCompat.ACTION_SKIP_TO_QUEUE_ITEM
         )
+        .setActiveQueueItemId(s.optLong("item", MediaSessionCompat.QueueItem.UNKNOWN_ID.toLong()))
         .addCustomAction(
           PlaybackStateCompat.CustomAction.Builder(ACTION_STAR, if (rating >= 5) "Clear stars" else "Five stars",
             if (rating >= 5) R.drawable.ic_star else R.drawable.ic_star_outline).build()
         )
+        .apply {
+          // Not in the car: the slider opens on the phone's screen.
+          if (!inCar()) addCustomAction(
+            PlaybackStateCompat.CustomAction.Builder(ACTION_RATE, if (rating > 0) "Rate ($rating)" else "Rate", R.drawable.ic_star_half).build()
+          )
+        }
         .setState(
           when (state) { "playing" -> PlaybackStateCompat.STATE_PLAYING; "paused" -> PlaybackStateCompat.STATE_PAUSED; else -> PlaybackStateCompat.STATE_STOPPED },
           s.optLong("position"), if (playing) 1f else 0f
@@ -337,6 +367,47 @@ class PlaybackService : MediaBrowserServiceCompat() {
     // (Android Auto keeps the browser part going while it's connected.)
     if (started && !playing && !force && (state == "stopped" || System.currentTimeMillis() - pausedSince > 10 * 60 * 1000)) {
       leaveForeground()
+    }
+  }
+
+  private fun inCar(): Boolean =
+    (getSystemService(Context.UI_MODE_SERVICE) as android.app.UiModeManager).currentModeType == android.content.res.Configuration.UI_MODE_TYPE_CAR
+
+  private fun ratingIntent(): PendingIntent = PendingIntent.getActivity(
+    this, 8, Intent(this, RatingActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+  )
+
+  /**
+   * Open the star slider. Android may not let a background app open a
+   * screen from a media-control tap; if the card hasn't appeared after a
+   * second, a notification offers it instead (tapping that always works).
+   */
+  private fun openRating() {
+    val before = RatingActivity.shown
+    handler.post {
+      try {
+        startActivity(Intent(this, RatingActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+      } catch (e: Exception) {
+        // Shown below instead.
+      }
+      handler.postDelayed({
+        if (RatingActivity.shown == before) {
+          val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+          if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(RATE_CHANNEL, "Rate the song", NotificationManager.IMPORTANCE_HIGH))
+          nm.notify(RATE_ID, NotificationCompat.Builder(this, RATE_CHANNEL)
+            .setSmallIcon(R.drawable.ic_star_half)
+            .setColor(0xFFE1062C.toInt())
+            .setContentTitle("Rate this song")
+            .setContentText(latest.optString("title"))
+            .setContentIntent(ratingIntent())
+            .setAutoCancel(true)
+            .setTimeoutAfter(30_000)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build())
+        }
+      }, 1000)
     }
   }
 
@@ -367,6 +438,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
       )
       .addAction(action(android.R.drawable.ic_media_next, "Next", PlaybackStateCompat.ACTION_SKIP_TO_NEXT))
       .addAction(star)
+      .addAction(NotificationCompat.Action(R.drawable.ic_star_half, "Rate", ratingIntent()))
       .setStyle(androidx.media.app.NotificationCompat.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1, 2))
       .build()
     if (!foreground) {
@@ -438,6 +510,9 @@ class PlaybackService : MediaBrowserServiceCompat() {
     private const val CHANNEL = "playback"
     private const val ID = 1
     const val ACTION_STAR = "dev.rbsync.app.STAR"
+    const val ACTION_RATE = "dev.rbsync.app.RATE"
+    private const val RATE_CHANNEL = "rate"
+    private const val RATE_ID = 2
 
     fun start(ctx: Context) {
       try {

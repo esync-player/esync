@@ -2,7 +2,7 @@ import { isPhone } from "../platform";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, ListItemIcon, Menu, MenuItem, Stack,
-  TextField, Typography,
+  TextField, Tooltip, Typography,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import ArrowDownwardIcon from "@mui/icons-material/ArrowDownward";
@@ -15,6 +15,7 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import QueueMusicIcon from "@mui/icons-material/QueueMusic";
 import QueuePlayNextIcon from "@mui/icons-material/QueuePlayNext";
+import AddToQueueIcon from "@mui/icons-material/AddToQueue";
 import RemoveCircleOutlineIcon from "@mui/icons-material/RemoveCircleOutline";
 import ShuffleIcon from "@mui/icons-material/Shuffle";
 import { api, formatTime, PlaylistInfo, PlaylistItem, Preview, Settings, SmartDef, SmartView, Track } from "../api";
@@ -310,7 +311,13 @@ export default function PlaylistsPage({ preview, goToSync, notify }: {
                   onClick={() => player.play(playable(all), 0)}>Play</Button>
               )}
               <IconButton aria-label="Shuffle" disabled={!playable(all).length}
-                onClick={() => { const r = playable(all); player.play(r.sort(() => Math.random() - 0.5), 0); }}><ShuffleIcon /></IconButton>
+                onClick={() => player.play(playable(all), null)}><ShuffleIcon /></IconButton>
+              <Tooltip title="Add to queue">
+                <span>
+                  <IconButton aria-label="Add to queue" disabled={!playable(all).length}
+                    onClick={() => { const r = playable(all); player.enqueue(r, "end").then(() => notify(`Added ${r.length.toLocaleString()} ${r.length === 1 ? "song" : "songs"} to the queue`, "success")); }}><AddToQueueIcon /></IconButton>
+                </span>
+              </Tooltip>
               {offline.enabled && (() => {
                 const rels = playable(all);
                 const kept = rels.length > 0 && rels.every((r) => offline.kept.has(r));
@@ -404,8 +411,11 @@ export default function PlaylistsPage({ preview, goToSync, notify }: {
         <MenuItem onClick={() => { player.play(playable(sel), 0); setMenu(null); }} disabled={!playable(sel).length}>
           <ListItemIcon><PlayArrowIcon fontSize="small" /></ListItemIcon>Play
         </MenuItem>
-        <MenuItem onClick={() => { player.enqueue(playable(sel), true); setMenu(null); }} disabled={!playable(sel).length}>
+        <MenuItem onClick={() => { player.enqueue(playable(sel), "next"); setMenu(null); }} disabled={!playable(sel).length}>
           <ListItemIcon><QueuePlayNextIcon fontSize="small" /></ListItemIcon>Play next
+        </MenuItem>
+        <MenuItem onClick={() => { player.enqueue(playable(sel), "end"); setMenu(null); }} disabled={!playable(sel).length}>
+          <ListItemIcon><AddToQueueIcon fontSize="small" /></ListItemIcon>Add to queue
         </MenuItem>
         {!isSmart && <MenuItem onClick={() => { moveTo(sel, 0); setMenu(null); }}>
           <ListItemIcon><ArrowUpwardIcon fontSize="small" /></ListItemIcon>Move to top

@@ -12,6 +12,7 @@ pub mod dj_news;
 pub mod dj_voice;
 pub mod eject;
 pub mod error;
+pub mod filler;
 pub mod flacout;
 pub mod fatname;
 pub mod firmware;

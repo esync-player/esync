@@ -1,11 +1,9 @@
 #![cfg_attr(desktop, allow(dead_code))]
-//! Google Drive for eSync on the phone: the music library streams from the
-//! Drive copy of the PC's music folder, and songs can be downloaded to the
+//! Cloud music for eSync on the phone: the music library streams from the
+//! cloud copy of the PC's music folder (Google Drive, Dropbox, OneDrive or a
+//! WebDAV server, see `remote`), and songs can be downloaded to the
 //! phone to play offline (like a streaming app's downloads).
 //!
-//! - Sign-in happens on the Android side (Google Play services); it hands
-//!   eSync a short-lived access token through `set_token`, and gives a new
-//!   one whenever `needs_token` says so.
 //! - The phone keeps a mirror folder (`drive-music` in its data folder)
 //!   laid out like the PC's library. A song is played from there; one that
 //!   isn't there yet is downloaded into it while it plays (the player reads
@@ -21,20 +19,18 @@ use crate::player::{abs, library_db, load_ratings, rel_of, PlayerState};
 use crate::{err, load_settings, CmdResult};
 use rbsync_core::library::{LibraryDb, Track};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-const API: &str = "https://www.googleapis.com/drive/v3";
-const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3";
-const FOLDER: &str = "application/vnd.google-apps.folder";
-/// The folder inside the music folder where the PC and the phone swap notes.
-pub const SHARE_DIR: &str = ".esync";
+use crate::remote::{self, Backend, Entry, FolderChoice, Index, Kind};
+#[allow(unused_imports)]
+pub use crate::remote::gdrive::{needs_token, set_token};
+pub use crate::remote::SHARE_DIR;
 pub const PC_DB: &str = "pc-library.db";
 pub const PHONE_DB: &str = "phone-library.db";
 
@@ -95,194 +91,7 @@ pub fn mirror_root(app: &AppHandle) -> CmdResult<PathBuf> {
     Ok(data_dir(app)?.join("drive-music"))
 }
 
-// --------------------------------------------------------------------- token
-
-struct Token {
-    value: String,
-    until: Instant,
-}
-
-static TOKEN: Mutex<Option<Token>> = Mutex::new(None);
-static TOKEN_CV: Condvar = Condvar::new();
-static NEED_TOKEN: AtomicBool = AtomicBool::new(false);
-
-/// From the Android side: a fresh access token, good for `secs` seconds.
-pub fn set_token(value: String, secs: u64) {
-    let until = Instant::now() + Duration::from_secs(secs.saturating_sub(120).max(60));
-    *TOKEN.lock().unwrap() = Some(Token { value, until });
-    NEED_TOKEN.store(false, Ordering::SeqCst);
-    TOKEN_CV.notify_all();
-}
-
-/// The Android side asks for a new token when this is true.
-pub fn needs_token() -> bool {
-    NEED_TOKEN.load(Ordering::SeqCst)
-}
-
-fn forget_token() {
-    *TOKEN.lock().unwrap() = None;
-}
-
-fn token() -> Result<String, String> {
-    let mut t = TOKEN.lock().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(tok) = t.as_ref().filter(|t| t.until > Instant::now()) {
-            return Ok(tok.value.clone());
-        }
-        NEED_TOKEN.store(true, Ordering::SeqCst);
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err("eSync isn't signed in to Google Drive. Open eSync and sign in under Settings.".into());
-        }
-        t = TOKEN_CV.wait_timeout(t, left).unwrap().0;
-    }
-}
-
-pub fn signed_in() -> bool {
-    TOKEN.lock().unwrap().as_ref().is_some_and(|t| t.until > Instant::now())
-}
-
-// ---------------------------------------------------------------------- http
-
-fn call(method: &str, url: &str, body: Option<(&str, &[u8])>, secs: u64) -> Result<ureq::Response, String> {
-    call_from(method, url, body, secs, None)
-}
-
-/// `from`: ask for the file from this byte on (HTTP Range).
-fn call_from(method: &str, url: &str, body: Option<(&str, &[u8])>, secs: u64, from: Option<u64>) -> Result<ureq::Response, String> {
-    for attempt in 0..2 {
-        let mut req = ureq::request(method, url).timeout(Duration::from_secs(secs)).set("Authorization", &format!("Bearer {}", token()?));
-        if let Some(n) = from {
-            req = req.set("Range", &format!("bytes={n}-"));
-        }
-        let res = match body {
-            Some((ctype, bytes)) => {
-                req = req.set("Content-Type", ctype);
-                req.send_bytes(bytes)
-            }
-            None => req.call(),
-        };
-        match res {
-            Ok(r) => return Ok(r),
-            // An expired token: get a new one and try once more.
-            Err(ureq::Error::Status(401, _)) if attempt == 0 => forget_token(),
-            Err(ureq::Error::Status(code, r)) => {
-                let msg = r.into_string().ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["error"]["message"].as_str().map(str::to_string)).unwrap_or_default();
-                return Err(format!("Google Drive refused ({code}). {msg}"));
-            }
-            Err(e) => return Err(format!("Couldn't reach Google Drive: {e}")),
-        }
-    }
-    Err("Google Drive didn't accept eSync's sign-in. Sign in again under Settings.".into())
-}
-
-fn get_json(url: &str) -> Result<Value, String> {
-    call("GET", url, None, 60)?.into_json().map_err(|e| e.to_string())
-}
-
-fn q(s: &str) -> String {
-    // Drive query strings quote with single quotes.
-    s.replace('\\', "\\\\").replace('\'', "\\'")
-}
-
-fn enc(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DFile {
-    id: String,
-    name: String,
-    mime_type: String,
-    #[serde(default)]
-    parents: Vec<String>,
-    #[serde(default)]
-    size: Option<String>,
-    #[serde(default)]
-    modified_time: Option<String>,
-}
-
-const FIELDS: &str = "nextPageToken,files(id,name,mimeType,parents,size,modifiedTime)";
-
-fn list(query: &str) -> Result<Vec<DFile>, String> {
-    let mut out = Vec::new();
-    let mut page = String::new();
-    loop {
-        let mut url = format!("{API}/files?pageSize=1000&fields={}&q={}&supportsAllDrives=true&includeItemsFromAllDrives=true", enc(FIELDS), enc(query));
-        if !page.is_empty() {
-            url.push_str(&format!("&pageToken={}", enc(&page)));
-        }
-        let v = get_json(&url)?;
-        if let Some(files) = v["files"].as_array() {
-            out.extend(files.iter().filter_map(|f| serde_json::from_value::<DFile>(f.clone()).ok()));
-        }
-        match v["nextPageToken"].as_str() {
-            Some(p) => page = p.to_string(),
-            None => return Ok(out),
-        }
-    }
-}
-
-/// Everything directly inside any of `parents`, a few dozen folders per request.
-fn children(parents: &[String]) -> Result<Vec<DFile>, String> {
-    let mut out = Vec::new();
-    for chunk in parents.chunks(40) {
-        let ors: Vec<String> = chunk.iter().map(|id| format!("'{}' in parents", q(id))).collect();
-        out.extend(list(&format!("({}) and trashed = false", ors.join(" or ")))?);
-    }
-    Ok(out)
-}
-
-fn unix(rfc3339: Option<&str>) -> i64 {
-    // "2026-12-12T15:04:52.927Z" -> seconds; days from civil date.
-    let Some(s) = rfc3339 else { return 0 };
-    let n = |a: usize, b: usize| s.get(a..b).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
-    let (y, m, d) = (n(0, 4), n(5, 7), n(8, 10));
-    let (hh, mm, ss) = (n(11, 13), n(14, 16), n(17, 19));
-    let y2 = if m <= 2 { y - 1 } else { y };
-    let era = y2.div_euclid(400);
-    let yoe = y2 - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
-    days * 86400 + hh * 3600 + mm * 60 + ss
-}
-
 // --------------------------------------------------------------------- index
-
-/// A song on Drive, by its path in the library.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Entry {
-    pub id: String,
-    pub size: u64,
-    pub mtime: i64,
-}
-
-#[derive(Default, Clone, Serialize, Deserialize)]
-struct Index {
-    songs: BTreeMap<String, Entry>,
-    /// The `.esync` folder, and the files in it by name.
-    share_id: Option<String>,
-    share_files: BTreeMap<String, Entry>,
-    /// Every folder of the library on Drive: id → path ("" = the top).
-    #[serde(default)]
-    folders: BTreeMap<String, String>,
-    /// Where Drive's change list left off; the next sync asks only for
-    /// what changed since.
-    #[serde(default)]
-    page_token: Option<String>,
-}
 
 static INDEX: Mutex<Option<Arc<Index>>> = Mutex::new(None);
 
@@ -297,108 +106,6 @@ fn index(app: &AppHandle) -> Arc<Index> {
         *g = Some(Arc::new(loaded));
     }
     g.clone().expect("set above")
-}
-
-/// Walk the music folder on Drive, a level at a time.
-fn read_index(root_id: &str, progress: &dyn Fn(usize)) -> Result<Index, String> {
-    let mut idx = Index::default();
-    // Changes from here on are picked up by the next sync.
-    idx.page_token = get_json(&format!("{API}/changes/startPageToken?supportsAllDrives=true")).ok().and_then(|v| v["startPageToken"].as_str().map(String::from));
-    let mut level: Vec<(String, String)> = vec![(root_id.to_string(), String::new())];
-    while !level.is_empty() {
-        for (id, rel) in &level {
-            idx.folders.insert(id.clone(), rel.clone());
-        }
-        let paths: HashMap<String, String> = level.iter().cloned().collect();
-        let ids: Vec<String> = level.iter().map(|(id, _)| id.clone()).collect();
-        let mut next = Vec::new();
-        for f in children(&ids)? {
-            let Some(parent) = f.parents.iter().find_map(|p| paths.get(p)) else { continue };
-            let rel = if parent.is_empty() { f.name.clone() } else { format!("{parent}/{}", f.name) };
-            let entry = || Entry { id: f.id.clone(), size: f.size.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0), mtime: unix(f.modified_time.as_deref()) };
-            if f.mime_type == FOLDER {
-                if parent.is_empty() && f.name == SHARE_DIR {
-                    idx.share_id = Some(f.id.clone());
-                    for g in children(std::slice::from_ref(&f.id))? {
-                        if g.mime_type != FOLDER {
-                            let e = Entry { id: g.id.clone(), size: g.size.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0), mtime: unix(g.modified_time.as_deref()) };
-                            idx.share_files.insert(g.name.clone(), e);
-                        }
-                    }
-                } else if !f.name.starts_with('.') {
-                    next.push((f.id.clone(), rel));
-                }
-            } else if rbsync_core::scan::is_audio(&f.name) {
-                idx.songs.insert(rel, entry());
-            }
-        }
-        progress(idx.songs.len());
-        level = next;
-    }
-    Ok(idx)
-}
-
-/// Catch up with what changed on Drive since the last sync, in a request or
-/// two. Returns None when a full walk is needed instead (a folder was added,
-/// moved, renamed or removed, or Drive forgot where we left off).
-fn apply_changes(old: &Index) -> Result<Option<Index>, String> {
-    let Some(mut token) = old.page_token.clone() else { return Ok(None) };
-    if old.folders.is_empty() {
-        return Ok(None);
-    }
-    let mut idx = old.clone();
-    let by_id: HashMap<String, String> = idx.songs.iter().map(|(rel, e)| (e.id.clone(), rel.clone())).collect();
-    let fields = "nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,parents,size,modifiedTime,trashed))";
-    loop {
-        let url = format!(
-            "{API}/changes?pageToken={}&pageSize=1000&includeRemoved=true&spaces=drive&supportsAllDrives=true&includeItemsFromAllDrives=true&fields={}",
-            enc(&token),
-            enc(fields)
-        );
-        let v = match get_json(&url) {
-            Ok(v) => v,
-            // An old token Drive no longer knows: walk everything again.
-            Err(e) if e.contains("(404)") || e.contains("(400)") => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        for c in v["changes"].as_array().into_iter().flatten() {
-            let id = c["fileId"].as_str().unwrap_or_default();
-            let f = &c["file"];
-            let gone = c["removed"].as_bool().unwrap_or(false) || f["trashed"].as_bool().unwrap_or(false);
-            if idx.folders.contains_key(id) || f["mimeType"].as_str() == Some(FOLDER) && f["parents"].as_array().into_iter().flatten().any(|p| p.as_str().is_some_and(|p| idx.folders.contains_key(p))) {
-                return Ok(None);
-            }
-            if let Some(rel) = by_id.get(id) {
-                idx.songs.remove(rel);
-            }
-            idx.share_files.retain(|_, e| e.id != id);
-            if gone {
-                continue;
-            }
-            let name = f["name"].as_str().unwrap_or_default();
-            let entry = Entry {
-                id: id.to_string(),
-                size: f["size"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
-                mtime: unix(f["modifiedTime"].as_str()),
-            };
-            for p in f["parents"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
-                if idx.share_id.as_deref() == Some(p) {
-                    idx.share_files.insert(name.to_string(), entry.clone());
-                } else if let Some(parent) = idx.folders.get(p) {
-                    if rbsync_core::scan::is_audio(name) {
-                        let rel = if parent.is_empty() { name.to_string() } else { format!("{parent}/{name}") };
-                        idx.songs.insert(rel, entry.clone());
-                    }
-                }
-            }
-        }
-        if let Some(next) = v["nextPageToken"].as_str() {
-            token = next.to_string();
-            continue;
-        }
-        idx.page_token = v["newStartPageToken"].as_str().map(String::from).or(Some(token));
-        return Ok(Some(idx));
-    }
 }
 
 /// Song details from the path alone, for songs the PC hasn't described:
@@ -447,7 +154,7 @@ fn part_path(path: &Path) -> PathBuf {
 
 /// Start downloading a song into the mirror (or join the download already
 /// running). Returns the download.
-fn start_download(path: &Path, e: &Entry) -> std::io::Result<Arc<Dl>> {
+fn start_download(b: Arc<dyn Backend>, path: &Path, e: &Entry) -> std::io::Result<Arc<Dl>> {
     let key = path.to_string_lossy().into_owned();
     let mut active = ACTIVE.lock().unwrap();
     let map = active.get_or_insert_with(HashMap::new);
@@ -468,8 +175,7 @@ fn start_download(path: &Path, e: &Entry) -> std::io::Result<Arc<Dl>> {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         dlog(&format!("drive: downloading {name} ({} KB)", d2.total / 1024));
         let res = (|| -> Result<(), String> {
-            let r = call("GET", &format!("{API}/files/{}?alt=media&supportsAllDrives=true", enc(&id)), None, 600)?;
-            let mut body = r.into_reader();
+            let mut body = b.open(&id, None)?;
             let mut buf = vec![0u8; 256 * 1024];
             loop {
                 let n = body.read(&mut buf).map_err(|e| format!("The download stopped: {e}"))?;
@@ -528,6 +234,7 @@ struct Growing {
     dl: Arc<Dl>,
     pos: u64,
     id: String,
+    b: Arc<dyn Backend>,
     /// A ranged read from Drive: where it is now, and the stream.
     side: Option<(u64, Box<dyn Read + Send + Sync>)>,
 }
@@ -538,9 +245,8 @@ const JUMP_AHEAD: u64 = 1 << 20;
 impl Growing {
     fn read_side(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.side.as_ref().is_none_or(|(at, _)| *at != self.pos) {
-            let url = format!("{API}/files/{}?alt=media&supportsAllDrives=true", enc(&self.id));
-            let r = call_from("GET", &url, None, 600, Some(self.pos)).map_err(std::io::Error::other)?;
-            self.side = Some((self.pos, Box::new(r.into_reader())));
+            let r = self.b.open(&self.id, Some(self.pos)).map_err(std::io::Error::other)?;
+            self.side = Some((self.pos, r));
         }
         let (at, r) = self.side.as_mut().expect("opened above");
         let n = r.read(buf)?;
@@ -588,7 +294,7 @@ impl Read for Growing {
                     st = g;
                     let (g, t) = self.dl.cv.wait_timeout(st, Duration::from_secs(45)).unwrap();
                     if t.timed_out() && g.1.is_none() && self.pos >= g.0 {
-                        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Google Drive stopped sending the song."));
+                        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{} stopped sending the song.", self.b.label())));
                     }
                     st = g;
                 }
@@ -631,12 +337,13 @@ pub fn install_opener(app: &AppHandle) {
             }
             return Ok(Box::new(std::fs::File::open(path)?));
         }
-        let not_found = || std::io::Error::new(std::io::ErrorKind::NotFound, "This song isn't on the phone or on Google Drive.");
+        let not_found = || std::io::Error::new(std::io::ErrorKind::NotFound, "This song isn't on the phone or in your cloud music folder.");
         let root = mirror_root(&app).map_err(|_| not_found())?;
         let rel = rel_of(&root, &path.to_string_lossy()).ok_or_else(not_found)?;
         let idx = index(&app);
         let e = idx.songs.get(&rel).ok_or_else(not_found)?;
-        let dl = start_download(path, e)?;
+        let b = remote::backend(&app);
+        let dl = start_download(b.clone(), path, e)?;
         let file = std::fs::File::open(part_path(path)).or_else(|_| std::fs::File::open(path))?;
         let app2 = app.clone();
         let dl2 = dl.clone();
@@ -645,7 +352,7 @@ pub fn install_opener(app: &AppHandle) {
                 trim_cache(&app2);
             }
         });
-        Ok(Box::new(Growing { file, dl, pos: 0, id: e.id.clone(), side: None }))
+        Ok(Box::new(Growing { file, dl, pos: 0, id: e.id.clone(), b, side: None }))
     }));
 }
 
@@ -723,7 +430,7 @@ fn download_pinned(app: &AppHandle) {
             let _ = app.emit("drive-progress", DownloadProgress { done: total - todo.len(), total, error: last_err.clone() });
             let Some(rel) = todo.first() else { break };
             let path = abs(&root, rel);
-            let res = start_download(&path, &idx.songs[rel]).map_err(|e| e.to_string()).and_then(|d| finish(&d));
+            let res = start_download(remote::backend(&app), &path, &idx.songs[rel]).map_err(|e| e.to_string()).and_then(|d| finish(&d));
             if let Err(e) = res {
                 last_err = Some(e);
                 // Offline or signed out: stop for now, the next sync tries again.
@@ -764,38 +471,28 @@ fn tmp_file(app: &AppHandle, name: &str) -> CmdResult<PathBuf> {
     Ok(d.join(name))
 }
 
-fn download_to(id: &str, to: &Path) -> Result<(), String> {
-    let r = call("GET", &format!("{API}/files/{}?alt=media&supportsAllDrives=true", enc(id)), None, 600)?;
+fn download_to(b: &dyn Backend, id: &str, to: &Path) -> Result<(), String> {
+    let mut r = b.open(id, None)?;
     let mut f = std::fs::File::create(to).map_err(|e| e.to_string())?;
-    std::io::copy(&mut r.into_reader(), &mut f).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-fn create_folder(parent: &str, name: &str) -> Result<String, String> {
-    let meta = serde_json::json!({ "name": name, "mimeType": FOLDER, "parents": [parent] }).to_string();
-    let v: Value = call("POST", &format!("{API}/files?supportsAllDrives=true&fields=id"), Some(("application/json", meta.as_bytes())), 60)?.into_json().map_err(|e| e.to_string())?;
-    v["id"].as_str().map(str::to_string).ok_or_else(|| "Google Drive didn't make the folder.".into())
-}
-
-/// Put a file in a Drive folder, replacing `existing` if given.
-fn upload(folder: &str, name: &str, existing: Option<&str>, bytes: &[u8]) -> Result<(), String> {
-    if let Some(id) = existing {
-        call("PATCH", &format!("{UPLOAD}/files/{}?uploadType=media&supportsAllDrives=true", enc(id)), Some(("application/octet-stream", bytes)), 600)?;
-        return Ok(());
-    }
-    let boundary = "esync-upload-boundary";
-    let meta = serde_json::json!({ "name": name, "parents": [folder] }).to_string();
-    let mut body = Vec::new();
-    body.extend(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
-    body.extend_from_slice(bytes);
-    body.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
-    call("POST", &format!("{UPLOAD}/files?uploadType=multipart&supportsAllDrives=true"), Some((&format!("multipart/related; boundary={boundary}"), &body)), 600)?;
+    std::io::copy(&mut r, &mut f).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 #[derive(Serialize)]
 pub struct DriveStatus {
     enabled: bool,
+    /// The service in use ("google", "dropbox", "onedrive", "webdav").
+    service: Kind,
+    /// Its name, to show ("Dropbox").
+    service_name: &'static str,
+    /// Services this copy of eSync can sign in to.
+    available: Vec<Kind>,
+    /// Who is signed in (an email address or server), when known.
+    who: String,
+    /// A browser sign-in is under way.
+    signing_in: bool,
+    /// How the last browser sign-in ended, when it failed.
+    sign_in_error: Option<String>,
     signed_in: bool,
     folder: String,
     songs: usize,
@@ -818,9 +515,20 @@ pub fn drive_status(app: AppHandle) -> DriveStatus {
         .as_ref()
         .map(|r| walkdir::WalkDir::new(r).into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file()).filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum())
         .unwrap_or(0);
+    let a = remote::account(&app);
+    let who = match a.kind {
+        Kind::Webdav => remote::webdav::split(&a.url).map(|(o, _)| format!("{} at {}", a.user, o.split("://").nth(1).unwrap_or(&o))).unwrap_or_default(),
+        _ => a.who.clone(),
+    };
     DriveStatus {
         enabled: s.enabled,
-        signed_in: signed_in(),
+        service: a.kind,
+        service_name: a.kind.label(),
+        available: [Kind::Google, Kind::Dropbox, Kind::Onedrive, Kind::Webdav].into_iter().filter(|k| k.available()).collect(),
+        who,
+        signing_in: remote::oauth::waiting(),
+        sign_in_error: remote::oauth::result().and_then(Result::err),
+        signed_in: remote::signed_in(&app),
         folder: s.root_name,
         songs: idx.songs.len(),
         on_phone: local_rels(&app).len(),
@@ -832,7 +540,7 @@ pub fn drive_status(app: AppHandle) -> DriveStatus {
     }
 }
 
-/// Bring the phone up to date with Drive: the song list, the PC's ratings,
+/// Bring the phone up to date with the cloud: the song list, the PC's ratings,
 /// plays and song details, and leave the phone's own for the PC.
 #[tauri::command]
 pub async fn drive_sync(app: AppHandle) -> CmdResult<DriveStatus> {
@@ -844,28 +552,30 @@ pub async fn drive_sync(app: AppHandle) -> CmdResult<DriveStatus> {
 #[derive(Serialize, Clone)]
 struct SyncProgress {
     songs: usize,
-    step: &'static str,
+    step: String,
 }
 
 pub fn sync_now(app: &AppHandle) -> CmdResult<()> {
     let mut s = load(app);
     if !s.enabled || s.root_id.is_empty() {
-        return Err("Choose your music folder on Google Drive in Settings first.".into());
+        return Err("Choose your music folder in Settings first.".into());
     }
+    let b = remote::backend(app);
     let a = app.clone();
     let old = index(app);
-    let quick = if old.songs.is_empty() { None } else { apply_changes(&old)? };
+    let quick = if old.songs.is_empty() || old.kind != b.kind() { None } else { b.changes(&old)? };
+    let label = b.label();
     let idx = match quick {
         Some(i) => i,
-        None => read_index(&s.root_id, &move |n| {
-            let _ = a.emit("drive-sync", SyncProgress { songs: n, step: "Reading your music on Google Drive" });
+        None => b.read_index(&s.root_id, &move |n| {
+            let _ = a.emit("drive-sync", SyncProgress { songs: n, step: format!("Reading your music on {label}") });
         })?,
     };
     std::fs::write(index_path(app)?, serde_json::to_string(&idx).map_err(err)?).map_err(err)?;
     let idx = Arc::new(idx);
     *INDEX.lock().unwrap() = Some(idx.clone());
 
-    let _ = app.emit("drive-sync", SyncProgress { songs: idx.songs.len(), step: "Bringing in your ratings and plays from the PC" });
+    let _ = app.emit("drive-sync", SyncProgress { songs: idx.songs.len(), step: "Bringing in your ratings and plays from the PC".into() });
     let mut db = library_db(app)?;
     // Song details: what we had, updated from the PC's copy when that
     // changed (it can be tens of MB, so only then).
@@ -874,7 +584,7 @@ pub fn sync_now(app: &AppHandle) -> CmdResult<()> {
     if let Some(e) = pc_new {
         s.pc_db_mtime = e.mtime;
         let tmp = tmp_file(app, PC_DB)?;
-        download_to(&e.id, &tmp)?;
+        download_to(&*b, &e.id, &tmp)?;
         let pc = LibraryDb::open(&tmp).map_err(err)?;
         db.merge_from(&pc).map_err(err)?;
         pc_tracks.extend(pc.load().map_err(err)?.into_iter().map(|t| (t.rel.to_lowercase(), t)));
@@ -886,18 +596,18 @@ pub fn sync_now(app: &AppHandle) -> CmdResult<()> {
     let tracks: Vec<Track> = idx.songs.iter().map(|(rel, e)| pc_tracks.remove(&rel.to_lowercase()).map(|t| Track { rel: rel.clone(), ..t }).unwrap_or_else(|| track_from_path(rel, e))).collect();
     db.replace_index(&tracks).map_err(err)?;
 
-    let _ = app.emit("drive-sync", SyncProgress { songs: idx.songs.len(), step: "Leaving the phone's ratings and plays for the PC" });
+    let _ = app.emit("drive-sync", SyncProgress { songs: idx.songs.len(), step: "Leaving the phone's ratings and plays for the PC".into() });
     let snap = tmp_file(app, PHONE_DB)?;
     db.snapshot_to(&snap).map_err(err)?;
     let bytes = std::fs::read(&snap).map_err(err)?;
     let _ = std::fs::remove_file(&snap);
     let share = match &idx.share_id {
         Some(id) => id.clone(),
-        None => create_folder(&s.root_id, SHARE_DIR)?,
+        None => b.create_folder(&s.root_id, SHARE_DIR)?,
     };
-    upload(&share, PHONE_DB, idx.share_files.get(PHONE_DB).map(|e| e.id.as_str()), &bytes)?;
-    let _ = app.emit("drive-sync", SyncProgress { songs: idx.songs.len(), step: "Bringing down the DJ's shows from the PC" });
-    if let Err(e) = fetch_pc_shows(app, &idx) {
+    b.upload(&share, PHONE_DB, idx.share_files.get(PHONE_DB).map(|e| e.id.as_str()), &bytes)?;
+    let _ = app.emit("drive-sync", SyncProgress { songs: idx.songs.len(), step: "Bringing down the DJ's shows from the PC".into() });
+    if let Err(e) = fetch_pc_shows(app, &*b, &idx) {
         dlog(&format!("drive: DJ shows from the PC: {e}"));
     }
 
@@ -913,13 +623,13 @@ pub fn sync_now(app: &AppHandle) -> CmdResult<()> {
 
 /// The DJ shows the PC recorded (see `pc_shows`): the newest few, with their
 /// spoken clips, so they play even offline.
-fn fetch_pc_shows(app: &AppHandle, idx: &Index) -> CmdResult<()> {
+fn fetch_pc_shows(app: &AppHandle, b: &dyn Backend, idx: &Index) -> CmdResult<()> {
     let dir = crate::pc_shows::local_dir(app)?;
     for name in crate::pc_shows::wanted(app, idx.share_files.keys().map(String::as_str)) {
         let path = dir.join(&name);
         if !path.is_file() {
             let tmp = dir.join(format!("{name}.partial"));
-            download_to(&idx.share_files[&name].id, &tmp)?;
+            download_to(b, &idx.share_files[&name].id, &tmp)?;
             std::fs::rename(&tmp, &path).map_err(err)?;
         }
         let show: crate::pc_shows::PcShow = serde_json::from_slice(&std::fs::read(&path).map_err(err)?).map_err(err)?;
@@ -931,7 +641,7 @@ fn fetch_pc_shows(app: &AppHandle, idx: &Index) -> CmdResult<()> {
             // Drive for desktop may not have carried it up yet: next time.
             let Some(e) = idx.share_files.get(&c.file) else { continue };
             let tmp = dir.join(format!("{}.partial", c.file));
-            download_to(&e.id, &tmp)?;
+            download_to(b, &e.id, &tmp)?;
             std::fs::rename(&tmp, &to).map_err(err)?;
         }
     }
@@ -941,56 +651,105 @@ fn fetch_pc_shows(app: &AppHandle, idx: &Index) -> CmdResult<()> {
 
 // ------------------------------------------------------------- set up/choose
 
-#[derive(Serialize)]
-pub struct FolderChoice {
-    id: String,
-    name: String,
-    /// Where it is, e.g. "My Drive" or "Computers › My PC".
-    place: String,
-    /// Folders directly inside it (most likely first).
-    subfolders: usize,
+/// Folders with this name, to pick the music folder (Google Drive).
+#[tauri::command]
+pub async fn drive_find_folders(app: AppHandle, name: String) -> CmdResult<Vec<FolderChoice>> {
+    tauri::async_runtime::spawn_blocking(move || remote::backend(&app).find_folders(&name)).await.map_err(err)?
 }
 
-/// Folders on Drive with this name, to pick the music folder.
+/// A folder's subfolders, to browse to the music folder (`id` None = the top).
+#[derive(Serialize)]
+pub struct Browse {
+    id: String,
+    folders: Vec<BrowseFolder>,
+    /// Songs directly in it (a hint that this is an album).
+    songs: usize,
+}
+
+#[derive(Serialize)]
+pub struct BrowseFolder {
+    id: String,
+    name: String,
+}
+
 #[tauri::command]
-pub async fn drive_find_folders(name: String) -> CmdResult<Vec<FolderChoice>> {
-    tauri::async_runtime::spawn_blocking(move || -> CmdResult<Vec<FolderChoice>> {
-        let found = list(&format!("name = '{}' and mimeType = '{FOLDER}' and trashed = false", q(name.trim())))?;
-        let mut names: HashMap<String, (String, Option<String>)> = HashMap::new();
-        let mut out = Vec::new();
-        for f in found.into_iter().take(20) {
-            let mut place = Vec::new();
-            let mut parent = f.parents.first().cloned();
-            for _ in 0..4 {
-                let Some(p) = parent.clone() else { break };
-                let entry = match names.get(&p) {
-                    Some(e) => e.clone(),
-                    None => {
-                        let v = get_json(&format!("{API}/files/{}?fields=name,parents&supportsAllDrives=true", enc(&p))).unwrap_or(Value::Null);
-                        let e = (v["name"].as_str().unwrap_or("").to_string(), v["parents"][0].as_str().map(str::to_string));
-                        names.insert(p.clone(), e.clone());
-                        e
-                    }
-                };
-                if !entry.0.is_empty() {
-                    place.push(entry.0.clone());
-                }
-                parent = entry.1;
-            }
-            place.reverse();
-            // How many folders it holds (artists, for a music library): the
-            // real library is the one with the most.
-            let subfolders = list(&format!("'{}' in parents and mimeType = '{FOLDER}' and trashed = false", q(&f.id))).map(|v| v.len()).unwrap_or(0);
-            out.push(FolderChoice { id: f.id, name: f.name, place: if place.is_empty() { "My Drive".into() } else { place.join(" › ") }, subfolders });
-        }
-        out.sort_by(|a, b| b.subfolders.cmp(&a.subfolders));
-        Ok(out)
+pub async fn cloud_browse(app: AppHandle, id: Option<String>) -> CmdResult<Browse> {
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<Browse> {
+        let b = remote::backend(&app);
+        let id = id.unwrap_or_else(|| b.top());
+        let items = b.list(&id)?;
+        let mut folders: Vec<BrowseFolder> = items.iter().filter(|i| i.folder && !i.name.starts_with('.')).map(|i| BrowseFolder { id: i.id.clone(), name: i.name.clone() }).collect();
+        folders.sort_by_key(|f| f.name.to_lowercase());
+        let songs = items.iter().filter(|i| !i.folder && rbsync_core::scan::is_audio(&i.name)).count();
+        Ok(Browse { id, folders, songs })
     })
     .await
     .map_err(err)?
 }
 
-/// Use this Drive folder as the music library (or `None` to go back to the
+/// Switch to a service. Google Drive signs in on the phone's side; Dropbox
+/// and OneDrive return their sign-in page to open in the browser.
+#[tauri::command]
+pub fn cloud_sign_in(app: AppHandle, service: Kind) -> CmdResult<Option<String>> {
+    if !service.available() {
+        return Err(format!("This copy of eSync can't sign in to {} yet.", service.label()));
+    }
+    let a = remote::account(&app);
+    if a.kind != service {
+        leave_service(&app)?;
+        remote::save_account(&app, &remote::Account { kind: service, ..Default::default() })?;
+    }
+    match service {
+        Kind::Dropbox => remote::oauth::begin(&app, &remote::dropbox::PROVIDER).map(Some),
+        Kind::Onedrive => remote::oauth::begin(&app, &remote::onedrive::PROVIDER).map(Some),
+        Kind::Google | Kind::Webdav => Ok(None),
+    }
+}
+
+/// Sign in to a WebDAV server: check the address and password work first.
+#[tauri::command]
+pub async fn cloud_webdav(app: AppHandle, url: String, user: String, password: String) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+        let (origin, _) = remote::webdav::split(&url)?;
+        let full = if url.trim().contains("://") { url.trim().to_string() } else { format!("https://{}", url.trim()) };
+        let acc = remote::Account { kind: Kind::Webdav, url: full, user: user.trim().to_string(), password, who: origin, ..Default::default() };
+        remote::webdav::WebDav::new(&acc).check()?;
+        if remote::account(&app).kind != Kind::Webdav {
+            leave_service(&app)?;
+        }
+        remote::save_account(&app, &acc)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Sign out of the service (songs already on the phone stay).
+#[tauri::command]
+pub fn cloud_sign_out(app: AppHandle) -> CmdResult<()> {
+    let kind = remote::account(&app).kind;
+    leave_service(&app)?;
+    remote::save_account(&app, &remote::Account { kind, ..Default::default() })
+}
+
+/// Stop using the current service's music folder (the phone goes back to
+/// its own Music folder) and forget its song list.
+fn leave_service(app: &AppHandle) -> CmdResult<()> {
+    *INDEX.lock().unwrap() = Some(Arc::new(Index::default()));
+    let _ = std::fs::remove_file(index_path(app)?);
+    let mut s = load(app);
+    if s.enabled {
+        s.enabled = false;
+        s.root_id.clear();
+        s.root_name.clear();
+        save(app, &s)?;
+        let mut settings = load_settings(app);
+        settings.library_root = "/storage/emulated/0/Music".into();
+        crate::save_settings_inner(app, &settings)?;
+    }
+    Ok(())
+}
+
+/// Use this cloud folder as the music library (or `None` to go back to the
 /// phone's own Music folder).
 #[tauri::command]
 pub async fn drive_use_folder(app: AppHandle, id: Option<String>, name: Option<String>) -> CmdResult<()> {
@@ -1087,7 +846,7 @@ fn prefetch(app: &AppHandle) {
         let Some(rel) = rel_of(&root, &next.path) else { continue };
         let idx = index(&app);
         if let Some(e) = idx.songs.get(&rel) {
-            let _ = start_download(&next_path, e);
+            let _ = start_download(remote::backend(&app), &next_path, e);
         }
     });
 }

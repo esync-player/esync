@@ -663,8 +663,20 @@ export interface PodcastsView {
   auto_download: boolean;
 }
 
+export type CloudService = "google" | "dropbox" | "onedrive" | "webdav";
+
 export interface DriveStatus {
   enabled: boolean;
+  /** The cloud service in use, and its name to show. */
+  service: CloudService;
+  service_name: string;
+  /** Services this copy of eSync can sign in to. */
+  available: CloudService[];
+  /** Who is signed in (email address, or user at server), when known. */
+  who: string;
+  /** A browser sign-in (Dropbox, OneDrive) is under way. */
+  signing_in: boolean;
+  sign_in_error: string | null;
   signed_in: boolean;
   folder: string;
   songs: number;
@@ -674,6 +686,12 @@ export interface DriveStatus {
   cache_gb: number;
   last_sync: number;
   pc_shared: boolean;
+}
+
+export interface CloudBrowse {
+  id: string;
+  folders: { id: string; name: string }[];
+  songs: number;
 }
 
 export interface DriveFolder {
@@ -701,6 +719,10 @@ export interface QueueView {
   current: number | null;
 }
 
+/** Where to add to the queue: at the end, after the current song, or now
+ * (then back to what was playing, where it stopped). */
+export type QueuePlace = "end" | "next" | "now";
+
 export type PlayerCommand = "toggle" | "play" | "pause" | "stop" | "next" | "prev" | "clear" | "seek" | "jump" | "remove";
 
 export const api = {
@@ -708,7 +730,10 @@ export const api = {
   podcastCover: (show: string) => invoke<string | null>("podcast_cover", { show }),
   podcastPlay: (show: string, guid: string) => invoke<void>("podcast_play", { show, guid }),
   /** The newest episode of each show not yet heard. Returns how many. */
-  podcastPlayLatest: () => invoke<number>("podcast_play_latest"),
+  podcastPlayLatest: (place: QueuePlace = "now") => invoke<number>("podcast_play_latest", { place }),
+  podcastEnqueue: (show: string, guid: string, place: QueuePlace) => invoke<void>("podcast_enqueue", { show, guid, place }),
+  /** Move a show up or down ("Play the news" follows this order). */
+  podcastMoveShow: (id: string, up: boolean) => invoke<void>("podcast_move_show", { id, up }),
   podcastDownload: (show: string, guid: string) => invoke<void>("podcast_download", { show, guid }),
   podcastMark: (show: string, guid: string, played: boolean) => invoke<void>("podcast_mark", { show, guid, played }),
   podcastAdd: (feed: string) => invoke<string>("podcast_add", { feed }),
@@ -736,6 +761,12 @@ export const api = {
   driveStatus: () => invoke<DriveStatus>("drive_status"),
   driveSync: () => invoke<DriveStatus>("drive_sync"),
   driveFindFolders: (name: string) => invoke<DriveFolder[]>("drive_find_folders", { name }),
+  /** A folder's subfolders on the cloud service (null = the top). */
+  cloudBrowse: (id: string | null) => invoke<CloudBrowse>("cloud_browse", { id }),
+  /** Switch to a service; Dropbox and OneDrive return their sign-in page to open. */
+  cloudSignIn: (service: CloudService) => invoke<string | null>("cloud_sign_in", { service }),
+  cloudWebdav: (url: string, user: string, password: string) => invoke<void>("cloud_webdav", { url, user, password }),
+  cloudSignOut: () => invoke<void>("cloud_sign_out"),
   driveUseFolder: (id: string | null, name: string | null) => invoke<void>("drive_use_folder", { id, name }),
   driveSetCache: (gb: number) => invoke<void>("drive_set_cache", { gb }),
   /** keep = true: keep these songs on the phone; false: let them go. Returns how many are waiting to download. */
@@ -828,6 +859,7 @@ export const api = {
   movesHistory: () => invoke<EditBatch[]>("moves_history"),
   movesUndo: (batch: number) => invoke<MoveResult>("moves_undo", { batch }),
   playerStatus: () => invoke<PlayerStatus>("player_status"),
+  trackInfo: (rel: string) => invoke<Track | null>("track_info", { rel }),
   playerQueue: () => invoke<QueueView>("player_queue"),
   onPlayerStatus: (cb: (s: PlayerStatus) => void): Promise<UnlistenFn> =>
     listen<PlayerStatus>("player-status", (e) => cb(e.payload)),
@@ -836,8 +868,11 @@ export const api = {
     listen<{ rels: string[]; stars: number }>("ratings-changed", (e) => cb(e.payload)),
   onPlayerQueue: (cb: (q: QueueView) => void): Promise<UnlistenFn> =>
     listen<QueueView>("player-queue", (e) => cb(e.payload)),
-  play: (rels: string[], start: number) => invoke<void>("player_play", { rels, start }),
-  enqueue: (rels: string[], next: boolean) => invoke<void>("player_enqueue", { rels, next }),
+  /** `start` null shuffles the songs, leaving out intros, outros, skits and silence. */
+  play: (rels: string[], start: number | null) => invoke<void>("player_play", { rels, start }),
+  enqueue: (rels: string[], place: QueuePlace) => invoke<void>("player_enqueue", { rels, place }),
+  /** Move a queue entry between play positions. */
+  playerMove: (from: number, to: number) => invoke<void>("player_move", { from, to }),
   playerCommand: (cmd: PlayerCommand, arg?: number) => invoke<void>("player_command", { cmd, arg: arg ?? null }),
   setPlayerSettings: (settings: PlayerSettings) => invoke<void>("player_set_settings", { settings }),
   trackArt: (rel: string, size?: number) => invoke<string | null>("track_art", { rel, size: size ?? null }),

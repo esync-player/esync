@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, InputAdornment, LinearProgress, List, ListItem, ListItemIcon,
-  ListItemText, Menu, MenuItem, Stack, Tab, Tabs, TextField, Typography,
+  ListItemText, IconButton, Menu, MenuItem, Stack, Tab, Tabs, TextField, Typography,
 } from "@mui/material";
 import EditIcon from "@mui/icons-material/Edit";
 import HistoryIcon from "@mui/icons-material/History";
@@ -30,7 +30,7 @@ import DownloadIcon from "@mui/icons-material/DownloadForOffline";
 import DownloadDoneIcon from "@mui/icons-material/OfflinePin";
 import Stars from "../components/Stars";
 import TagEditor from "../components/TagEditor";
-import { Album, AlbumGrid, clearArtCache, Cover, Group, GroupList } from "../components/Browse";
+import { Album, AlbumGrid, clearArtCache, Cover, FolderBrowser, Group, GroupList } from "../components/Browse";
 import type { Notify } from "../App";
 
 const ROW = isPhone ? 60 : 36;
@@ -60,7 +60,7 @@ function stemOf(rel: string) {
   return dot > 0 ? name.slice(0, dot) : name;
 }
 
-type View = "songs" | "albums" | "artists" | "genres" | "fix";
+type View = "songs" | "albums" | "artists" | "genres" | "folders" | "fix";
 type Filter = { kind: "album" | "artist" | "genre" | "fix"; value: string; label: string } | null;
 
 type FixId = "no_genre" | "no_year" | "no_track" | "filename_title" | "mixed_artists" | "no_cover";
@@ -118,6 +118,8 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
   const [menu, setMenu] = useState<{ x: number; y: number; rels: string[] } | null>(null);
   const anchor = useRef<number | null>(null);
   const [view, setView] = useState<View>("songs");
+  // Folders view: the folder being shown ("" is the top of the music folder).
+  const [folder, setFolder] = useState("");
   const [filter, setFilter] = useState<Filter>(null);
   const [editing, setEditing] = useState<Track[] | null>(null);
   const [history, setHistory] = useState<(EditBatch & { kind: "tags" | "moves" })[] | null>(null);
@@ -286,6 +288,15 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base, tracksVersion]);
   const artists = useMemo(() => (view === "artists" ? groups("artist") : []), [view, groups]);
+  const folderSongs = useMemo(() => (view === "folders" ? base.map((i) => tracks[i]) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [view, base, tracksVersion]);
+  // Phone Back goes up a folder first.
+  useEffect(() => {
+    const w = window as unknown as { esyncPageBack?: () => boolean };
+    w.esyncPageBack = view === "folders" && folder ? () => { setFolder(folder.split("/").slice(0, -1).join("/")); return true; } : undefined;
+    return () => { w.esyncPageBack = undefined; };
+  }, [view, folder]);
   const genres = useMemo(() => (view === "genres" ? groups("genre") : []), [view, groups]);
 
   const fixCounts = useMemo(() => {
@@ -557,7 +568,7 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
         </Typography>
         <Box sx={{ flex: 1 }} />
         <Button sx={{ flexShrink: 0, whiteSpace: "nowrap" }} startIcon={<PlayArrowIcon />} variant="contained" disabled={!visible.length}
-          onClick={() => player.play(visible.map((t) => t.rel), status?.settings.shuffle ? Math.floor(Math.random() * visible.length) : 0)}>
+          onClick={() => player.play(visible.map((t) => t.rel), status?.settings.shuffle ? null : 0)}>
           Play all
         </Button>
         {!isPhone && <Button sx={{ flexShrink: 0, whiteSpace: "nowrap" }} startIcon={<HistoryIcon />} onClick={async () => { try { setHistory(await loadHistory()); } catch (e) { notify(String(e), "error"); } }}>Edits</Button>}
@@ -569,6 +580,7 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
           <Tab value="albums" label="Albums" />
           <Tab value="artists" label="Artists" />
           <Tab value="genres" label="Genres" />
+          <Tab value="folders" label="Folders" />
           {!isPhone && <Tab value="fix" label="Needs attention" />}
         </Tabs>
         {offline.enabled && <Chip size="small" icon={<DownloadDoneIcon />} label="On this phone" color={offlineOnly ? "primary" : "default"}
@@ -612,6 +624,9 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
             </Typography>
             <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
               <Button variant="contained" startIcon={<PlayArrowIcon />} onClick={() => player.play(visible.map((t) => t.rel), 0)}>Play</Button>
+              {isPhone
+                ? <IconButton aria-label="Add to queue" onClick={() => player.enqueue(visible.map((t) => t.rel), "end").then(() => notify("Album added to the queue", "success"))}><AddToQueueIcon /></IconButton>
+                : <Button startIcon={<AddToQueueIcon />} onClick={() => player.enqueue(visible.map((t) => t.rel), "end").then(() => notify("Album added to the queue", "success"))}>Add to queue</Button>}
               {!isPhone && <Button startIcon={<EditIcon />} onClick={() => editRels(visible.map((t) => t.rel))}>Edit album info</Button>}
               {offline.enabled && (() => {
                 const rels = visible.map((t) => t.rel);
@@ -629,7 +644,8 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
         albums.length ? (
           <AlbumGrid albums={albums}
             onOpen={(a) => openFilter({ kind: "album", value: a.key, label: `Album: ${a.title || "Unknown"}` })}
-            onPlay={(a) => player.play(a.rels, 0)} />
+            onPlay={(a) => player.play(a.rels, 0)}
+            onMenu={(a, x, y) => setMenu({ x, y, rels: a.rels })} />
         ) : <Typography color="text.secondary">No albums match.</Typography>
       )}
       {view === "artists" && (
@@ -637,6 +653,11 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
       )}
       {view === "genres" && (
         <GroupList groups={genres} onOpen={(g) => openFilter({ kind: "genre", value: fold(g.name), label: `Genre: ${g.name || "None"}` }, "albums")} />
+      )}
+      {view === "folders" && (
+        <FolderBrowser songs={folderSongs} folder={folder} onFolder={setFolder} playingRel={status?.rel ?? null}
+          onPlay={(rels, start) => player.play(rels, start)}
+          onMenu={(rels, x, y) => setMenu({ x, y, rels })} />
       )}
       {view === "fix" && fixCounts && (
         <Box sx={{ flex: 1, minHeight: 0, overflow: "auto" }}>
@@ -760,10 +781,10 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
         <MenuItem onClick={() => { if (menu) player.play(menu.rels, 0); setMenu(null); }}>
           <ListItemIcon><PlayArrowIcon fontSize="small" /></ListItemIcon>Play{menu && menu.rels.length > 1 ? ` ${menu.rels.length} songs` : ""}
         </MenuItem>
-        <MenuItem onClick={() => { if (menu) player.enqueue(menu.rels, true); setMenu(null); }}>
+        <MenuItem onClick={() => { if (menu) player.enqueue(menu.rels, "next"); setMenu(null); }}>
           <ListItemIcon><QueuePlayNextIcon fontSize="small" /></ListItemIcon>Play next
         </MenuItem>
-        <MenuItem onClick={() => { if (menu) player.enqueue(menu.rels, false); setMenu(null); }}>
+        <MenuItem onClick={() => { if (menu) player.enqueue(menu.rels, "end"); setMenu(null); }}>
           <ListItemIcon><AddToQueueIcon fontSize="small" /></ListItemIcon>Add to queue
         </MenuItem>
         <MenuItem onClick={async () => {

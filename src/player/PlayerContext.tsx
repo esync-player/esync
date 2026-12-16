@@ -1,7 +1,7 @@
 // Player state shared by the now-playing bar, the library and the queue.
 import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { android } from "../platform";
-import { api, PlayerCommand, PlayerSettings, PlayerStatus, QueueView, Track } from "../api";
+import { api, PlayerCommand, QueuePlace, PlayerSettings, PlayerStatus, QueueView, Track } from "../api";
 
 interface PlayerApi {
   status: PlayerStatus | null;
@@ -13,8 +13,11 @@ interface PlayerApi {
   tracksVersion: number;
   setTracks: (t: Track[]) => void;
   patchTracks: (changed: Track[]) => void;
-  play: (rels: string[], start: number) => Promise<void>;
-  enqueue: (rels: string[], next: boolean) => Promise<void>;
+  /** `start` null shuffles the songs, leaving out intros, outros, skits and silence. */
+  play: (rels: string[], start: number | null) => Promise<void>;
+  enqueue: (rels: string[], place: QueuePlace) => Promise<void>;
+  /** Move a queue entry from one play position to another. */
+  move: (from: number, to: number) => Promise<void>;
   command: (cmd: PlayerCommand, arg?: number) => Promise<void>;
   updateSettings: (patch: Partial<PlayerSettings>) => Promise<void>;
   rate: (rels: string[], stars: number) => Promise<boolean>;
@@ -177,7 +180,8 @@ export function PlayerProvider({ children, onError }: { children: ReactNode; onE
     setTracks,
     patchTracks,
     play: (rels, start) => wrap(api.play(rels, start)),
-    enqueue: (rels, next) => wrap(api.enqueue(rels, next)),
+    enqueue: (rels, place) => wrap(api.enqueue(rels, place)),
+    move: (from, to) => wrap(api.playerMove(from, to)),
     command: (cmd, arg) => wrap(api.playerCommand(cmd, arg)),
     updateSettings: async (patch) => {
       if (!status) return;

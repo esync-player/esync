@@ -6,6 +6,7 @@ use crate::dsp::{self, EqSettings, Equalizer, ReplayGainMode};
 use crate::output::{Backend, DeviceError, OpenRequest, Opened};
 use crate::pipe::{Chunk, Item, Pipe};
 use crate::queue::{Queue, Repeat};
+pub use crate::queue::{Entry, Mark, Saved};
 use crate::Format;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -78,11 +79,29 @@ pub struct Status {
     pub error: Option<String>,
 }
 
+/// Where [`Cmd::Enqueue`] puts things.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    /// At the end of the queue (the very end, even while shuffling).
+    End,
+    /// Right after the current song.
+    Next,
+    /// Now, then back to the song that was playing, where it stopped.
+    Now,
+}
+
 #[derive(Debug)]
 pub enum Cmd {
     PlayQueue { paths: Vec<PathBuf>, start: usize },
     Append(Vec<PathBuf>),
     PlayNext(Vec<PathBuf>),
+    /// Add entries (each with its own start point) at `place`.
+    Enqueue { entries: Vec<Entry>, place: Place },
+    /// Move the entry at play position `from` to `to`.
+    Move { from: usize, to: usize },
+    /// Bring back a saved queue without playing it.
+    Restore(Saved),
     Remove(usize),
     Clear,
     Jump(usize),
@@ -153,7 +172,14 @@ struct Shared {
     vis: Mutex<crate::vis::VisRing>,
     /// Monotonic counter and condition variable woken whenever status changes.
     events: (Mutex<u64>, std::sync::Condvar),
+    /// Says how shuffle treats queued songs.
+    marks: Mutex<Option<MarkCheck>>,
 }
+
+/// Given songs about to be queued, how shuffle treats each: album filler
+/// (intros, outros, skits, silence) is left out, low-rated songs come up
+/// less often. Called with no player lock held.
+pub type MarkCheck = Arc<dyn Fn(&[PathBuf]) -> Vec<Mark> + Send + Sync>;
 
 /// Lock, ignoring poisoning: a panic elsewhere shouldn't take the player down.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -217,6 +243,7 @@ impl Player {
             settings: Mutex::new(settings),
             vis: Mutex::new(crate::vis::VisRing::default()),
             events: (Mutex::new(0), std::sync::Condvar::new()),
+            marks: Mutex::new(None),
         });
         let (tx, rx) = channel();
         shared.pipe.set_notify(tx.clone());
@@ -259,10 +286,32 @@ impl Player {
         lock(&self.shared.settings).clone()
     }
 
+    /// Set how shuffle treats songs (album filler, low ratings).
+    pub fn set_mark_check(&self, check: MarkCheck) {
+        *lock(&self.shared.marks) = Some(check);
+    }
+
     pub fn queue(&self) -> (Vec<QueueEntry>, Option<usize>) {
         let core = self.shared.core();
         let (items, pos) = core.queue.in_order();
         (items.into_iter().map(|i| QueueEntry { id: i.id, path: i.path.display().to_string() }).collect(), pos)
+    }
+
+    /// The queue as it should be saved: at the song being heard, where it is.
+    pub fn saved_queue(&self) -> Saved {
+        let st = self.status();
+        let core = self.shared.core();
+        let heard = st.item_id.and_then(|id| core.queue.position_of(id).map(|p| (id, p)));
+        let ms = match heard {
+            Some(_) if st.state != PlayState::Stopped => st.position_ms,
+            Some((id, _)) => core.queue.in_order().0.iter().find(|i| i.id == id).map_or(0, |i| i.start_ms),
+            None => 0,
+        };
+        let mut saved = core.queue.save(ms);
+        if let Some((_, p)) = heard {
+            saved.pos = Some(p);
+        }
+        saved
     }
 
     /// Audio for the visualizer: `n` frames ending `lead_ms` after what's
@@ -452,6 +501,9 @@ impl Engine {
         let mut item = item;
         let mut tries = self.sh.core().queue.len();
         loop {
+            // A saved spot (podcast, interrupted song) applies once.
+            let start = self.sh.core().queue.take_start(item.id);
+            let ms = if ms == 0 { start } else { ms };
             match Decoder::open_to_play(&item.path) {
                 Ok(mut dec) => {
                     let mut frame = 0;
@@ -569,21 +621,90 @@ impl Engine {
         0
     }
 
+    fn marks(&self, paths: &[PathBuf]) -> Vec<Mark> {
+        let check = lock(&self.sh.marks).clone();
+        check.map(|f| f(paths)).unwrap_or_default()
+    }
+
+    /// Paths as queue entries with their shuffle marks.
+    fn entries(&self, paths: Vec<PathBuf>) -> Vec<Entry> {
+        let marks = self.marks(&paths);
+        paths
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| Entry { path, start_ms: 0, mark: marks.get(i).copied().unwrap_or_default() })
+            .collect()
+    }
+
+    /// Fill in shuffle marks for entries that came without them.
+    fn mark_entries(&self, mut entries: Vec<Entry>) -> Vec<Entry> {
+        let paths: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
+        let marks = self.marks(&paths);
+        for (e, m) in entries.iter_mut().zip(marks) {
+            if e.mark == Mark::default() {
+                e.mark = m;
+            }
+        }
+        entries
+    }
+
     fn command(&mut self, c: Cmd) {
         match c {
             Cmd::PlayQueue { paths, start } => {
-                self.sh.core().queue.replace(paths, start);
+                let entries = self.entries(paths);
+                self.sh.core().queue.replace(entries, start);
                 self.start_current(0);
             }
             Cmd::Append(paths) => {
                 self.resync();
-                self.sh.core().queue.append(paths);
+                let entries = self.entries(paths);
+                self.sh.core().queue.append(entries);
                 self.bump_queue();
             }
             Cmd::PlayNext(paths) => {
                 self.resync();
-                self.sh.core().queue.play_next(paths);
+                let entries = self.entries(paths);
+                self.sh.core().queue.play_next(entries);
                 self.bump_queue();
+            }
+            Cmd::Enqueue { entries, place } => match (self.mark_entries(entries), place) {
+                (entries, Place::End) => {
+                    self.resync();
+                    self.sh.core().queue.append_last(entries);
+                    self.bump_queue();
+                }
+                (entries, Place::Next) => {
+                    self.resync();
+                    self.sh.core().queue.play_next(entries);
+                    self.bump_queue();
+                }
+                (entries, Place::Now) => {
+                    self.resync();
+                    let ms = if self.state() == PlayState::Stopped { 0 } else { self.queue_to_heard() };
+                    self.sh.core().queue.play_now(entries, ms);
+                    self.start_current(0);
+                }
+            },
+            Cmd::Move { from, to } => {
+                self.resync();
+                self.sh.core().queue.move_entry(from, to);
+                self.bump_queue();
+            }
+            Cmd::Restore(saved) => {
+                if self.state() == PlayState::Stopped && self.sh.core().queue.is_empty() {
+                    let marks = self.marks(&saved.paths);
+                    let (shuffle, repeat) = {
+                        let s = lock(&self.sh.settings);
+                        (s.shuffle, s.repeat)
+                    };
+                    let mut core = self.sh.core();
+                    if core.queue.restore(saved, &marks) {
+                        core.queue.set_shuffle(shuffle);
+                        core.queue.set_repeat(repeat);
+                    }
+                    drop(core);
+                    self.bump_queue();
+                }
             }
             Cmd::Remove(pos) => {
                 self.resync();
@@ -1124,6 +1245,71 @@ mod tests {
         wait_for(&p, |s| s.state == PlayState::Playing && s.position_ms > b + 50);
         p.send(Cmd::Stop);
         wait_for(&p, |s| s.state == PlayState::Stopped);
+    }
+
+    #[test]
+    fn news_now_then_back_to_the_song_where_it_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = |name: &str, secs: usize, v: i32| {
+            let p = dir.path().join(name);
+            write_wav(&p, 44_100, 2, 16, &ramp(44_100 * secs, 2, 16, v));
+            p
+        };
+        let song = wav("song.wav", 20, 1);
+        let later = wav("later.wav", 20, 2);
+        let npr = wav("npr.wav", 1, 3);
+        let bbc = wav("bbc.wav", 20, 4);
+        let p = Player::with_backend(PlayerSettings::default(), Box::new(Null::realtime()));
+        p.send(Cmd::PlayQueue { paths: vec![song.clone(), later.clone()], start: 0 });
+        p.send(Cmd::Seek(5_000));
+        wait_for(&p, |s| s.state == PlayState::Playing && s.position_ms > 5_100);
+        let entries = vec![Entry::at(npr.clone(), 0), Entry::at(bbc.clone(), 18_000)];
+        p.send(Cmd::Enqueue { entries, place: Place::Now });
+        let is = |s: &Status, f: &PathBuf| s.path.as_deref() == Some(f.display().to_string().as_str());
+        wait_for(&p, |s| is(s, &npr));
+        // The BBC picks up at its saved spot, then the song where it stopped.
+        let s = wait_for(&p, |s| is(s, &bbc));
+        assert!(s.position_ms >= 17_900, "{}", s.position_ms);
+        let s = wait_for(&p, |s| is(s, &song) && s.position_ms > 0);
+        assert!((5_000..8_000).contains(&s.position_ms), "{}", s.position_ms);
+        let (q, _) = p.queue();
+        assert_eq!(q.len(), 4);
+
+        // Saved and brought back: same song, same spot, nothing playing.
+        p.send(Cmd::Pause);
+        let at = wait_for(&p, |s| s.state == PlayState::Paused).position_ms;
+        let saved = p.saved_queue();
+        assert_eq!(saved.paths[saved.order[saved.pos.unwrap()]], song);
+        assert!(saved.position_ms.abs_diff(at) < 300);
+        p.send(Cmd::Stop);
+        let p2 = Player::with_backend(PlayerSettings::default(), Box::new(Null::realtime()));
+        p2.send(Cmd::Restore(saved));
+        wait_for(&p2, |s| s.queue_version > 0 && is(s, &song));
+        p2.send(Cmd::Play);
+        let s = wait_for(&p2, |s| s.state == PlayState::Playing && s.position_ms > 0);
+        assert!(s.position_ms.abs_diff(at) < 1_000, "{} vs {at}", s.position_ms);
+        p2.send(Cmd::Stop);
+    }
+
+    #[test]
+    fn moving_the_next_song_changes_what_plays_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        for i in 0..3 {
+            let p = dir.path().join(format!("{i}.wav"));
+            write_wav(&p, 44_100, 2, 16, &ramp(44_100 / 2, 2, 16, i));
+            paths.push(p);
+        }
+        let p = Player::with_backend(PlayerSettings::default(), Box::new(Null::realtime()));
+        p.send(Cmd::PlayQueue { paths: paths.clone(), start: 0 });
+        wait_for(&p, |s| s.state == PlayState::Playing && s.position_ms > 50);
+        // The decoder has likely run ahead into 1.wav; moving 2.wav up must win.
+        p.send(Cmd::Move { from: 2, to: 1 });
+        let two = paths[2].display().to_string();
+        let one = paths[1].display().to_string();
+        wait_for(&p, |s| s.path.as_deref() == Some(two.as_str()));
+        wait_for(&p, |s| s.path.as_deref() == Some(one.as_str()));
+        p.send(Cmd::Stop);
     }
 
     #[test]

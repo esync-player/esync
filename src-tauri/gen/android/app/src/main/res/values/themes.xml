@@ -11,4 +11,12 @@
         <item name="android:navigationBarColor">@color/esync_obsidian</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
+
+    <!-- The lock-screen star slider: a small card, not a whole screen. -->
+    <style name="Theme.eSync.Rating" parent="Theme.Material3.DayNight.Dialog">
+        <item name="colorPrimary">@color/esync_crimson_oled</item>
+        <item name="colorAccent">@color/esync_crimson_oled</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:windowCloseOnTouchOutside">true</item>
+    </style>
 </resources>

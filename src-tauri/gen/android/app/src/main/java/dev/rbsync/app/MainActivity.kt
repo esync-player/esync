@@ -42,6 +42,7 @@ class MainActivity : TauriActivity() {
       requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
     }
     if (!hasMusicAccess()) askMusicAccess()
+    signInAnswer(intent)
     // Back closes the open player or page first. At the start, eSync goes to
     // the background like other music apps, and the music keeps playing.
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -53,6 +54,19 @@ class MainActivity : TauriActivity() {
         }
       }
     })
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    signInAnswer(intent)
+  }
+
+  /** Dropbox or OneDrive sent the browser back with the sign-in's answer. */
+  private fun signInAnswer(intent: Intent?) {
+    val uri = intent?.data ?: return
+    if (uri.scheme != "dev.rbsync.app" || uri.host != "oauth") return
+    intent.data = null
+    Thread { EsyncNative.oauthRedirect(uri.toString()) }.start()
   }
 
   private var webView: WebView? = null

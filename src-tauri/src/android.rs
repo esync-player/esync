@@ -104,6 +104,7 @@ fn status_json(app: &AppHandle) -> String {
                     "duration": s.duration_ms.unwrap_or(0),
                     "needDriveToken": crate::drive::needs_token(),
                     "rating": 0,
+                    "queueVersion": s.queue_version,
                 })
                 .to_string();
             }
@@ -120,6 +121,7 @@ fn status_json(app: &AppHandle) -> String {
         "duration": s.duration_ms.unwrap_or(0),
         "needDriveToken": crate::drive::needs_token(),
         "rating": rel.as_ref().and_then(|r| st.ratings.lock().unwrap().get(&r.to_lowercase()).copied()).unwrap_or(0),
+        "queueVersion": s.queue_version,
     })
     .to_string()
 }
@@ -141,6 +143,11 @@ fn send(app: &AppHandle, cmd: &str, arg: i64) {
         "next" => Cmd::Next,
         "prev" => Cmd::Prev,
         "seek" => Cmd::Seek(arg.max(0) as u64),
+        // A song picked from "Up next" (lock screen, car), by its queue id.
+        "jumpid" => match st.player().queue().0.iter().position(|e| e.id as i64 == arg) {
+            Some(p) => Cmd::Jump(p),
+            None => return,
+        },
         _ => return,
     };
     st.player().send(c);
@@ -205,6 +212,16 @@ pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeSetDriveToken<'l>(m
     crate::drive::set_token(token, secs.max(0) as u64);
 }
 
+/// The browser came back from Dropbox's or OneDrive's sign-in page with
+/// its answer (dev.rbsync.app://oauth?code=...).
+#[no_mangle]
+pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeOauthRedirect<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, url: JString<'l>) {
+    let url: String = env.get_string(&url).map(String::from).unwrap_or_default();
+    if let Some(app) = APP.get() {
+        crate::remote::oauth::answer(app, &url);
+    }
+}
+
 fn jin(env: &mut JNIEnv, s: &JString) -> String {
     env.get_string(s).map(String::from).unwrap_or_default()
 }
@@ -227,6 +244,39 @@ pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeWaitChange<'l>(_: J
     };
     let t = (timeout_ms > 0).then(|| std::time::Duration::from_millis(timeout_ms as u64));
     app.state::<PlayerState>().player().wait_change(seen.max(0) as u64, t) as jlong
+}
+
+/// "Up next" for the lock screen and the car: the song playing and up to 40
+/// after it, as JSON [{id, title, artist, rel}].
+fn queue_json(app: &AppHandle) -> String {
+    let st = app.state::<PlayerState>();
+    let view = crate::player::build_queue_view(app, &st);
+    let status = st.player().status();
+    let at = status.item_id.and_then(|id| view.items.iter().position(|q| q.entry.id == id)).or(view.current).unwrap_or(0);
+    let tracks = st.tracks.lock().unwrap();
+    let by_rel: std::collections::HashMap<&str, &rbsync_core::library::Track> = tracks.iter().map(|t| (t.rel.as_str(), t)).collect();
+    let items: Vec<serde_json::Value> = view
+        .items
+        .iter()
+        .skip(at)
+        .take(41)
+        .map(|q| {
+            let file = Path::new(&q.entry.path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let (title, artist) = match (q.rel.as_deref().and_then(|r| by_rel.get(r)), &q.podcast) {
+                (Some(t), _) => (if t.title.is_empty() { file } else { t.title.clone() }, t.artist.clone()),
+                (None, Some(p)) => (p.title.clone(), p.show.clone()),
+                _ => (file, String::new()),
+            };
+            serde_json::json!({ "id": q.entry.id, "title": title, "artist": artist, "rel": q.rel })
+        })
+        .collect();
+    serde_json::Value::Array(items).to_string()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeQueue<'l>(env: JNIEnv<'l>, _: JClass<'l>) -> jstring {
+    let json = APP.get().map(queue_json).unwrap_or_else(|| "[]".into());
+    jstr(&env, json)
 }
 
 /// The media browser (Android Auto, lock screen): the children of a folder, as JSON.

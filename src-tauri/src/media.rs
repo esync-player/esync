@@ -3,7 +3,7 @@
 
 #![cfg_attr(target_os = "android", allow(unused_imports))]
 use crate::player::{
-    abs, apply_player_settings, build_queue_view, build_status_view, library_db, library_root, PlayerState,
+    abs, apply_player_settings, build_queue_view, build_status_view, library_db, library_root, save_queue, PlayerState,
 };
 use rbsync_core::art::{self, ArtOptions};
 use rbsync_player::engine::{Cmd, PlayState};
@@ -29,6 +29,11 @@ pub fn start(app: &AppHandle) {
         let mut seen_seq = st.player().change_seq();
         let mut last_queue_ver: Option<u64> = None;
         let mut heard: (Option<u64>, Option<String>, bool) = (None, None, false);
+        // The queue is saved when it changes, when playing stops or pauses,
+        // and every 15 s while playing (so a crash loses little).
+        let mut saved_at = std::time::Instant::now();
+        let mut last_state = None;
+        let mut first = true;
 
         #[cfg(not(target_os = "android"))]
         let mut os_sync = OsSync::default();
@@ -37,10 +42,19 @@ pub fn start(app: &AppHandle) {
             let view = build_status_view(&h, &st);
             let _ = h.emit("player-status", &view);
 
-            if last_queue_ver != Some(view.status.queue_version) {
+            let queue_changed = last_queue_ver != Some(view.status.queue_version);
+            if queue_changed {
                 last_queue_ver = Some(view.status.queue_version);
                 let _ = h.emit("player-queue", build_queue_view(&h, &st));
             }
+            let state_changed = last_state != Some(view.status.state);
+            last_state = Some(view.status.state);
+            // Not on the first pass: last run's queue may not be back yet.
+            if !first && (queue_changed || state_changed || (view.status.state == PlayState::Playing && saved_at.elapsed() >= Duration::from_secs(15))) {
+                save_queue(&h, &st);
+                saved_at = std::time::Instant::now();
+            }
+            first = false;
 
             // A play counts once half the song (or 4 minutes) has been heard,
             // even while the window is unfocused or minimized.

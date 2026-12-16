@@ -40,7 +40,25 @@
                 <!-- AndroidTV support -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <!-- Dropbox's and OneDrive's sign-in pages send the browser back here. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dev.rbsync.app" android:host="oauth" />
+            </intent-filter>
         </activity>
+
+        <!-- The star slider from the lock screen and the notification. -->
+        <activity
+          android:name=".RatingActivity"
+          android:exported="false"
+          android:theme="@style/Theme.eSync.Rating"
+          android:taskAffinity=""
+          android:excludeFromRecents="true"
+          android:noHistory="true"
+          android:showWhenLocked="true"
+          android:turnScreenOn="true" />
 
         <!-- Playback controls, the lock screen and Android Auto's media browser. -->
         <service

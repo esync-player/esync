@@ -1,6 +1,17 @@
 # Builds the Windows installer (and, when asked, the Mac app) for eSync, and
 # on main publishes it as an update that the installed app picks up by itself.
 #
+# To save the private project's Actions minutes (GitHub bills private
+# Windows machines at twice the rate, Macs at ten times):
+#  - Installed copies update from the PUBLIC project (esync-player/esync),
+#    which builds for free. So in the private project a merge to main builds
+#    nothing here: mirror.yml copies main to the public project, and its
+#    Release run builds and publishes Windows, Mac and Android.
+#  - A pull request builds the Windows installer ONCE, as a check: when it's
+#    opened (or marked ready, if opened as a draft). Later pushes don't build.
+#    Add the "build" label to check again (remove it and add it to repeat).
+#  - The Mac build runs only when asked (see below); Android only in public.
+#
 # Every build on main gets the next version number (1.0.<run number> in the
 # public project, 0.2.<run number> elsewhere), is
 # signed with the updater key (the TAURI_SIGNING_PRIVATE_KEY secret), and goes
@@ -28,8 +39,10 @@ on:
       - "**.md"
       - ".github/workflows/firmware.yml"
   pull_request:
-    # "labeled": adding the "mac" label starts the Mac build.
-    types: [opened, synchronize, reopened, labeled]
+    # Not "synchronize": pushes to an open pull request don't build again.
+    # "labeled": the "build" label checks the installer again, "mac" starts
+    # the Mac build.
+    types: [opened, reopened, ready_for_review, labeled]
     paths-ignore:
       - "firmware/**"
       - "**.md"
@@ -42,6 +55,10 @@ concurrency:
 
 jobs:
   build:
+    if: >-
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+        (github.event.action != 'labeled' || github.event.label.name == 'build')) ||
+      (github.event_name != 'pull_request' && (!github.event.repository.private || github.event_name == 'workflow_dispatch'))
     runs-on: windows-2022
     defaults:
       run:
@@ -156,7 +173,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       !github.event.repository.private ||
-      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'mac')) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'mac') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'mac')) ||
       (github.event_name == 'push' && contains(github.event.head_commit.message, '[mac]'))
     runs-on: macos-latest
     env:
@@ -250,6 +268,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
 
       - uses: dtolnay/rust-toolchain@stable
         with:

@@ -3,8 +3,14 @@
 // themselves, so they play at once (and offline); where you stopped is kept.
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Box, Button, Card, CardContent, CircularProgress, FormControlLabel, IconButton, LinearProgress, Stack, Switch, TextField, Tooltip, Typography,
+  Alert, Box, Button, Card, CardContent, CircularProgress, FormControlLabel, IconButton, LinearProgress, ListItemIcon, Menu, MenuItem, Stack, Switch,
+  TextField, Tooltip, Typography,
 } from "@mui/material";
+import MoreVertIcon from "@mui/icons-material/MoreVert";
+import QueuePlayNextIcon from "@mui/icons-material/QueuePlayNext";
+import AddToQueueIcon from "@mui/icons-material/AddToQueue";
+import ArrowUpwardIcon from "@mui/icons-material/ArrowUpward";
+import ArrowDownwardIcon from "@mui/icons-material/ArrowDownward";
 import PlayArrowIcon from "@mui/icons-material/PlayArrowRounded";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
@@ -13,7 +19,7 @@ import DownloadIcon from "@mui/icons-material/DownloadRounded";
 import DownloadDoneIcon from "@mui/icons-material/DownloadDoneRounded";
 import DeleteIcon from "@mui/icons-material/DeleteOutline";
 import PodcastsIcon from "@mui/icons-material/Podcasts";
-import { api, PodcastEpisode, PodcastShow, PodcastsView } from "../api";
+import { api, PodcastEpisode, PodcastShow, PodcastsView, QueuePlace } from "../api";
 import { usePlayer } from "../player/PlayerContext";
 import { isPhone } from "../platform";
 import type { Notify } from "../App";
@@ -38,9 +44,11 @@ function minutes(ms: number): string {
   return `${m} min`;
 }
 
-function EpisodeRow({ ep, playing, starting, onPlay, onMark, onDownload }: {
+function EpisodeRow({ ep, playing, starting, onPlay, onMark, onDownload, onQueue }: {
   ep: PodcastEpisode; playing: boolean; starting: boolean; onPlay: () => void; onMark: () => void; onDownload: () => void;
+  onQueue: (place: QueuePlace) => void;
 }) {
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
   const dur = ep.dur_ms || ep.secs * 1000;
   const started = !ep.played && ep.pos_ms > 15000 && dur > 0;
   const meta = [when(ep.at), ep.played ? "Played" : started ? `${minutes(dur - ep.pos_ms)} left` : dur ? minutes(dur) : ""].filter(Boolean).join(" · ");
@@ -70,14 +78,26 @@ function EpisodeRow({ ep, playing, starting, onPlay, onMark, onDownload }: {
             {ep.played ? <CheckCircleIcon fontSize="small" color="primary" /> : <CheckCircleOutlineIcon fontSize="small" />}
           </IconButton>
         </Tooltip>
+        <IconButton size="small" aria-label="More" onClick={(e) => setMenu(e.currentTarget)}><MoreVertIcon fontSize="small" /></IconButton>
+        <Menu anchorEl={menu} open={!!menu} onClose={() => setMenu(null)} anchorOrigin={{ vertical: "bottom", horizontal: "right" }} transformOrigin={{ vertical: "top", horizontal: "right" }}>
+          <MenuItem onClick={() => { setMenu(null); onQueue("next"); }}>
+            <ListItemIcon><QueuePlayNextIcon fontSize="small" /></ListItemIcon>Play next
+          </MenuItem>
+          <MenuItem onClick={() => { setMenu(null); onQueue("end"); }}>
+            <ListItemIcon><AddToQueueIcon fontSize="small" /></ListItemIcon>Add to queue
+          </MenuItem>
+        </Menu>
       </Stack>
     </Box>
   );
 }
 
-function ShowCard({ show, playingKey, starting, onPlay, onMark, onDownload, onRemove }: {
+function ShowCard({ show, playingKey, starting, onPlay, onMark, onDownload, onRemove, onQueue, onMove }: {
   show: PodcastShow; playingKey: string | null; starting: string | null;
   onPlay: (guid: string) => void; onMark: (ep: PodcastEpisode) => void; onDownload: (guid: string) => void; onRemove: () => void;
+  onQueue: (guid: string, place: QueuePlace) => void;
+  /** Move the show up or down in the news order (undefined at that end). */
+  onMove: { up?: () => void; down?: () => void } | null;
 }) {
   const [more, setMore] = useState(false);
   const shown = more ? show.episodes : show.episodes.slice(0, 5);
@@ -100,6 +120,16 @@ function ShowCard({ show, playingKey, starting, onPlay, onMark, onDownload, onRe
               </Button>
             )}
           </Box>
+          {onMove && (
+            <Stack>
+              <Tooltip title="Earlier in Play the news">
+                <span><IconButton size="small" aria-label="Move up" disabled={!onMove.up} onClick={onMove.up}><ArrowUpwardIcon fontSize="small" /></IconButton></span>
+              </Tooltip>
+              <Tooltip title="Later in Play the news">
+                <span><IconButton size="small" aria-label="Move down" disabled={!onMove.down} onClick={onMove.down}><ArrowDownwardIcon fontSize="small" /></IconButton></span>
+              </Tooltip>
+            </Stack>
+          )}
           <Tooltip title="Stop following this show">
             <IconButton aria-label="Stop following this show" onClick={onRemove}><DeleteIcon /></IconButton>
           </Tooltip>
@@ -108,7 +138,7 @@ function ShowCard({ show, playingKey, starting, onPlay, onMark, onDownload, onRe
         <Stack spacing={0.25}>
           {shown.map((ep) => (
             <EpisodeRow key={ep.guid} ep={ep} playing={playingKey === `${show.id}/${ep.guid}`} starting={starting === `${show.id}/${ep.guid}`}
-              onPlay={() => onPlay(ep.guid)} onMark={() => onMark(ep)} onDownload={() => onDownload(ep.guid)} />
+              onPlay={() => onPlay(ep.guid)} onMark={() => onMark(ep)} onDownload={() => onDownload(ep.guid)} onQueue={(place) => onQueue(ep.guid, place)} />
           ))}
         </Stack>
         {show.episodes.length > 5 && (
@@ -164,11 +194,34 @@ export default function PodcastsPage({ notify }: { notify: Notify }) {
     }
   };
 
-  const playNews = async () => {
+  const queue = async (show: string, guid: string, place: QueuePlace) => {
+    setStarting(`${show}/${guid}`);
+    try {
+      await api.podcastEnqueue(show, guid, place);
+      notify(place === "next" ? "Plays next." : "Added to the queue.", "success");
+    } catch (e) {
+      notify(String(e), "error");
+    } finally {
+      setStarting(null);
+      load(false);
+    }
+  };
+
+  const moveShow = async (id: string, up: boolean) => {
+    await api.podcastMoveShow(id, up).catch((e) => notify(String(e), "error"));
+    load(false);
+  };
+
+  // Music is playing (not a podcast): the news cuts in and the music comes back.
+  const musicOn = !!status && status.state !== "stopped" && !status.podcast;
+
+  const playNews = async (place: QueuePlace = "now") => {
     setStarting("news");
     try {
-      const n = await api.podcastPlayLatest();
-      notify(n > 1 ? `Playing the newest of your ${n} shows.` : "Playing the newest episode.", "success");
+      const n = await api.podcastPlayLatest(place);
+      const what = n > 1 ? `the newest of your ${n} shows` : "the newest episode";
+      notify(place === "next" ? `The news (${what}) plays after this song.`
+        : musicOn ? `Playing ${what}, then back to your music.` : `Playing ${what}.`, "success");
     } catch (e) {
       notify(String(e), "info");
     } finally {
@@ -220,18 +273,36 @@ export default function PodcastsPage({ notify }: { notify: Notify }) {
             </IconButton>
           </span>
         </Tooltip>
+        {musicOn && (
+          <Tooltip title="Play the news after this song">
+            <span>
+              <IconButton aria-label="Play the news after this song" disabled={starting === "news" || !view?.shows.length} onClick={() => playNews("next")}>
+                <QueuePlayNextIcon />
+              </IconButton>
+            </span>
+          </Tooltip>
+        )}
         <Button variant="contained" size={isPhone ? "medium" : "large"} startIcon={starting === "news" ? <CircularProgress size={18} color="inherit" /> : <PlayArrowIcon />}
-          disabled={starting === "news" || !view?.shows.length} onClick={playNews}>
-          Play the news
+          disabled={starting === "news" || !view?.shows.length} onClick={() => playNews("now")}>
+          {musicOn ? "News, then music" : "Play the news"}
         </Button>
       </Stack>
+      {view && view.shows.length > 0 && (
+        <Typography variant="body2" color="text.secondary" sx={{ mt: -1 }}>
+          {musicOn ? "Plays" : "Play the news plays"} the newest {view.shows.map((s) => s.title).join(", then ")}
+          {musicOn ? ", then picks your music back up where it stopped." : ". Anything already in your queue plays after it."}
+          {view.shows.length > 1 ? " Use the arrows on each show to change the order." : ""}
+        </Typography>
+      )}
       {!view && <LinearProgress />}
       {view && view.shows.length === 0 && (
         <Typography color="text.secondary">You don't follow any podcasts. Add one below by its feed link.</Typography>
       )}
-      {view?.shows.map((s) => (
+      {view?.shows.map((s, i, all) => (
         <ShowCard key={s.id} show={s} playingKey={playingKey} starting={starting}
-          onPlay={(guid) => play(s.id, guid)} onMark={(ep) => mark(s.id, ep)} onDownload={(guid) => download(s.id, guid)} onRemove={() => remove(s)} />
+          onPlay={(guid) => play(s.id, guid)} onMark={(ep) => mark(s.id, ep)} onDownload={(guid) => download(s.id, guid)} onRemove={() => remove(s)}
+          onQueue={(guid, place) => queue(s.id, guid, place)}
+          onMove={all.length > 1 ? { up: i > 0 ? () => moveShow(s.id, true) : undefined, down: i < all.length - 1 ? () => moveShow(s.id, false) : undefined } : null} />
       ))}
       {view && (
         <Card variant="outlined">

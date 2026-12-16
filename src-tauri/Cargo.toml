@@ -30,6 +30,11 @@ tauri-plugin-single-instance = "2"
 walkdir = "2"
 ureq = { version = "2", features = ["json"] }
 semver = "1"
+# Cloud services on the phone: PKCE sign-in (Dropbox, OneDrive) and WebDAV listings.
+sha2 = "0.10"
+getrandom = "0.2"
+quick-xml = "0.36"
+rand = "0.8"
 
 # The Roku developer password lives in Windows Credential Manager (Keychain on a Mac).
 # The phone's lock-screen and Bluetooth controls call into the player.

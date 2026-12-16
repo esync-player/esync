@@ -65,7 +65,7 @@ export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boo
 
   return (
     <Dialog fullScreen open={open} onClose={onClose}>
-      <Stack sx={{ height: "100%", px: 3, pt: 1.5, pb: 3, bgcolor: "background.default" }} spacing={2}>
+      <Stack sx={{ height: "100%", px: 3, pt: 1.5, pb: 3, bgcolor: "background.default" }} spacing={1.5}>
         <Stack direction="row" alignItems="center">
           <IconButton aria-label="Close player" edge="start" onClick={onClose}><ExpandMoreIcon fontSize="large" /></IconButton>
           <Typography variant="body2" color="text.secondary" noWrap sx={{ flex: 1, textAlign: "center", px: 1 }}>{track?.album ?? ""}</Typography>
@@ -73,29 +73,33 @@ export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boo
         </Stack>
 
         <Box sx={{ flex: 1, minHeight: 0, display: "grid", placeItems: "center" }}>
-          <Box sx={{ width: "100%", maxWidth: "min(100%, 52vh)", aspectRatio: "1", borderRadius: 3, overflow: "hidden", bgcolor: "action.hover", display: "grid", placeItems: "center", boxShadow: 6 }}>
+          <Box sx={{ width: "100%", maxWidth: "min(100%, 48vh)", aspectRatio: "1", borderRadius: 3, overflow: "hidden", bgcolor: "action.hover", display: "grid", placeItems: "center", boxShadow: 6 }}>
             {art ? <img src={art} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <MusicNoteIcon sx={{ fontSize: 96 }} color="disabled" />}
           </Box>
         </Box>
 
-        <Stack direction="row" alignItems="center" spacing={1}>
-          <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Typography variant="h6" noWrap sx={{ fontWeight: 700 }}>{stopped ? "Nothing playing" : title}</Typography>
-            <Typography noWrap color="text.secondary">{track?.artist ?? status.podcast?.show ?? ""}</Typography>
-          </Box>
-          {track && <StarSlider value={track.rating} size={30} onChange={(v) => player.rate([track.rel], v)} />}
+        {/* Stars sit under the cover, away from the seek bar: the title is
+            between them, so a seek can't land on a star. */}
+        <Stack direction="row" justifyContent="center" sx={{ minHeight: 44 }}>
+          {track && <StarSlider value={track.rating} size={34} onChange={(v) => player.rate([track.rel], v)} />}
         </Stack>
 
-        <Box>
+        <Box sx={{ minWidth: 0 }}>
+          <Typography variant="h6" noWrap sx={{ fontWeight: 700 }}>{stopped ? "Nothing playing" : title}</Typography>
+          <Typography noWrap color="text.secondary">{track?.artist ?? status.podcast?.show ?? ""}</Typography>
+        </Box>
+
+        {/* The seek bar gets a tall touch area of its own. */}
+        <Box sx={{ pt: 1 }}>
           <Slider min={0} max={Math.max(dur, 1)} value={Math.min(pos, dur)} disabled={stopped || !dur} aria-label="Position"
+            sx={{ py: "18px !important", "& .MuiSlider-thumb": { width: 18, height: 18 }, "& .MuiSlider-rail, & .MuiSlider-track": { height: 5 } }}
             onChange={(_, v) => setSeek(v as number)}
             onChangeCommitted={(_, v) => {
               player.command("seek", v as number);
               window.setTimeout(() => setSeek(null), 400);
             }} />
-          <Stack direction="row" justifyContent="space-between" sx={{ mt: -1 }}>
+          <Stack direction="row" justifyContent="space-between" sx={{ mt: -0.5 }}>
             <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: "tabular-nums" }}>{stopped ? "" : formatTime(pos)}</Typography>
-            {quality && !stopped && <Chip size="small" variant="outlined" label={quality} onClick={() => setPathOpen(true)} />}
             <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: "tabular-nums" }}>{stopped || !dur ? "" : formatTime(dur)}</Typography>
           </Stack>
         </Box>
@@ -113,8 +117,9 @@ export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boo
           </IconButton>
         </Stack>
 
-        <Stack direction="row" justifyContent="center">
-          <Chip icon={<BedtimeIcon />} label={sleepLabel ? `Sleep: ${sleepLabel}` : "Sleep timer"} variant={sleep ? "filled" : "outlined"}
+        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ pt: 1 }}>
+          {quality && !stopped ? <Chip size="small" variant="outlined" label={quality} onClick={() => setPathOpen(true)} /> : <span />}
+          <Chip size="small" icon={<BedtimeIcon />} label={sleepLabel ? `Sleep: ${sleepLabel}` : "Sleep timer"} variant={sleep ? "filled" : "outlined"}
             color={sleep ? "primary" : "default"} onClick={(e) => setSleepMenu(e.currentTarget)} />
         </Stack>
       </Stack>
