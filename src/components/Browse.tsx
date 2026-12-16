@@ -46,7 +46,7 @@ export function clearArtCache() {
   artCache.clear();
 }
 
-export function Cover({ rel, size, px }: { rel: string; size: number; px: number }) {
+export function Cover({ rel, size, px }: { rel: string; size: number; px: number | string }) {
   const k = `${size}:${rel}`;
   const [url, setUrl] = useState<string | null | undefined>(artCache.has(k) ? artCache.get(k) : undefined);
   useEffect(() => {
@@ -66,8 +66,8 @@ export function Cover({ rel, size, px }: { rel: string; size: number; px: number
     };
   }, [k, rel, size]);
   return (
-    <Box sx={{ width: px, height: px, borderRadius: 2, overflow: "hidden", bgcolor: "action.hover", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-      {url ? <img src={url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <AlbumIcon sx={{ fontSize: px / 2.5, color: "text.disabled" }} />}
+    <Box sx={{ width: px, height: typeof px === "number" ? px : undefined, aspectRatio: "1", borderRadius: 2, overflow: "hidden", bgcolor: "action.hover", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+      {url ? <img src={url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <AlbumIcon sx={{ fontSize: typeof px === "number" ? px / 2.5 : 40, color: "text.disabled" }} />}
     </Box>
   );
 }

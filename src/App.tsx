@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, BottomNavigation, BottomNavigationAction, Box, Button, CssBaseline, IconButton, Snackbar, Stack, ThemeProvider, Tooltip, Typography, useMediaQuery } from "@mui/material";
+import { Alert, Box, Button, CssBaseline, IconButton, Snackbar, Stack, ThemeProvider, Tooltip, Typography, useMediaQuery } from "@mui/material";
 import CloseIcon from "@mui/icons-material/Close";
 import SyncIcon from "@mui/icons-material/Sync";
 import UsbIcon from "@mui/icons-material/Usb";
@@ -29,15 +29,12 @@ import RipPage from "./pages/RipPage";
 import { PlayerProvider, usePlayer } from "./player/PlayerContext";
 import NowPlayingBar from "./components/NowPlayingBar";
 import QueueDrawer from "./components/QueueDrawer";
-import NowPlayingScreen from "./components/NowPlayingScreen";
 import BrandMark from "./components/BrandMark";
 import SoundDialog from "./components/SoundDialog";
 import { UpdateBanner } from "./components/Updates";
 import WelcomeDialog from "./components/WelcomeDialog";
 import { isPhone } from "./platform";
-
-// The phone app: music on the phone, no iPod, CD or TV tools.
-const PHONE_PAGES: Page[] = ["library", "dj", "podcasts", "playlists", "visualizer", "settings"];
+import PhoneApp from "./phone/PhoneApp";
 
 // Pages only for syncing an iPod.
 const IPOD_PAGES: Page[] = ["device", "sync", "themes"];
@@ -82,7 +79,7 @@ export default function App() {
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const [themePref, setThemePrefState] = useState<ThemePref>(loadThemePref);
   const mode = themePref === "system" ? (systemDark ? "dark" : "light") : themePref;
-  const theme = useMemo(() => makeTheme(mode), [mode]);
+  const theme = useMemo(() => makeTheme(mode, isPhone), [mode]);
   const setThemePref = (p: ThemePref) => {
     setThemePrefState(p);
     try {
@@ -99,7 +96,6 @@ export default function App() {
   const fill = FILL_PAGES.includes(page);
   const [queueOpen, setQueueOpen] = useState(false);
   const [soundOpen, setSoundOpen] = useState(false);
-  const [playerOpen, setPlayerOpen] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const nav = NAV.filter((n) => settings?.ipod !== false || !IPOD_PAGES.includes(n.id));
   // On short windows the rail drops its labels (they show as tooltips) so it
@@ -143,22 +139,6 @@ export default function App() {
     };
   }, [notify]);
 
-  // Phone: the Back button closes the player or queue, then returns to the
-  // Library; from there Android puts eSync in the background (MainActivity.kt).
-  const backRef = useRef<() => boolean>(() => false);
-  backRef.current = () => {
-    if (playerOpen) { setPlayerOpen(false); return true; }
-    if (queueOpen) { setQueueOpen(false); return true; }
-    if (soundOpen) { setSoundOpen(false); return true; }
-    if ((window as unknown as { esyncPageBack?: () => boolean }).esyncPageBack?.()) return true;
-    if (page !== "library") { setPage("library"); return true; }
-    return false;
-  };
-  useEffect(() => {
-    if (!isPhone) return;
-    (window as unknown as { esyncBack?: () => boolean }).esyncBack = () => backRef.current();
-  }, []);
-
   const updateSettings = async (next: Settings) => {
     setSettings(next);
     try {
@@ -173,6 +153,9 @@ export default function App() {
       <CssBaseline />
       <PlayerProvider onError={playerError}>
       <PlayerKeys />
+      {isPhone ? (
+        <PhoneApp settings={settings} onSettings={updateSettings} notify={notify} themePref={themePref} onThemeChange={setThemePref} />
+      ) : <>
       <Box sx={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <UpdateBanner />
       <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
@@ -222,19 +205,12 @@ export default function App() {
           {settings && page === "settings" && <SettingsPage settings={settings} onChange={updateSettings} themePref={themePref} onThemeChange={setThemePref} />}
         </Box>
       </Box>
-      <NowPlayingBar onQueue={() => setQueueOpen(true)} onSound={() => setSoundOpen(true)} onExpand={() => setPlayerOpen(true)} />
-      {isPhone && (
-        <BottomNavigation showLabels value={page} onChange={(_, v: Page) => setPage(v)} sx={{ flexShrink: 0, borderTop: 1, borderColor: "divider" }}>
-          {NAV.filter((n) => PHONE_PAGES.includes(n.id)).map((n) => (
-            <BottomNavigationAction key={n.id} value={n.id} label={n.label} icon={n.icon} sx={{ minWidth: 0, px: 0.5 }} />
-          ))}
-        </BottomNavigation>
-      )}
+      <NowPlayingBar onQueue={() => setQueueOpen(true)} onSound={() => setSoundOpen(true)} />
       </Box>
-      {isPhone && <NowPlayingScreen open={playerOpen} onClose={() => setPlayerOpen(false)} onQueue={() => { setPlayerOpen(false); setQueueOpen(true); }} />}
       <QueueDrawer open={queueOpen} onClose={() => setQueueOpen(false)} notify={notify} />
       <SoundDialog open={soundOpen} onClose={() => setSoundOpen(false)} />
-      {settings && !settings.welcomed && <WelcomeDialog settings={settings} onDone={(s, dj) => { updateSettings(s); setPage(dj ? "dj" : "library"); }} />}
+      </>}
+      {settings && !settings.welcomed && <WelcomeDialog settings={settings} onDone={(s, dj) => { updateSettings(s); if (!isPhone) setPage(dj ? "dj" : "library"); }} />}
       </PlayerProvider>
 
       <Snackbar open={!!toast} autoHideDuration={toast?.severity === "error" ? null : toast?.action ? 10000 : 5000} onClose={() => setToast(null)}

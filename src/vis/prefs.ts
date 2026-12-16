@@ -17,6 +17,10 @@ export interface VisPrefs {
   monitor: number | null;
   fullscreen: boolean;
   lastPreset: string | null;
+  /** Phone: the visualizer runs dimmed behind the menus. */
+  background: boolean;
+  /** Phone: frames a second for that background (15, 20 or 30). */
+  backgroundFps: number;
 }
 
 const KEY = "rbsync.vis";
@@ -30,6 +34,8 @@ const DEFAULTS: VisPrefs = {
   monitor: null,
   fullscreen: true,
   lastPreset: null,
+  background: true,
+  backgroundFps: 15,
 };
 
 export function loadVisPrefs(): VisPrefs {

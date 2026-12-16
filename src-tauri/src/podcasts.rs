@@ -377,6 +377,8 @@ pub(crate) fn play_episodes(app: &AppHandle, eps: &[(String, Episode)], place: O
     let place = match place {
         Some(p) => p,
         None => {
+            // Replacing the queue ends a DJ show.
+            crate::player::dj_mode_off(app, &st);
             st.player().send(Cmd::Clear);
             Place::Now
         }

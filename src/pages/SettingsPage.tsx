@@ -8,6 +8,27 @@ import { CloudBrowse, CloudService, DriveFolder, DriveStatus, Settings } from ".
 import { AboutSection } from "../components/Updates";
 import { android, isPhone } from "../platform";
 import { usePlayer } from "../player/PlayerContext";
+import { useVisPrefs } from "../vis/prefs";
+
+/** Phone: the visualizer behind the menus. */
+function BackgroundVisSection() {
+  const [prefs, setPrefs] = useVisPrefs();
+  return (
+    <Section title="Visualizer behind the menus">
+      <Toggle label="Run the visualizer dimmed behind the menus" checked={prefs.background} onChange={(v) => setPrefs({ background: v })} />
+      <Typography variant="body2" color="text.secondary">
+        It draws small and slowly back there, and stops when nothing is playing or the screen is off. Tap Visualizer for full quality.
+      </Typography>
+      <Stack direction="row" alignItems="center" spacing={1.5}>
+        <Typography variant="body2">Frames a second</Typography>
+        <ToggleButtonGroup exclusive size="small" value={prefs.backgroundFps} disabled={!prefs.background} aria-label="Background frames a second"
+          onChange={(_, v) => v && setPrefs({ backgroundFps: v })}>
+          {[15, 20, 30].map((f) => <ToggleButton key={f} value={f} sx={{ px: 2.5 }}>{f}</ToggleButton>)}
+        </ToggleButtonGroup>
+      </Stack>
+    </Section>
+  );
+}
 
 export default function SettingsPage({ settings, onChange, themePref, onThemeChange }: {
   settings: Settings;
@@ -18,7 +39,8 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => onChange({ ...settings, [k]: v });
   return (
     <Stack spacing={isPhone ? 2 : 3} sx={{ maxWidth: 760 }}>
-      <Typography variant={isPhone ? "h5" : "h4"}>Settings</Typography>
+      {/* (On the phone, Settings opens under its own header.) */}
+      {!isPhone && <Typography variant="h4">Settings</Typography>}
 
       <Section title="Appearance">
         <ToggleButtonGroup exclusive value={themePref} onChange={(_, v) => v && onThemeChange(v)} aria-label="Theme" size="small">
@@ -27,6 +49,8 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
           <ToggleButton value="system" sx={{ px: 3 }}>{isPhone ? "Match phone" : navigator.userAgent.includes("Mac") ? "Match macOS" : "Match Windows"}</ToggleButton>
         </ToggleButtonGroup>
       </Section>
+
+      {isPhone && <BackgroundVisSection />}
 
       {isPhone && (
         <Section title="Music on this phone">

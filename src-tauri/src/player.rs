@@ -5,6 +5,7 @@ use base64::Engine;
 use rbsync_core::art::{self, ArtOptions};
 use rbsync_core::library::{LibraryDb, RefreshReport, Track};
 use rbsync_player::engine::{Cmd, Entry, Mark, Place, QueueEntry, Saved};
+use rbsync_player::queue::Repeat;
 use rbsync_player::{Player, PlayerSettings, Status};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -20,6 +21,17 @@ pub struct PlayerState {
     art_cache: Mutex<lru::Cache>,
     /// True once OS media controls (SMTC / Now Playing / MPRIS) are attached.
     pub(crate) os_media: std::sync::atomic::AtomicBool,
+    /// While a DJ show plays: shuffle and repeat as they were before it
+    /// started (the DJ turns both off), put back when the DJ ends.
+    dj: Mutex<Option<DjMode>>,
+}
+
+#[derive(Serialize, serde::Deserialize, Clone, Copy)]
+struct DjMode {
+    shuffle: bool,
+    repeat: Repeat,
+    #[serde(skip)]
+    started: Option<std::time::Instant>,
 }
 
 mod lru {
@@ -80,12 +92,15 @@ pub fn init(app: &AppHandle) -> PlayerState {
     let player = Player::new(settings);
     player.set_mark_check(mark_check(app.clone()));
     restore_queue(app, &player);
+    // A DJ show was playing when eSync last closed: still the DJ's.
+    let dj = dj_mode_path(app).ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<DjMode>(&b).ok());
     PlayerState {
         player,
         tracks: Mutex::new(Vec::new()),
         ratings: Mutex::new(HashMap::new()),
         art_cache: Mutex::new(lru::Cache::default()),
         os_media: std::sync::atomic::AtomicBool::new(false),
+        dj: Mutex::new(dj),
     }
 }
 
@@ -345,6 +360,8 @@ pub fn player_queue(app: AppHandle, st: State<'_, PlayerState>) -> QueueView {
 #[tauri::command]
 pub fn player_play(app: AppHandle, st: State<'_, PlayerState>, rels: Vec<String>, start: Option<usize>) -> CmdResult<()> {
     let root = library_root(&app)?;
+    // Other music: the DJ is done.
+    dj_mode_off(&app, &st);
     let mut paths: Vec<PathBuf> = rels.iter().map(|r| abs(&root, r)).collect();
     let start = match start {
         Some(i) => i,
@@ -480,19 +497,93 @@ pub fn player_set_settings(app: AppHandle, st: State<'_, PlayerState>, settings:
     apply_player_settings(&app, &st, settings)
 }
 
-/// Turn shuffle off (and remember that), so a DJ show plays in its order.
-pub fn shuffle_off(app: &AppHandle, st: &PlayerState) {
+fn dj_mode_path(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(config_dir(app)?.join("dj-mode.json"))
+}
+
+/// Change shuffle and repeat, and remember them.
+fn set_play_mode(app: &AppHandle, st: &PlayerState, shuffle: bool, repeat: Repeat) {
     let mut s = st.player.settings();
-    if !s.shuffle {
+    if s.shuffle == shuffle && s.repeat == repeat {
         return;
     }
-    s.shuffle = false;
-    st.player.send(Cmd::Settings(s.clone()));
-    if let Ok(p) = player_settings_path(app) {
-        if let Ok(json) = serde_json::to_string_pretty(&s) {
-            let _ = std::fs::write(p, json);
-        }
+    s.shuffle = shuffle;
+    s.repeat = repeat;
+    let _ = apply_player_settings(app, st, s);
+}
+
+/// A DJ show starts: shuffle would scatter its sets and intros, and repeat
+/// would loop them, so both go off until the DJ ends. What they were is
+/// kept (on disk too, so a restart mid-show still puts them back).
+pub(crate) fn dj_mode_on(app: &AppHandle, st: &PlayerState) {
+    let mut dj = st.dj.lock().unwrap();
+    let now = st.player.settings();
+    let mode = match *dj {
+        // A new show while one plays keeps the settings from before the first.
+        Some(m) => DjMode { started: Some(std::time::Instant::now()), ..m },
+        None => DjMode { shuffle: now.shuffle, repeat: now.repeat, started: Some(std::time::Instant::now()) },
+    };
+    *dj = Some(mode);
+    drop(dj);
+    if let (Ok(p), Ok(json)) = (dj_mode_path(app), serde_json::to_vec(&mode)) {
+        let _ = std::fs::write(p, json);
     }
+    set_play_mode(app, st, false, Repeat::Off);
+    let _ = app.emit("dj-mode", true);
+}
+
+/// The DJ ends (other music started, the show ran out, or End DJ): shuffle
+/// and repeat go back to what they were.
+pub(crate) fn dj_mode_off(app: &AppHandle, st: &PlayerState) {
+    let Some(mode) = st.dj.lock().unwrap().take() else { return };
+    if let Ok(p) = dj_mode_path(app) {
+        let _ = std::fs::remove_file(p);
+    }
+    set_play_mode(app, st, mode.shuffle, mode.repeat);
+    let _ = app.emit("dj-mode", false);
+}
+
+/// Playing stopped. The end of the show ends the DJ, but not in the first
+/// seconds of a show (the song before it may stop as the show starts).
+pub(crate) fn dj_stopped(app: &AppHandle, st: &PlayerState) {
+    let fresh = st.dj.lock().unwrap().is_some_and(|m| m.started.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5)));
+    if !fresh {
+        dj_mode_off(app, st);
+    }
+}
+
+/// For the phone's Home page: songs played lately (newest first, with when)
+/// and songs rated 4 or 5 stars lately.
+#[derive(Serialize)]
+pub struct HomeFeed {
+    recent: Vec<(String, i64)>,
+    rated: Vec<(String, u8, i64)>,
+}
+
+#[tauri::command]
+pub fn home_feed(app: AppHandle) -> CmdResult<HomeFeed> {
+    let db = library_db(&app)?;
+    let mut recent: Vec<(String, i64)> = db.plays().map_err(err)?.into_iter().map(|(rel, (_, last))| (rel, last)).collect();
+    recent.sort_by(|a, b| b.1.cmp(&a.1));
+    recent.truncate(300);
+    let mut rated: Vec<(String, u8, i64)> =
+        db.ratings().map_err(err)?.into_iter().filter(|(_, (stars, _))| *stars >= 4).map(|(rel, (stars, at))| (rel, stars, at)).collect();
+    rated.sort_by(|a, b| b.2.cmp(&a.2));
+    rated.truncate(40);
+    Ok(HomeFeed { recent, rated })
+}
+
+/// Whether a DJ show is what's playing.
+#[tauri::command]
+pub fn dj_mode(st: State<'_, PlayerState>) -> bool {
+    st.dj.lock().unwrap().is_some()
+}
+
+/// End DJ: the show keeps playing as a plain queue, with shuffle and
+/// repeat back as they were.
+#[tauri::command]
+pub fn dj_end(app: AppHandle, st: State<'_, PlayerState>) {
+    dj_mode_off(&app, &st);
 }
 
 /// Album art for a track as a data URL (embedded picture, else the

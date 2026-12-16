@@ -37,15 +37,15 @@ const ROW = isPhone ? 60 : 36;
 
 type SortKey = "default" | "title" | "artist" | "album" | "duration_ms" | "rating" | "added" | "quality";
 
-function fold(s: string): string {
+export function fold(s: string): string {
   return s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 }
 
-function artistOf(t: Track) {
+export function artistOf(t: Track) {
   return t.album_artist || t.artist;
 }
 
-function albumKey(t: Track) {
+export function albumKey(t: Track) {
   return `${fold(artistOf(t))}\u0001${fold(t.album)}`;
 }
 
@@ -60,8 +60,8 @@ function stemOf(rel: string) {
   return dot > 0 ? name.slice(0, dot) : name;
 }
 
-type View = "songs" | "albums" | "artists" | "genres" | "folders" | "fix";
-type Filter = { kind: "album" | "artist" | "genre" | "fix"; value: string; label: string } | null;
+export type View = "songs" | "albums" | "artists" | "genres" | "folders" | "fix";
+export type Filter = { kind: "album" | "artist" | "genre" | "fix"; value: string; label: string } | null;
 
 type FixId = "no_genre" | "no_year" | "no_track" | "filename_title" | "mixed_artists" | "no_cover";
 const FIXES: { id: FixId; label: string; help: string }[] = [
@@ -107,7 +107,16 @@ const COLS: { key: SortKey; label: string; width: string; align?: "right" }[] = 
 ];
 const GRID = `40px ${COLS.map((c) => c.width).join(" ")}`;
 
-export default function LibraryPage({ settings, notify }: { settings: Settings; notify: Notify }) {
+/** The phone's Library tab picks the view (its chips stand in for the tabs)
+ *  and Search jumps to an artist or album. Search lives on its own tab there. */
+export interface PhoneNav {
+  view: View;
+  setView: (v: View) => void;
+  /** Open this view and filter (a new `seq` each time). */
+  jump: { seq: number; view: View; filter: Filter } | null;
+}
+
+export default function LibraryPage({ settings, notify, phoneNav }: { settings: Settings; notify: Notify; phoneNav?: PhoneNav }) {
   const player = usePlayer();
   const { tracks, tracksVersion, setTracks, patchTracks, status } = player;
   const [query, setQuery] = useState("");
@@ -117,10 +126,21 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<{ x: number; y: number; rels: string[] } | null>(null);
   const anchor = useRef<number | null>(null);
-  const [view, setView] = useState<View>("songs");
+  const [ownView, setOwnView] = useState<View>("songs");
+  const view = phoneNav?.view ?? ownView;
+  const setView = phoneNav?.setView ?? setOwnView;
   // Folders view: the folder being shown ("" is the top of the music folder).
   const [folder, setFolder] = useState("");
   const [filter, setFilter] = useState<Filter>(null);
+  const jumpSeq = phoneNav?.jump?.seq;
+  useEffect(() => {
+    const j = phoneNav?.jump;
+    if (!j) return;
+    setQuery("");
+    setFilter(j.filter);
+    setView(j.view);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpSeq]);
   const [editing, setEditing] = useState<Track[] | null>(null);
   const [history, setHistory] = useState<(EditBatch & { kind: "tags" | "moves" })[] | null>(null);
   const [tidy, setTidy] = useState<string[] | null>(null);
@@ -294,9 +314,11 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
   // Phone Back goes up a folder first.
   useEffect(() => {
     const w = window as unknown as { esyncPageBack?: () => boolean };
-    w.esyncPageBack = view === "folders" && folder ? () => { setFolder(folder.split("/").slice(0, -1).join("/")); return true; } : undefined;
+    w.esyncPageBack = view === "folders" && folder ? () => { setFolder(folder.split("/").slice(0, -1).join("/")); return true; }
+      // Phone: Back closes an open album or artist.
+      : phoneNav && filter ? () => { setFilter(null); return true; } : undefined;
     return () => { w.esyncPageBack = undefined; };
-  }, [view, folder]);
+  }, [view, folder, filter, !!phoneNav]);
   const genres = useMemo(() => (view === "genres" ? groups("genre") : []), [view, groups]);
 
   const fixCounts = useMemo(() => {
@@ -555,14 +577,14 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
     <Stack sx={{ height: "100%", minHeight: 0 }} spacing={2}>
       <Stack direction="row" spacing={isPhone ? 1 : 2} alignItems="center" useFlexGap flexWrap={isPhone ? "wrap" : "nowrap"}>
         {!isPhone && <Typography variant="h4" sx={{ flexShrink: 0 }}>Library</Typography>}
-        <TextField
+        {!phoneNav && <TextField
           placeholder="Search songs, artists, albums"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon /></InputAdornment> }}
           size={isPhone ? "small" : "medium"}
           sx={isPhone ? { flex: "1 1 100%" } : { maxWidth: 420, minWidth: 160 }}
-        />
+        />}
         <Typography variant="body2" color="text.secondary" sx={{ flexShrink: 0 }}>
           {query || filter ? `${visible.length.toLocaleString()} of ` : ""}{tracks.length.toLocaleString()} songs
         </Typography>
@@ -575,14 +597,14 @@ export default function LibraryPage({ settings, notify }: { settings: Settings; 
         <Button sx={{ flexShrink: 0, whiteSpace: "nowrap" }} startIcon={<RefreshIcon />} onClick={rescan} disabled={!!scan}>Rescan</Button>
       </Stack>
       <Stack direction="row" alignItems="center" spacing={2} sx={{ mt: "8px !important", minWidth: 0 }}>
-        <Tabs variant={isPhone ? "scrollable" : "standard"} scrollButtons={false} sx={{ minWidth: 0 }} value={view} onChange={(_, v: View) => { setView(v); if (v === "fix" || (filter?.kind === "fix" && v !== "songs")) setFilter(null); }}>
+        {!phoneNav && <Tabs variant={isPhone ? "scrollable" : "standard"} scrollButtons={false} sx={{ minWidth: 0 }} value={view} onChange={(_, v: View) => { setView(v); if (v === "fix" || (filter?.kind === "fix" && v !== "songs")) setFilter(null); }}>
           <Tab value="songs" label="Songs" />
           <Tab value="albums" label="Albums" />
           <Tab value="artists" label="Artists" />
           <Tab value="genres" label="Genres" />
           <Tab value="folders" label="Folders" />
           {!isPhone && <Tab value="fix" label="Needs attention" />}
-        </Tabs>
+        </Tabs>}
         {offline.enabled && <Chip size="small" icon={<DownloadDoneIcon />} label="On this phone" color={offlineOnly ? "primary" : "default"}
           variant={offlineOnly ? "filled" : "outlined"} onClick={() => setOfflineOnly(!offlineOnly)} sx={{ flexShrink: 0 }} />}
         {filter && view !== "fix" && !isPhone && <Chip label={filter.label} onDelete={() => setFilter(null)} color="primary" variant="outlined" />}

@@ -48,6 +48,10 @@ pub fn start(app: &AppHandle) {
                 let _ = h.emit("player-queue", build_queue_view(&h, &st));
             }
             let state_changed = last_state != Some(view.status.state);
+            // A DJ show ran out (or was stopped): shuffle and repeat come back.
+            if state_changed && last_state.is_some() && view.status.state == PlayState::Stopped {
+                crate::player::dj_stopped(&h, &st);
+            }
             last_state = Some(view.status.state);
             // Not on the first pass: last run's queue may not be back yet.
             if !first && (queue_changed || state_changed || (view.status.state == PlayState::Playing && saved_at.elapsed() >= Duration::from_secs(15))) {

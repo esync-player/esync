@@ -15,9 +15,52 @@ export const BRAND = {
 /** The window colour before the theme loads (kept in step with public/theme-boot.js). */
 export const WINDOW_BG = { dark: BRAND.obsidian, light: BRAND.titanium };
 
-export function makeTheme(mode: "light" | "dark") {
+/**
+ * `phone`: the phone app's own look. Square edges, Space Grotesk headings,
+ * and see-through cards so the visualizer running behind the menus shows.
+ */
+export function makeTheme(mode: "light" | "dark", phone = false) {
   const light = mode === "light";
   const scroll = light ? "#B4B6BC" : "#3A3C43";
+  const base = makeDesktopTheme(mode, light, scroll);
+  if (!phone) return base;
+  const solid = light ? "#FFFFFF" : "#141417";
+  const glass = light ? "rgba(255,255,255,0.84)" : "rgba(18,18,22,0.72)";
+  const display = '"Space Grotesk", Inter, "Roboto Flex", system-ui, sans-serif';
+  return createTheme(base, {
+    palette: { background: { paper: glass } },
+    shape: { borderRadius: 2 },
+    typography: {
+      h4: { fontFamily: display, fontWeight: 700, letterSpacing: -0.8 },
+      h5: { fontFamily: display, fontWeight: 700, letterSpacing: -0.6 },
+      h6: { fontFamily: display, fontWeight: 600 },
+    },
+    components: {
+      MuiCssBaseline: {
+        styleOverrides: {
+          "html, body, #root": { height: "100%", overflow: "hidden" },
+          "*": { scrollbarWidth: "none" },
+          "*::-webkit-scrollbar": { width: 0, height: 0 },
+          // Frosted panels over the visualizer: header, player, tabs.
+          ".es-panel": { backgroundColor: light ? "rgba(242,242,244,.78)" : "rgba(16,17,20,.66)", WebkitBackdropFilter: "blur(18px) saturate(1.2)", backdropFilter: "blur(18px) saturate(1.2)" },
+        },
+      },
+      MuiButton: { styleOverrides: { root: { borderRadius: 0, paddingInline: 18, minHeight: 40 } } },
+      MuiCard: { styleOverrides: { root: { borderRadius: 0 } } },
+      MuiChip: { styleOverrides: { root: { borderRadius: 0 } } },
+      // Menus, dialogs and sheets stay solid: nothing should show through
+      // something you're reading closely.
+      MuiPopover: { styleOverrides: { paper: { backgroundColor: solid } } },
+      MuiDialog: { styleOverrides: { paper: { backgroundColor: solid, borderRadius: 0 } } },
+      MuiDrawer: { styleOverrides: { paper: { backgroundColor: solid } } },
+      MuiOutlinedInput: { styleOverrides: { root: { borderRadius: 0 } } },
+      MuiToggleButton: { styleOverrides: { root: { borderRadius: 0 } } },
+      MuiToggleButtonGroup: { styleOverrides: { grouped: { borderRadius: 0 } } },
+    },
+  });
+}
+
+function makeDesktopTheme(mode: "light" | "dark", light: boolean, scroll: string) {
   return createTheme({
     palette: {
       mode,

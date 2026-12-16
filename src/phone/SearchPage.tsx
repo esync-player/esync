@@ -1,0 +1,175 @@
+// Phone: Search, a tab of its own (no search bar across every page).
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Box, ButtonBase, InputBase, Stack, Typography } from "@mui/material";
+import SearchIcon from "@mui/icons-material/SearchRounded";
+import CloseIcon from "@mui/icons-material/CloseRounded";
+import PersonIcon from "@mui/icons-material/PersonRounded";
+import { Track } from "../api";
+import { usePlayer } from "../player/PlayerContext";
+import { Cover } from "../components/Browse";
+import { albumKey, artistOf, Filter, fold, View } from "../pages/LibraryPage";
+import { DISPLAY, kicker, pageTitle, sectionTitle } from "./look";
+
+const RECENT_KEY = "esync.phone.searches";
+
+function loadRecent(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string").slice(0, 8) : [];
+  } catch {
+    return [];
+  }
+}
+
+export type LibrarySection = View | "playlists" | "dj" | "podcasts";
+
+const BROWSE: { label: string; sub: string; to: LibrarySection }[] = [
+  { label: "Folders", sub: "Your drive, as it is on disk", to: "folders" },
+  { label: "Albums", sub: "Every album, by artist", to: "albums" },
+  { label: "Artists", sub: "A to Z", to: "artists" },
+  { label: "Genres", sub: "From your tags", to: "genres" },
+  { label: "Playlists", sub: "Yours and the smart ones", to: "playlists" },
+  { label: "DJ", sub: "Shows and stations", to: "dj" },
+  { label: "Podcasts", sub: "NPR, BBC and more", to: "podcasts" },
+  { label: "Songs", sub: "Everything, with Play all", to: "songs" },
+];
+
+export default function SearchPage({ active, openLibrary }: {
+  active: boolean;
+  /** Show a Library section, optionally narrowed to an artist or album. */
+  openLibrary: (section: LibrarySection, filter?: Filter) => void;
+}) {
+  const player = usePlayer();
+  const { tracks, tracksVersion } = player;
+  const [q, setQ] = useState("");
+  const [recent, setRecent] = useState<string[]>(loadRecent);
+  const input = useRef<HTMLInputElement>(null);
+
+  // The keyboard comes up when the tab is opened.
+  useEffect(() => {
+    if (active) window.setTimeout(() => input.current?.focus(), 150);
+  }, [active]);
+
+  const folded = useMemo(() => tracks.map((t) => fold(`${t.title} ${t.artist} ${t.album_artist} ${t.album} ${t.genre} ${t.year ?? ""}`)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tracksVersion]);
+
+  const words = fold(q).split(/\s+/).filter(Boolean);
+  const results = useMemo(() => {
+    if (!words.length) return null;
+    const songs: Track[] = [];
+    const artists = new Map<string, string>();
+    const albums = new Map<string, Track>();
+    tracks.forEach((t, i) => {
+      if (!words.every((w) => folded[i].includes(w))) return;
+      if (songs.length < 60) songs.push(t);
+      const a = artistOf(t);
+      if (a && words.every((w) => fold(a).includes(w)) && !artists.has(fold(a))) artists.set(fold(a), a);
+      if (t.album && words.every((w) => fold(`${a} ${t.album}`).includes(w)) && !albums.has(albumKey(t))) albums.set(albumKey(t), t);
+    });
+    return { songs, artists: [...artists.entries()].slice(0, 5), albums: [...albums.entries()].slice(0, 6) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, tracksVersion, folded]);
+
+  const remember = () => {
+    const v = q.trim();
+    if (!v) return;
+    const next = [v, ...recent.filter((r) => r.toLowerCase() !== v.toLowerCase())].slice(0, 8);
+    setRecent(next);
+    try {
+      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+    } catch {
+      // not kept
+    }
+  };
+
+  return (
+    <Stack spacing={2} sx={{ px: 2, pt: 2.5, pb: 3 }}>
+      <Typography component="h1" sx={pageTitle}>Search</Typography>
+      <Stack direction="row" alignItems="center" spacing={1.25} sx={{ height: 48, px: 1.5, border: "1px solid rgba(242,242,244,.35)", bgcolor: "rgba(10,10,12,.55)" }}>
+        <SearchIcon sx={{ color: "primary.main" }} />
+        <InputBase inputRef={input} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Songs, artists, albums"
+          inputProps={{ "aria-label": "Search your library", enterKeyHint: "search" }}
+          onKeyDown={(e) => { if (e.key === "Enter") { remember(); (e.target as HTMLInputElement).blur(); } }}
+          sx={{ flex: 1, fontSize: 15 }} />
+        {q && <ButtonBase aria-label="Clear" onClick={() => { setQ(""); input.current?.focus(); }} sx={{ width: 40, height: 40 }}><CloseIcon fontSize="small" /></ButtonBase>}
+      </Stack>
+
+      {!results && (
+        <>
+          {recent.length > 0 && (
+            <Stack spacing={1}>
+              <Typography sx={kicker}>Recent</Typography>
+              <Stack direction="row" flexWrap="wrap" useFlexGap gap={0.75}>
+                {recent.map((r) => (
+                  <ButtonBase key={r} onClick={() => setQ(r)} sx={{ height: 36, px: 1.5, bgcolor: "rgba(242,242,244,.08)", fontSize: 13 }}>{r}</ButtonBase>
+                ))}
+              </Stack>
+            </Stack>
+          )}
+          <Stack spacing={1}>
+            <Typography sx={kicker}>Browse</Typography>
+            <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 1 }}>
+              {BROWSE.map((b, i) => (
+                <ButtonBase key={b.label} onClick={() => openLibrary(b.to)}
+                  sx={{ height: 64, px: 1.5, display: "flex", flexDirection: "column", alignItems: "flex-start", justifyContent: "center", gap: 0.25, textAlign: "left",
+                    bgcolor: "background.paper", borderLeft: "3px solid", borderColor: i % 3 === 0 ? "primary.main" : i % 3 === 1 ? "#F2F2F4" : "#9A9CA3" }}>
+                  <Typography sx={{ fontFamily: DISPLAY, fontWeight: 600, fontSize: 16 }}>{b.label}</Typography>
+                  <Typography variant="caption" color="text.secondary">{b.sub}</Typography>
+                </ButtonBase>
+              ))}
+            </Box>
+          </Stack>
+        </>
+      )}
+
+      {results && (
+        <>
+          {results.artists.length > 0 && (
+            <Stack spacing={0.5}>
+              <Typography component="h2" sx={sectionTitle}>Artists</Typography>
+              {results.artists.map(([k, name]) => (
+                <ButtonBase key={k} onClick={() => { remember(); openLibrary("albums", { kind: "artist", value: k, label: `Artist: ${name}` }); }}
+                  sx={{ height: 52, gap: 1.5, px: 1, justifyContent: "flex-start", bgcolor: "background.paper" }}>
+                  <Box sx={{ width: 36, height: 36, borderRadius: "50%", bgcolor: "action.hover", display: "grid", placeItems: "center" }}><PersonIcon fontSize="small" /></Box>
+                  <Typography sx={{ fontWeight: 600 }} noWrap>{name}</Typography>
+                </ButtonBase>
+              ))}
+            </Stack>
+          )}
+          {results.albums.length > 0 && (
+            <Stack spacing={1}>
+              <Typography component="h2" sx={sectionTitle}>Albums</Typography>
+              <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 1 }}>
+                {results.albums.map(([k, t]) => (
+                  <ButtonBase key={k} onClick={() => { remember(); openLibrary("songs", { kind: "album", value: k, label: `Album: ${t.album}` }); }}
+                    sx={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 0.5, textAlign: "left" }}>
+                    <Cover rel={t.rel} size={256} px="100%" />
+                    <Typography sx={{ fontSize: 12.5, fontWeight: 600 }} noWrap>{t.album}</Typography>
+                    <Typography variant="caption" color="text.secondary" noWrap component="div">{artistOf(t)}</Typography>
+                  </ButtonBase>
+                ))}
+              </Box>
+            </Stack>
+          )}
+          <Stack spacing={0.5}>
+            <Typography component="h2" sx={sectionTitle}>Songs</Typography>
+            {results.songs.length === 0 && <Typography color="text.secondary">Nothing in your library matches "{q}".</Typography>}
+            <Box sx={{ bgcolor: "background.paper" }}>
+              {results.songs.map((t, i) => (
+                <ButtonBase key={t.rel} onClick={() => { remember(); player.play(results.songs.map((s) => s.rel), i); }}
+                  sx={{ width: "100%", display: "flex", alignItems: "center", gap: 1.5, px: 1.5, py: 1, justifyContent: "flex-start", textAlign: "left", borderBottom: 1, borderColor: "divider" }}>
+                  <Cover rel={t.rel} size={160} px={44} />
+                  <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Typography variant="body2" noWrap sx={{ fontWeight: 600, color: t.rel === player.status?.rel ? "primary.main" : "text.primary" }}>{t.title}</Typography>
+                    <Typography variant="caption" noWrap component="div" color="text.secondary">{t.artist} · {t.album}</Typography>
+                  </Box>
+                </ButtonBase>
+              ))}
+            </Box>
+          </Stack>
+        </>
+      )}
+    </Stack>
+  );
+}

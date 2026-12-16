@@ -669,14 +669,14 @@ pub(crate) fn play_show(app: &AppHandle, show: Show) -> CmdResult<()> {
     crate::dj::remember_show(&app, &show);
     #[cfg(mobile)]
     crate::pc_shows::mark_played(&app, &show);
-    // A show is a running order: shuffle would scatter its sets and intros.
-    crate::player::shuffle_off(&app, &st);
     let l = layout(&app)?;
     let voice = voice_of(&cfg, &l);
     let speak = cfg.voice_enabled && voice.is_some();
     let songs = |set: &DjSet| -> Vec<PathBuf> { set.picks.iter().map(|p| abs(&root, &p.rel)).collect() };
     if !speak || show.sets.is_empty() {
         let all: Vec<PathBuf> = show.sets.iter().flat_map(&songs).collect();
+        // A show is a running order: shuffle and repeat go off until it ends.
+        crate::player::dj_mode_on(&app, &st);
         st.player().send(Cmd::PlayQueue { paths: all, start: 0 });
         return Ok(());
     }
@@ -691,6 +691,7 @@ pub(crate) fn play_show(app: &AppHandle, show: Show) -> CmdResult<()> {
         first.push(p);
     }
     first.extend(songs(&show.sets[0]));
+    crate::player::dj_mode_on(&app, &st);
     st.player().send(Cmd::PlayQueue { paths: first, start: 0 });
     // The rest, in order, in the background.
     let rest: Vec<(String, String, Vec<PathBuf>)> = show.sets[1..].iter().map(|s| (s.intro.clone(), s.title.clone(), songs(s))).collect();

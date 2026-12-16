@@ -53,17 +53,32 @@ export interface VisCanvasProps {
   /** Called right after each frame is drawn, with the preset label to show
    *  (or null). */
   onFrame?: (canvas: HTMLCanvasElement, label: string | null) => void;
+  /** "low": the phone's background behind the menus, drawn small (about a
+   *  quarter of the pixels) and only `fps` times a second. "full": the
+   *  visualizer itself. Can change while it runs. */
+  power?: "full" | "low";
+  /** Frames a second in "low" power. */
+  fps?: number;
+  /** Stop drawing (nothing playing); the last frame stays. */
+  paused?: boolean;
 }
 
-export default function VisCanvas({ showName = true, role = "normal", fixedSize, leadMs, onFrame }: VisCanvasProps) {
+export default function VisCanvas({ showName = true, role = "normal", fixedSize, leadMs, onFrame, power = "full", fps = 15, paused = false }: VisCanvasProps) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [label, setLabel] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   // Read by the render loop without restarting it.
-  const live = useRef({ leadMs, onFrame, label: null as string | null });
+  const live = useRef({ leadMs, onFrame, label: null as string | null, power, fps, paused, resize: null as (() => void) | null });
   live.current.leadMs = leadMs;
   live.current.onFrame = onFrame;
+  live.current.fps = fps;
+  live.current.paused = paused;
+  // Power changes the drawing size: resize once it's running.
+  useEffect(() => {
+    live.current.power = power;
+    live.current.resize?.();
+  }, [power]);
 
   useEffect(() => {
     let alive = true;
@@ -90,11 +105,13 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       if (!alive || !canvas.current || !box.current) return;
       const names = Object.keys(presets).sort((a, b) => a.localeCompare(b));
       const el = canvas.current;
-      let scale = loadVisPrefs().renderScale;
+      let scale = live.current.power === "low" ? 1 : loadVisPrefs().renderScale;
       const size = () => {
         if (fixedSize) return { w: fixedSize.w, h: fixedSize.h };
         const r = box.current!.getBoundingClientRect();
-        const dpr = window.devicePixelRatio || 1;
+        // Low power: half the page's own size, so a quarter of the pixels
+        // (it sits dimmed behind the menus, where detail doesn't show).
+        const dpr = live.current.power === "low" ? 0.5 : window.devicePixelRatio || 1;
         const w = Math.max(1, Math.round(r.width * dpr * scale));
         const h = Math.max(1, Math.round(r.height * dpr * scale));
         return { w, h };
@@ -109,13 +126,17 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         setFailed(`The visualizer couldn't start: ${e}`);
         return;
       }
-      const ro = new ResizeObserver(() => {
-        scale = loadVisPrefs().renderScale;
-        ({ w, h } = size());
+      const resize = () => {
+        scale = live.current.power === "low" ? 1 : loadVisPrefs().renderScale;
+        const next = size();
+        if (next.w === w && next.h === h) return;
+        ({ w, h } = next);
         el.width = w;
         el.height = h;
         viz.setRendererSize(w, h);
-      });
+      };
+      live.current.resize = resize;
+      const ro = new ResizeObserver(resize);
       ro.observe(box.current);
 
       // Preset choice: history for Previous, favourites, auto-change.
@@ -229,6 +250,12 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       };
       const frame = () => {
         if (!alive) return;
+        // Nothing playing, or the screen is off: draw nothing, check back
+        // now and then.
+        if (live.current.paused || document.hidden) {
+          timer = window.setTimeout(frame, 300);
+          return;
+        }
         fetchAudio();
         const p = loadPrefsCached();
         if (!following && !locked && p.autoSeconds > 0 && performance.now() - changedAt > p.autoSeconds * 1000) random(p.blendSeconds);
@@ -245,10 +272,12 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
           const now = performance.now();
           if (due < now - 100) due = now; // fell far behind: don't burst
           timer = window.setTimeout(frame, Math.max(0, due - now));
+        } else if (live.current.power === "low") {
+          timer = window.setTimeout(frame, 1000 / Math.max(5, live.current.fps));
         } else raf = requestAnimationFrame(frame);
       };
       next();
-      cleanup.push(() => ro.disconnect());
+      cleanup.push(() => ro.disconnect(), () => { live.current.resize = null; });
     })().catch((e) => setFailed(String(e)));
 
     return () => {

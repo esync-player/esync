@@ -1,0 +1,237 @@
+// Phone: Home. What you've been into lately, the news, and the DJ.
+import { useEffect, useMemo, useState } from "react";
+import { Box, Button, ButtonBase, CircularProgress, Stack, Typography } from "@mui/material";
+import PlayArrowIcon from "@mui/icons-material/PlayArrowRounded";
+import StarIcon from "@mui/icons-material/StarRounded";
+import { api, formatTime, PodcastsView, Track } from "../api";
+import { usePlayer } from "../player/PlayerContext";
+import { Cover } from "../components/Browse";
+import { albumKey, artistOf } from "../pages/LibraryPage";
+import type { Notify } from "../App";
+import { startDj } from "./dj";
+import { DISPLAY, kicker, MONO, pageTitle, sectionTitle } from "./look";
+
+interface AlbumTile {
+  key: string;
+  title: string;
+  artist: string;
+  rels: string[];
+}
+
+function partOfDay(d: Date): string {
+  const h = d.getHours();
+  return h < 5 ? "late night" : h < 12 ? "morning" : h < 17 ? "afternoon" : h < 22 ? "evening" : "late night";
+}
+
+/** The albums (in order of first appearance) the given songs belong to. */
+function albumsOf(rels: string[], byLower: Map<string, Track>, albumSongs: Map<string, string[]>, max: number): AlbumTile[] {
+  const out: AlbumTile[] = [];
+  const seen = new Set<string>();
+  for (const r of rels) {
+    const t = byLower.get(r.toLowerCase());
+    if (!t || !t.album) continue;
+    const k = albumKey(t);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ key: k, title: t.album, artist: artistOf(t), rels: albumSongs.get(k) ?? [t.rel] });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+export default function HomePage({ active, djOn, notify, openDj }: { active: boolean; djOn: boolean; notify: Notify; openDj: () => void }) {
+  const player = usePlayer();
+  const { tracks, tracksVersion, status } = player;
+  const [feed, setFeed] = useState<{ recent: [string, number][]; rated: [string, number, number][] } | null>(null);
+  const [pods, setPods] = useState<PodcastsView | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  // Fresh each time Home comes back into view.
+  useEffect(() => {
+    if (!active) return;
+    api.homeFeed().then(setFeed).catch(() => {});
+    api.podcasts(false).then(setPods).catch(() => {});
+  }, [active]);
+  useEffect(() => {
+    const un = api.onPodcasts(() => api.podcasts(false).then(setPods).catch(() => {}));
+    return () => { un.then((f) => f()); };
+  }, []);
+
+  const byLower = useMemo(() => new Map(tracks.map((t) => [t.rel.toLowerCase(), t])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tracksVersion]);
+  // Every album's songs, in shelf order.
+  const albumSongs = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const t of tracks) {
+      if (!t.album) continue;
+      const k = albumKey(t);
+      const a = m.get(k);
+      if (a) a.push(t.rel);
+      else m.set(k, [t.rel]);
+    }
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tracksVersion]);
+
+  const recentAlbums = useMemo(() => albumsOf(feed?.recent.map(([r]) => r) ?? [], byLower, albumSongs, 6), [feed, byLower, albumSongs]);
+  const freshAlbums = useMemo(() => {
+    const newest = [...tracks].sort((a, b) => b.added - a.added).slice(0, 400).map((t) => t.rel);
+    return albumsOf(newest, byLower, albumSongs, 6);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tracksVersion, byLower, albumSongs]);
+  const rated = useMemo(() => (feed?.rated ?? []).map(([r]) => byLower.get(r.toLowerCase())).filter((t): t is Track => !!t).slice(0, 5), [feed, byLower]);
+
+  const run = async (key: string, f: () => Promise<unknown>) => {
+    setBusy(key);
+    try {
+      await f();
+    } catch (e) {
+      notify(String(e instanceof Error ? e.message : e), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // Continue listening: the paused song, then podcast episodes part-way through.
+  const cur = status?.rel ? player.byRel.get(status.rel) : undefined;
+  const paused = status?.state === "paused" && !!status.path;
+  const halfHeard = (pods?.shows ?? []).flatMap((s) => s.episodes.filter((e) => e.pos_ms > 0 && !e.played && e.downloaded).slice(0, 1).map((e) => ({ show: s, ep: e }))).slice(0, 2);
+  const now = new Date();
+
+  return (
+    <Stack spacing={2.75} sx={{ px: 2, pt: 2.5, pb: 3 }}>
+      <Box>
+        <Typography sx={kicker}>{now.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })} · {partOfDay(now)}</Typography>
+        <Typography component="h1" sx={{ ...pageTitle, mt: 0.75 }}>Your rotation</Typography>
+      </Box>
+
+      {/* Start the DJ */}
+      <ButtonBase onClick={() => (djOn ? openDj() : run("dj", () => startDj()))} disabled={busy === "dj"}
+        sx={{ position: "relative", overflow: "hidden", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.75, p: 2.5, textAlign: "left", bgcolor: "#D90429", color: "#fff" }}>
+        <Box aria-hidden sx={{ position: "absolute", right: -20, top: -34, fontFamily: DISPLAY, fontWeight: 700, fontSize: 150, lineHeight: 1, color: "rgba(10,10,12,.18)" }}>DJ</Box>
+        <Typography sx={{ fontFamily: MONO, fontSize: 11, letterSpacing: "1.5px" }}>AI DJ · YOUR LIBRARY ONLY</Typography>
+        <Typography sx={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 30, letterSpacing: "-.8px", lineHeight: 1.05 }}>{djOn ? "The DJ is on" : "Start the DJ"}</Typography>
+        <Typography sx={{ fontSize: 13, lineHeight: 1.4, maxWidth: 260 }}>
+          {djOn ? "Tap to see the show and what's coming up." : `${/^[aeiou]/.test(partOfDay(now)) ? "An" : "A"} ${partOfDay(now)} set picked from your own listening, with spoken intros. Shuffle and repeat stay off while it plays.`}
+        </Typography>
+        <Box sx={{ mt: 1, display: "flex", alignItems: "center", gap: 1, bgcolor: "#0A0A0C", px: 1.75, py: 1.25, fontWeight: 600, fontSize: 13 }}>
+          {busy === "dj" ? <CircularProgress size={14} color="inherit" /> : <PlayArrowIcon sx={{ fontSize: 16 }} />}
+          {busy === "dj" ? "DJ warming up…" : djOn ? "Open the DJ" : "Start DJ"}
+        </Box>
+      </ButtonBase>
+
+      {(paused && (cur || status?.podcast)) || halfHeard.length > 0 ? (
+        <Stack spacing={1.25} component="section">
+          <Typography component="h2" sx={sectionTitle}>Continue listening</Typography>
+          <Box sx={{ bgcolor: "background.paper" }}>
+            {paused && (cur || status?.podcast) && (
+              <ContinueRow rel={cur?.rel} title={cur?.title ?? status?.podcast?.title ?? ""} sub={cur ? `${cur.artist} · paused at ${formatTime(status!.position_ms)}` : `${status?.podcast?.show ?? ""} · paused`}
+                pct={status?.duration_ms ? status.position_ms / status.duration_ms : 0} onPlay={() => player.command("play")} />
+            )}
+            {halfHeard.map(({ show, ep }) => (
+              <ContinueRow key={show.id + ep.guid} title={ep.title} sub={`${show.title} · ${formatTime(Math.max(0, ep.dur_ms - ep.pos_ms))} left`}
+                pct={ep.dur_ms ? ep.pos_ms / ep.dur_ms : 0} onPlay={() => run("pod", () => api.podcastPlay(show.id, ep.guid))} />
+            ))}
+          </Box>
+        </Stack>
+      ) : null}
+
+      {/* The news */}
+      {pods && pods.shows.length > 0 && (
+        <Stack component="section" spacing={1.5} sx={{ p: 1.75, bgcolor: "background.paper", borderTop: "3px solid", borderColor: "primary.main" }}>
+          <Stack direction="row" justifyContent="space-between" alignItems="baseline">
+            <Typography component="h2" sx={sectionTitle}>News</Typography>
+            <Typography sx={kicker}>{pods.shows.length} {pods.shows.length === 1 ? "show" : "shows"}</Typography>
+          </Stack>
+          <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 1 }}>
+            {pods.shows.slice(0, 4).map((s) => {
+              const ep = s.episodes[0];
+              return (
+                <ButtonBase key={s.id} disabled={!ep} onClick={() => ep && run("pod", () => api.podcastPlay(s.id, ep.guid))}
+                  sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.5, p: 1.25, minHeight: 72, textAlign: "left", bgcolor: "rgba(242,242,244,.06)" }}>
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>{s.title}</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {ep ? `${new Date(ep.at * 1000).toLocaleDateString(undefined, { weekday: "short" })}${ep.secs ? ` · ${Math.round(ep.secs / 60)} min` : ""}${ep.played ? " · heard" : ""}` : "No episodes yet"}
+                  </Typography>
+                </ButtonBase>
+              );
+            })}
+          </Box>
+          <Button variant="outlined" color="inherit" disabled={busy === "news"} sx={{ borderRadius: 0, minHeight: 44, borderColor: "rgba(242,242,244,.3)" }}
+            startIcon={busy === "news" ? <CircularProgress size={16} color="inherit" /> : undefined}
+            onClick={() => run("news", async () => {
+              const n = await api.podcastPlayLatest("now");
+              if (!n) notify("You're all caught up: no new episodes.", "info");
+            })}>
+            {status?.state === "playing" ? "Play the news, then back to my music" : "Play the news"}
+          </Button>
+        </Stack>
+      )}
+
+      {recentAlbums.length > 0 && <AlbumShelf title="Recently in rotation" albums={recentAlbums} onPlay={(a) => player.play(a.rels, 0)} />}
+
+      {rated.length > 0 && (
+        <Stack spacing={1.25} component="section">
+          <Typography component="h2" sx={sectionTitle}>You rated these highly lately</Typography>
+          <Box sx={{ bgcolor: "background.paper" }}>
+            {rated.map((t, i) => (
+              <ButtonBase key={t.rel} onClick={() => player.play(rated.map((x) => x.rel), i)}
+                sx={{ width: "100%", display: "flex", alignItems: "center", gap: 1.5, px: 1.5, height: 56, justifyContent: "flex-start", textAlign: "left", borderBottom: 1, borderColor: "divider" }}>
+                <Typography sx={{ fontFamily: MONO, fontSize: 12, color: "text.secondary", width: 20 }}>{String(i + 1).padStart(2, "0")}</Typography>
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>{t.title}</Typography>
+                  <Typography variant="caption" noWrap component="div" color="text.secondary">{t.artist}</Typography>
+                </Box>
+                <Stack direction="row" sx={{ color: "primary.main" }} aria-label={`${t.rating} stars`}>
+                  {Array.from({ length: t.rating }, (_, k) => <StarIcon key={k} sx={{ fontSize: 15 }} />)}
+                </Stack>
+              </ButtonBase>
+            ))}
+          </Box>
+        </Stack>
+      )}
+
+      {freshAlbums.length > 0 && <AlbumShelf title="Fresh in your library" albums={freshAlbums} onPlay={(a) => player.play(a.rels, 0)} />}
+
+      {tracks.length === 0 && (
+        <Typography color="text.secondary">Your music shows up here once the library has loaded. Pick a music folder or sign in to Google Drive in Settings (the gear, top right).</Typography>
+      )}
+    </Stack>
+  );
+}
+
+function ContinueRow({ rel, title, sub, pct, onPlay }: { rel?: string; title: string; sub: string; pct: number; onPlay: () => void }) {
+  return (
+    <ButtonBase onClick={onPlay} sx={{ width: "100%", display: "flex", alignItems: "center", gap: 1.5, px: 1.5, py: 1.25, justifyContent: "flex-start", textAlign: "left", borderBottom: 1, borderColor: "divider" }}>
+      {rel ? <Cover rel={rel} size={160} px={48} /> : <Box sx={{ width: 48, height: 48, bgcolor: "action.hover", display: "grid", placeItems: "center", flexShrink: 0 }}><PlayArrowIcon color="disabled" /></Box>}
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>{title}</Typography>
+        <Typography variant="caption" noWrap component="div" color="text.secondary">{sub}</Typography>
+        <Box sx={{ height: 3, bgcolor: "rgba(242,242,244,.12)", mt: 0.75 }}>
+          <Box sx={{ height: 3, width: `${Math.round(Math.min(1, Math.max(0, pct)) * 100)}%`, bgcolor: "primary.main" }} />
+        </Box>
+      </Box>
+    </ButtonBase>
+  );
+}
+
+function AlbumShelf({ title, albums, onPlay }: { title: string; albums: AlbumTile[]; onPlay: (a: AlbumTile) => void }) {
+  return (
+    <Stack spacing={1.25} component="section">
+      <Typography component="h2" sx={sectionTitle}>{title}</Typography>
+      <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 1 }}>
+        {albums.map((a) => (
+          <ButtonBase key={a.key} onClick={() => onPlay(a)} aria-label={`Play ${a.title}`}
+            sx={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 0.75, textAlign: "left" }}>
+            <Cover rel={a.rels[0]} size={256} px="100%" />
+            <Box sx={{ minWidth: 0 }}>
+              <Typography sx={{ fontSize: 12.5, fontWeight: 600, lineHeight: 1.25 }} noWrap>{a.title}</Typography>
+              <Typography variant="caption" color="text.secondary" noWrap component="div">{a.artist}</Typography>
+            </Box>
+          </ButtonBase>
+        ))}
+      </Box>
+    </Stack>
+  );
+}

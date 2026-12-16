@@ -820,6 +820,13 @@ export const api = {
   djBan: (rels: string[], banned: boolean) => invoke<void>("dj_ban", { rels, banned }),
   djWriteIntros: (show: DjShow) => invoke<DjShow>("dj_write_intros", { show }),
   djPlayShow: (show: DjShow) => invoke<void>("dj_play_show", { show }),
+  /** Whether a DJ show is playing (shuffle and repeat are off until it ends). */
+  djMode: () => invoke<boolean>("dj_mode"),
+  /** End the DJ: shuffle and repeat go back to what they were. */
+  djEnd: () => invoke<void>("dj_end"),
+  onDjMode: (cb: (on: boolean) => void): Promise<UnlistenFn> => listen<boolean>("dj-mode", (e) => cb(e.payload)),
+  /** Songs played lately ([rel, when]) and rated 4-5 stars lately ([rel, stars, when]). */
+  homeFeed: () => invoke<{ recent: [string, number][]; rated: [string, number, number][] }>("home_feed"),
   /** Phone: the PC's newest recorded show (spoken in the DJ's own voice) not yet played. */
   djPcShow: () => invoke<{ made: number; voice: string; show: DjShow } | null>("dj_pc_show"),
   voiceStatus: () => invoke<VoiceStatus>("voice_status"),
