@@ -1,48 +1,31 @@
-# Builds the Windows installer (and, when asked, the Mac app) for eSync, and
-# on main publishes it as an update that the installed app picks up by itself.
+# Builds eSync for Windows, Mac and Android and publishes it as an update
+# that installed copies pick up by themselves.
 #
-# To save the private project's Actions minutes (GitHub bills private
-# Windows machines at twice the rate, Macs at ten times):
-#  - Installed copies update from the PUBLIC project (esync-player/esync),
-#    which builds for free. So in the private project a merge to main builds
-#    nothing here: mirror.yml copies main to the public project, and its
-#    Release run builds and publishes Windows, Mac and Android.
-#  - A pull request builds the Windows installer ONCE, as a check: when it's
-#    opened (or marked ready, if opened as a draft). Later pushes don't build.
-#    Add the "build" label to check again (remove it and add it to repeat).
-#  - The Mac build runs only when asked (see below); Android only in public.
+# Builds run ONLY in the public project (esync-player/esync), where GitHub
+# Actions minutes are free. The private project builds nothing: every job
+# below is skipped there, so it uses no minutes. A merge to the private main
+# is copied to the public main by mirror.yml, and that push starts this
+# workflow in the public project. There are no pull request builds (all pull
+# requests are in the private project); a change that breaks the build fails
+# here after the merge, and nothing is published until main builds again.
 #
-# Every build on main gets the next version number (1.0.<run number> in the
-# public project, 0.2.<run number> elsewhere), is
-# signed with the updater key (the TAURI_SIGNING_PRIVATE_KEY secret), and goes
-# to two places:
+# Every build gets the next version number (1.0.<run number>), is signed with
+# the updater key (the TAURI_SIGNING_PRIVATE_KEY secret), and goes to two
+# places:
 #  - the app-updates branch (latest.json + rockbox-sync-setup.exe), which the
-#    app reads through the GitHub API with the PC's Git sign-in, and
-#  - a GitHub release, to download the installer by hand.
-# Pull requests build the installer too, as a check, but never publish it.
+#    installed app reads, and
+#  - a GitHub release, to download the installers by hand.
 #
 # Every installer carries the newest iPod firmware from the firmware-builds
 # branch, so a computer that isn't signed in to GitHub can still install it.
 #
-# The Mac build (an Apple silicon .dmg) runs on GitHub's Mac machines, which
-# use up a private repository's free Actions minutes ten times as fast, so
-# while the repository is private it only runs when asked: from the Actions
-# tab (Run workflow), for a pull request labelled "mac", or for a merge whose
-# message contains "[mac]". If the repository is public it runs every time.
+# The Mac app (an Apple silicon .dmg) is ad-hoc signed, so the first launch
+# needs Open Anyway in System Settings.
 name: Release
 
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "firmware/**"
-      - "**.md"
-      - ".github/workflows/firmware.yml"
-  pull_request:
-    # Not "synchronize": pushes to an open pull request don't build again.
-    # "labeled": the "build" label checks the installer again, "mac" starts
-    # the Mac build.
-    types: [opened, reopened, ready_for_review, labeled]
     paths-ignore:
       - "firmware/**"
       - "**.md"
@@ -55,16 +38,13 @@ concurrency:
 
 jobs:
   build:
-    if: >-
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-        (github.event.action != 'labeled' || github.event.label.name == 'build')) ||
-      (github.event_name != 'pull_request' && (!github.event.repository.private || github.event_name == 'workflow_dispatch'))
+    if: github.repository == 'esync-player/esync'
     runs-on: windows-2022
     defaults:
       run:
         shell: bash
     env:
-      PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      PUBLISH: ${{ github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -82,7 +62,7 @@ jobs:
       - name: Set the version
         id: ver
         run: |
-          v="${{ github.repository == 'esync-player/esync' && '1.0' || '0.2' }}.${{ github.run_number }}"
+          v="1.0.${{ github.run_number }}"
           node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$v';fs.writeFileSync(f,JSON.stringify(c,null,2))"
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
@@ -107,7 +87,7 @@ jobs:
             echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is missing, so this build can't be published as an update."
             exit 1
           else
-            # No key (e.g. a pull request from a fork): check the build only.
+            # No key (a run by hand on another branch): check the build only.
             npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
           fi
 
@@ -170,15 +150,10 @@ jobs:
 
 
   mac:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      !github.event.repository.private ||
-      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'mac') &&
-        (github.event.action != 'labeled' || github.event.label.name == 'mac')) ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[mac]'))
+    if: github.repository == 'esync-player/esync'
     runs-on: macos-latest
     env:
-      PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      PUBLISH: ${{ github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -196,7 +171,7 @@ jobs:
       - name: Set the version
         id: ver
         run: |
-          v="${{ github.repository == 'esync-player/esync' && '1.0' || '0.2' }}.${{ github.run_number }}"
+          v="1.0.${{ github.run_number }}"
           node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$v';fs.writeFileSync(f,JSON.stringify(c,null,2))"
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
@@ -251,8 +226,6 @@ jobs:
   # ("password:base64 of the .jks file", key alias "esync") so each APK
   # installs over the last. Without the secret it's signed with a throwaway
   # test key, and main doesn't publish it.
-  # Only in the public project, where Actions minutes are free. To try an
-  # APK from a branch of the private project, run "Android test build".
   android:
     if: github.repository == 'esync-player/esync'
     runs-on: ubuntu-24.04
@@ -281,7 +254,7 @@ jobs:
       - name: Set the version
         id: ver
         run: |
-          v="${{ github.repository == 'esync-player/esync' && '1.0' || '0.2' }}.${{ github.run_number }}"
+          v="1.0.${{ github.run_number }}"
           node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$v';fs.writeFileSync(f,JSON.stringify(c,null,2))"
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
@@ -329,11 +302,11 @@ jobs:
       signed: ${{ steps.key.outputs.signed }}
       version: ${{ steps.ver.outputs.version }}
 
-  # Only reviewed code on main reaches the installed app. A Mac build is
-  # optional.
+  # Only main reaches the installed app. A Mac or Android build is optional:
+  # if one fails, Windows still publishes.
   publish:
     needs: [build, mac, android]
-    if: always() && needs.build.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: always() && needs.build.result == 'success' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

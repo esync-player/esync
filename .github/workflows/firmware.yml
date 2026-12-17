@@ -1,9 +1,13 @@
 # Builds the iPod Classic firmware packages (rockbox.zip) from firmware/builds.json,
 # for the app's Device page › Firmware › Install firmware.
+# Runs only in the public project (esync-player/esync), where Actions minutes
+# are free; mirror.yml copies the private main there. The private project
+# builds nothing.
 name: Firmware
 
 on:
   push:
+    branches: [main]
     paths:
       - "firmware/patches/**"
       - "firmware/builds.json"
@@ -13,6 +17,7 @@ on:
 
 jobs:
   build:
+    if: github.repository == 'esync-player/esync'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -53,8 +58,6 @@ jobs:
 
   # Put the newest packages on the firmware-builds branch, so the PC gets them
   # with a plain `git fetch` (Update and Run does this) without a download login.
-  # Only reviewed code on main is published: builds from other branches stay as
-  # workflow artifacts and never reach the app's Install button.
   publish:
     needs: build
     if: github.ref == 'refs/heads/main'
