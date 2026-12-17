@@ -4,7 +4,7 @@ use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeviceInfo {
     pub root: PathBuf,
     /// From `.rockbox/rockbox-info.txt`, e.g. `ipod6g` for the iPod Classic.
@@ -14,6 +14,9 @@ pub struct DeviceInfo {
     pub free_bytes: u64,
     /// Number of `database_*.tcd` files currently present.
     pub tagcache_files: usize,
+    /// Which iPod it is and how eSync syncs it.
+    #[serde(default)]
+    pub model: Option<crate::ipod::Identity>,
 }
 
 impl DeviceInfo {
@@ -30,8 +33,17 @@ pub fn is_rockbox(root: &Path) -> bool {
     rockbox_dir(root).is_dir()
 }
 
+/// A Rockbox iPod (an error for anything else).
 pub fn probe(root: &Path) -> Result<DeviceInfo> {
     if !is_rockbox(root) {
+        return Err(Error::NotRockbox(root.display().to_string()));
+    }
+    probe_any(root)
+}
+
+/// Any iPod, Rockbox or Apple's software.
+pub fn probe_any(root: &Path) -> Result<DeviceInfo> {
+    if !crate::ipod::is_ipod(root) {
         return Err(Error::NotRockbox(root.display().to_string()));
     }
     let info = std::fs::read_to_string(rockbox_dir(root).join("rockbox-info.txt")).unwrap_or_default();
@@ -47,12 +59,13 @@ pub fn probe(root: &Path) -> Result<DeviceInfo> {
         total_bytes: fs2::total_space(root).unwrap_or(0),
         free_bytes: fs2::available_space(root).unwrap_or(0),
         tagcache_files: tagcache_files(root).len(),
+        model: Some(crate::ipod::identify(root)),
     })
 }
 
-/// Look for Rockbox devices among mounted drive roots.
+/// Look for iPods (Rockbox or not) among mounted drive roots.
 pub fn detect() -> Vec<DeviceInfo> {
-    candidate_roots().into_iter().filter_map(|r| probe(&r).ok()).collect()
+    candidate_roots().into_iter().filter_map(|r| probe_any(&r).ok()).collect()
 }
 
 fn candidate_roots() -> Vec<PathBuf> {

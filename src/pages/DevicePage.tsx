@@ -7,6 +7,17 @@ import FavoriteIcon from "@mui/icons-material/Favorite";
 import { api, DeviceInfo, formatBytes, Settings } from "../api";
 import type { Notify } from "../App";
 import FirmwareCard from "../components/FirmwareCard";
+import ShuffleCard from "../components/ShuffleCard";
+
+/** Rockbox-only buttons apply when Rockbox is on it (older builds send no model). */
+const isRockbox = (d: DeviceInfo) => !d.model || d.model.sync === "rockbox";
+
+function title(d: DeviceInfo) {
+  if (!d.model) return d.target === "ipod6g" ? "iPod Classic" : d.target ?? "Rockbox device";
+  const gb = d.model.capacity_gb;
+  if (gb <= 0) return d.model.name;
+  return `${d.model.name}, ${gb >= 1 ? `${gb} GB` : `${Math.round(gb * 1024)} MB`}`;
+}
 
 export default function DevicePage({ settings, onChange, notify }: { settings: Settings; onChange: (s: Settings) => void; notify: Notify }) {
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
@@ -58,7 +69,7 @@ export default function DevicePage({ settings, onChange, notify }: { settings: S
       {devices?.length === 0 && (
         <Card sx={{ bgcolor: "background.paper" }}>
           <CardContent>
-            <Typography>No Rockbox device found. Plug in your iPod and make sure it shows up as a drive, then scan again.</Typography>
+            <Typography>No iPod found. Plug in your iPod and make sure it shows up as a drive, then scan again.</Typography>
           </CardContent>
         </Card>
       )}
@@ -72,10 +83,11 @@ export default function DevicePage({ settings, onChange, notify }: { settings: S
               <Stack direction="row" spacing={2} alignItems="center">
                 <StorageIcon color="primary" sx={{ fontSize: 40 }} />
                 <Box sx={{ flex: 1 }}>
-                  <Typography variant="h6">{d.target === "ipod6g" ? "iPod Classic" : d.target ?? "Rockbox device"} <Typography component="span" color="text.secondary">({d.root})</Typography></Typography>
+                  <Typography variant="h6">{title(d)} <Typography component="span" color="text.secondary">({d.root})</Typography></Typography>
                   <Stack direction="row" spacing={1} sx={{ mt: 0.5 }}>
                     {d.version && <Chip size="small" label={`Rockbox ${d.version}`} />}
-                    <Chip size="small" label={d.tagcache_files > 0 ? "Database present" : "Database will rebuild on boot"} color={d.tagcache_files > 0 ? "default" : "warning"} />
+                    {d.model?.model_number && <Chip size="small" label={`Model ${d.model.model_number}`} />}
+                    {isRockbox(d) && <Chip size="small" label={d.tagcache_files > 0 ? "Database present" : "Database will rebuild on boot"} color={d.tagcache_files > 0 ? "default" : "warning"} />}
                   </Stack>
                 </Box>
                 {!selected && <Button variant="contained" onClick={() => onChange({ ...settings, device_root: d.root })}>Use this iPod</Button>}
@@ -87,7 +99,12 @@ export default function DevicePage({ settings, onChange, notify }: { settings: S
                   {formatBytes(used)} used of {formatBytes(d.total_bytes)} · {formatBytes(d.free_bytes)} free
                 </Typography>
               </Box>
-              {selected && (
+              {d.model?.note && d.model.sync !== "rockbox" && (
+                <Alert severity={d.model.sync === "unsupported" ? "warning" : "info"} sx={{ mt: 2 }}>
+                  {d.model.note}
+                </Alert>
+              )}
+              {selected && isRockbox(d) && (
                 <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
                   <Button variant="outlined" onClick={() => act(api.rebuildDatabase, "Database moved aside. Rockbox rebuilds it the next time the iPod boots.")}>
                     Rebuild database on next boot
@@ -97,7 +114,7 @@ export default function DevicePage({ settings, onChange, notify }: { settings: S
                   </Button>
                 </Stack>
               )}
-              {selected && (
+              {selected && isRockbox(d) && (
                 <Box sx={{ mt: 2 }}>
                   <Stack direction="row" spacing={2} alignItems="center">
                     <Button variant="outlined" startIcon={<FavoriteIcon />} onClick={setUpLike}>Set up the Like button</Button>
@@ -121,7 +138,8 @@ export default function DevicePage({ settings, onChange, notify }: { settings: S
         );
       })}
 
-      {devices?.some((d) => d.root === settings.device_root) && <FirmwareCard deviceRoot={settings.device_root} notify={notify} />}
+      {devices?.some((d) => d.root === settings.device_root && d.model?.sync === "shuffle") && <ShuffleCard notify={notify} />}
+      {devices?.some((d) => d.root === settings.device_root && isRockbox(d)) && <FirmwareCard deviceRoot={settings.device_root} notify={notify} />}
     </Stack>
   );
 }

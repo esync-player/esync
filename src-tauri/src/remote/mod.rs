@@ -323,6 +323,8 @@ pub struct Req<'a> {
     pub url: &'a str,
     pub headers: &'a [(&'a str, &'a str)],
     pub body: Option<(&'a str, &'a [u8])>,
+    /// Limit for the whole request, in seconds. 0 = a song download: no
+    /// overall limit, but it gives up after 15 seconds without data.
     pub secs: u64,
     /// Ask for the file from this byte on (HTTP Range).
     pub from: Option<u64>,
@@ -345,13 +347,21 @@ fn message_of(body: &str) -> String {
     }
 }
 
+/// For songs: no limit on the whole download, but a connection that sends
+/// nothing for 15 seconds (the phone slept, the network changed) gives up,
+/// so the download can pick up again from where it got to.
+fn stream_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout_read(Duration::from_secs(15)).build())
+}
+
 /// Send a request. `auth` gives the sign-in (`fresh` = the last one was
 /// refused, get a new one). Tries again once after a refused sign-in, and
 /// after "too busy" answers.
 pub fn send(label: &str, r: &Req, auth: &dyn Fn(bool) -> Result<Auth, String>) -> Result<ureq::Response, String> {
     let mut fresh = false;
     for attempt in 0..3 {
-        let mut req = ureq::request(r.method, r.url).timeout(Duration::from_secs(r.secs));
+        let mut req = if r.secs == 0 { stream_agent().request(r.method, r.url) } else { ureq::request(r.method, r.url).timeout(Duration::from_secs(r.secs)) };
         match auth(fresh)? {
             Auth::Bearer(t) => req = req.set("Authorization", &format!("Bearer {t}")),
             Auth::Basic(b) => req = req.set("Authorization", &format!("Basic {b}")),

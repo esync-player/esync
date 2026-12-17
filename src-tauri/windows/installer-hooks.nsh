@@ -19,6 +19,22 @@ Var OldDir
 Var OldExe
 Var OldTmp
 
+; Point a shortcut's icon at eSync's own program (icon 0), so Windows
+; draws the current icon instead of one it cached long ago.
+!macro SetShortcutIcon shortcut
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+  ${If} $0 P<> 0
+    ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+    ${If} $1 P<> 0
+      ${IPersistFile::Load} $1 '("${shortcut}", ${STGM_READWRITE})'
+      ${IShellLink::SetIconLocation} $0 '("$INSTDIR\${MAINBINARYNAME}.exe", 0)'
+      ${IPersistFile::Save} $1 '("${shortcut}",1)'
+      ${IUnknown::Release} $1 ""
+    ${EndIf}
+    ${IUnknown::Release} $0 ""
+  ${EndIf}
+!macroend
+
 ; Sets $OldDir and $OldExe to the old copy, or $OldDir to "" if the old
 ; folder is the one being installed to.
 !macro FindOldInstall
@@ -54,6 +70,23 @@ Var OldTmp
 
 !macro NSIS_HOOK_POSTINSTALL
   !insertmacro FindOldInstall
+
+  ; Make Windows redraw eSync's icon from the new program. (After the
+  ; rebrand, Windows kept showing the old purple iPod icon from its icon
+  ; cache on the shortcuts and the taskbar pin.)
+  ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+    !insertmacro SetShortcutIcon "$DESKTOP\${PRODUCTNAME}.lnk"
+  ${EndIf}
+  ${If} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+    !insertmacro SetShortcutIcon "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+  ${EndIf}
+  ${If} ${FileExists} "${OLDTASKBARPIN}"
+    !insertmacro SetShortcutIcon "${OLDTASKBARPIN}"
+  ${EndIf}
+  ${If} ${FileExists} "$APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\${PRODUCTNAME}.lnk"
+    !insertmacro SetShortcutIcon "$APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\${PRODUCTNAME}.lnk"
+  ${EndIf}
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   ; Start menu and desktop: swap each old shortcut for an eSync one. (An
   ; update doesn't make new shortcuts on its own.)

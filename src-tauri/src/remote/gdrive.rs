@@ -221,7 +221,7 @@ impl Backend for Google {
     }
 
     fn open(&self, id: &str, from: Option<u64>) -> Result<Stream, String> {
-        Ok(Box::new(call("GET", &format!("{API}/files/{}?alt=media&supportsAllDrives=true", enc(id)), None, 600, from)?.into_reader()))
+        Ok(Box::new(call("GET", &format!("{API}/files/{}?alt=media&supportsAllDrives=true", enc(id)), None, 0, from)?.into_reader()))
     }
 
     fn upload(&self, folder: &str, name: &str, existing: Option<&str>, bytes: &[u8]) -> Result<(), String> {

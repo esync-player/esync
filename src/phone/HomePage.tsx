@@ -9,6 +9,7 @@ import { Cover } from "../components/Browse";
 import { albumKey, artistOf } from "../pages/LibraryPage";
 import type { Notify } from "../App";
 import { startDj } from "./dj";
+import { PhoneCheckNotice } from "./PhoneCheck";
 import { DISPLAY, kicker, MONO, pageTitle, sectionTitle } from "./look";
 
 interface AlbumTile {
@@ -39,7 +40,7 @@ function albumsOf(rels: string[], byLower: Map<string, Track>, albumSongs: Map<s
   return out;
 }
 
-export default function HomePage({ active, djOn, notify, openDj }: { active: boolean; djOn: boolean; notify: Notify; openDj: () => void }) {
+export default function HomePage({ active, djOn, notify, openDj, openSettings }: { active: boolean; djOn: boolean; notify: Notify; openDj: () => void; openSettings: () => void }) {
   const player = usePlayer();
   const { tracks, tracksVersion, status } = player;
   const [feed, setFeed] = useState<{ recent: [string, number][]; rated: [string, number, number][] } | null>(null);
@@ -105,6 +106,8 @@ export default function HomePage({ active, djOn, notify, openDj }: { active: boo
         <Typography sx={kicker}>{now.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })} · {partOfDay(now)}</Typography>
         <Typography component="h1" sx={{ ...pageTitle, mt: 0.75 }}>Your rotation</Typography>
       </Box>
+
+      <PhoneCheckNotice openSettings={openSettings} />
 
       {/* Start the DJ */}
       <ButtonBase onClick={() => (djOn ? openDj() : run("dj", () => startDj()))} disabled={busy === "dj"}

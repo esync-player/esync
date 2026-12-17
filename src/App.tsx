@@ -23,6 +23,7 @@ import ThemesPage from "./pages/ThemesPage";
 import LibraryPage from "./pages/LibraryPage";
 // Loaded only when opened: Butterchurn and its presets are a few MB.
 const VisualizerPage = lazy(() => import("./pages/VisualizerPage"));
+const DesktopBackdrop = lazy(() => import("./vis/DesktopBackdrop"));
 import DjPage from "./pages/DjPage";
 import PodcastsPage from "./pages/PodcastsPage";
 import RipPage from "./pages/RipPage";
@@ -35,6 +36,8 @@ import { UpdateBanner } from "./components/Updates";
 import WelcomeDialog from "./components/WelcomeDialog";
 import { isPhone } from "./platform";
 import PhoneApp from "./phone/PhoneApp";
+import { useVisPrefs } from "./vis/prefs";
+import { listen } from "@tauri-apps/api/event";
 
 // Pages only for syncing an iPod.
 const IPOD_PAGES: Page[] = ["device", "sync", "themes"];
@@ -79,7 +82,10 @@ export default function App() {
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const [themePref, setThemePrefState] = useState<ThemePref>(loadThemePref);
   const mode = themePref === "system" ? (systemDark ? "dark" : "light") : themePref;
-  const theme = useMemo(() => makeTheme(mode, isPhone), [mode]);
+  // Desktop: the visualizer runs behind the window (Settings can turn it off).
+  const [visPrefs] = useVisPrefs();
+  const backdrop = !isPhone && visPrefs.background;
+  const theme = useMemo(() => makeTheme(mode, isPhone, backdrop), [mode, backdrop]);
   const setThemePref = (p: ThemePref) => {
     setThemePrefState(p);
     try {
@@ -156,11 +162,13 @@ export default function App() {
       {isPhone ? (
         <PhoneApp settings={settings} onSettings={updateSettings} notify={notify} themePref={themePref} onThemeChange={setThemePref} />
       ) : <>
-      <Box sx={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+      {backdrop && <Suspense fallback={null}><BackdropHost full={page === "visualizer"} /></Suspense>}
+      <Box sx={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <UpdateBanner />
       <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
         {/* Material 3 navigation rail (a bar along the bottom on a phone) */}
-        {!isPhone && <Stack component="nav" alignItems="center" spacing={tallRail ? 0.25 : 1} sx={{ width: 88, flexShrink: 0, pt: 0, pb: 0.5, bgcolor: "background.default", borderRight: 1, borderColor: "divider", overflow: "hidden" }}>
+        {!isPhone && <Stack component="nav" className={backdrop ? "es-panel" : undefined} alignItems="center" spacing={tallRail ? 0.25 : 1}
+          sx={{ width: 88, flexShrink: 0, pt: 0, pb: 0.5, bgcolor: backdrop ? undefined : "background.default", borderRight: 1, borderColor: "divider", overflow: "hidden" }}>
           {/* eSync mark, centred over the rail with a hairline under it */}
           <Box sx={{ width: "100%", display: "flex", justifyContent: "center", py: "12px", mb: 0, borderBottom: 1, borderColor: "divider", flexShrink: 0 }}>
             <BrandMark size={63} />
@@ -192,12 +200,12 @@ export default function App() {
           </Tooltip>
         </Stack>}
 
-        <Box component="main" sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: fill ? "hidden" : "auto", p: isPhone ? 1.5 : fill ? 3 : 4, bgcolor: "background.default" }}>
+        <Box component="main" sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: fill ? "hidden" : "auto", p: isPhone ? 1.5 : fill ? 3 : 4, bgcolor: backdrop ? "transparent" : "background.default" }}>
           {settings && page === "library" && <LibraryPage key={settings.library_root} settings={settings} notify={notify} />}
           {settings && page === "rip" && <RipPage settings={settings} onChange={updateSettings} notify={notify} />}
           {page === "dj" && <DjPage notify={notify} />}
           {page === "podcasts" && <PodcastsPage notify={notify} />}
-          {page === "visualizer" && <Suspense fallback={null}><VisualizerPage notify={notify} /></Suspense>}
+          {page === "visualizer" && <Suspense fallback={null}><VisualizerPage notify={notify} backdrop={backdrop} /></Suspense>}
           {settings && page === "device" && <DevicePage settings={settings} onChange={updateSettings} notify={notify} />}
           {settings && page === "sync" && <SyncPage settings={settings} preview={preview} setPreview={setPreview} notify={notify} />}
           {settings && page === "playlists" && <PlaylistsPage settings={settings} preview={preview} goToSync={() => setPage("sync")} notify={notify} />}
@@ -205,7 +213,7 @@ export default function App() {
           {settings && page === "settings" && <SettingsPage settings={settings} onChange={updateSettings} themePref={themePref} onThemeChange={setThemePref} />}
         </Box>
       </Box>
-      <NowPlayingBar onQueue={() => setQueueOpen(true)} onSound={() => setSoundOpen(true)} />
+      <NowPlayingBar onQueue={() => setQueueOpen(true)} onSound={() => setSoundOpen(true)} glass={backdrop} />
       </Box>
       <QueueDrawer open={queueOpen} onClose={() => setQueueOpen(false)} notify={notify} />
       <SoundDialog open={soundOpen} onClose={() => setSoundOpen(false)} />
@@ -225,6 +233,17 @@ export default function App() {
       </Snackbar>
     </ThemeProvider>
   );
+}
+
+/** The visualizer behind the desktop window, following the player. */
+function BackdropHost({ full }: { full: boolean }) {
+  const player = usePlayer();
+  const [poppedOut, setPoppedOut] = useState(false);
+  useEffect(() => {
+    const un = listen<boolean>("vis-window", (e) => setPoppedOut(e.payload));
+    return () => { un.then((f) => f()); };
+  }, []);
+  return <DesktopBackdrop full={full} playing={player.status?.state === "playing"} poppedOut={poppedOut} />;
 }
 
 /** Space plays/pauses; OS media controls handle hardware media keys (with a window-level fallback if unavailable). */

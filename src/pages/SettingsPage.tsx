@@ -9,15 +9,18 @@ import { AboutSection } from "../components/Updates";
 import { android, isPhone } from "../platform";
 import { usePlayer } from "../player/PlayerContext";
 import { useVisPrefs } from "../vis/prefs";
+import { PhoneCheckList } from "../phone/PhoneCheck";
 
-/** Phone: the visualizer behind the menus. */
+/** The visualizer behind the menus (phone) or the window (desktop). */
 function BackgroundVisSection() {
   const [prefs, setPrefs] = useVisPrefs();
   return (
-    <Section title="Visualizer behind the menus">
-      <Toggle label="Run the visualizer dimmed behind the menus" checked={prefs.background} onChange={(v) => setPrefs({ background: v })} />
+    <Section title={isPhone ? "Visualizer behind the menus" : "Visualizer behind the window"}>
+      <Toggle label={isPhone ? "Run the visualizer dimmed behind the menus" : "Run the visualizer dimmed behind eSync's pages"} checked={prefs.background} onChange={(v) => setPrefs({ background: v })} />
       <Typography variant="body2" color="text.secondary">
-        It draws small and slowly back there, and stops when nothing is playing or the screen is off. Tap Visualizer for full quality.
+        {isPhone
+          ? "It draws small and slowly back there, and stops when nothing is playing or the screen is off. Tap Visualizer for full quality."
+          : "It draws small and slowly back there, and stops when nothing is playing or the window is minimized. Open Visualizer and the pages dissolve away for full quality."}
       </Typography>
       <Stack direction="row" alignItems="center" spacing={1.5}>
         <Typography variant="body2">Frames a second</Typography>
@@ -50,7 +53,13 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
         </ToggleButtonGroup>
       </Section>
 
-      {isPhone && <BackgroundVisSection />}
+      {isPhone && (
+        <Section title="This phone">
+          <PhoneCheckList />
+        </Section>
+      )}
+
+      <BackgroundVisSection />
 
       {isPhone && (
         <Section title="Music on this phone">

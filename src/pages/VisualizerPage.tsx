@@ -29,7 +29,12 @@ interface Monitor {
 
 const control = (c: VisControl) => emit("vis-control", c);
 
-export default function VisualizerPage({ notify }: { notify: Notify }) {
+/**
+ * `backdrop`: the visualizer already runs behind the whole window (desktop);
+ * opening this page dissolves the veil over it, so the page only floats its
+ * controls over it instead of drawing a second one.
+ */
+export default function VisualizerPage({ notify, backdrop = false }: { notify: Notify; backdrop?: boolean }) {
   const [prefs, setPrefs] = useVisPrefs();
   const [info, setInfo] = useState<VisPresetInfo | null>(null);
   const [poppedOut, setPoppedOut] = useState(false);
@@ -63,9 +68,16 @@ export default function VisualizerPage({ notify }: { notify: Notify }) {
   };
   const names = useMemo(() => info?.names ?? [], [info?.names]);
 
+  // Over the live visualizer: frosted bars that rise in once the veil has gone.
+  const bar = backdrop ? {
+    className: "es-panel",
+    sx: { px: 2, py: 1.25, borderRadius: 3, animation: "es-vis-in .7s ease-out .9s both",
+      "@keyframes es-vis-in": { from: { opacity: 0, transform: "translateY(14px)" }, to: { opacity: 1, transform: "none" } } },
+  } : { className: undefined, sx: {} };
+
   return (
     <Stack spacing={2} sx={{ height: "100%", minHeight: 0 }}>
-      <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap>
+      <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap className={bar.className} sx={bar.sx}>
         <Typography variant="h4" sx={{ mr: 2 }}>Visualizer</Typography>
         <Tooltip title="Previous preset"><IconButton onClick={() => control({ action: "prev" })}><SkipPreviousIcon /></IconButton></Tooltip>
         <Tooltip title="Random preset"><IconButton onClick={() => control({ action: "random" })}><ShuffleIcon /></IconButton></Tooltip>
@@ -90,17 +102,17 @@ export default function VisualizerPage({ notify }: { notify: Notify }) {
         ))}
       </Stack>
 
-      <Box sx={{ flex: 1, minHeight: 0, borderRadius: 3, overflow: "hidden", bgcolor: "#000", display: "grid", placeItems: "center" }}>
+      <Box sx={{ flex: 1, minHeight: 0, borderRadius: 3, overflow: "hidden", bgcolor: backdrop ? "transparent" : "#000", display: "grid", placeItems: "center" }}>
         {poppedOut ? (
           <Typography color="grey.500">
             Showing in its own window. Double-click it for fullscreen; arrow keys change presets.
           </Typography>
-        ) : (
+        ) : backdrop ? null : (
           <VisCanvas />
         )}
       </Box>
 
-      <Stack direction="row" spacing={3} alignItems="center" flexWrap="wrap" useFlexGap>
+      <Stack direction="row" spacing={3} alignItems="center" flexWrap="wrap" useFlexGap className={bar.className} sx={bar.sx}>
         <TextField select label="Change preset" value={prefs.autoSeconds} sx={{ width: 170 }} onChange={(e) => setPrefs({ autoSeconds: Number(e.target.value) })}>
           {[0, 15, 30, 60, 120, 300].map((s) => <MenuItem key={s} value={s}>{s === 0 ? "Never" : s < 60 ? `Every ${s} s` : `Every ${s / 60} min`}</MenuItem>)}
         </TextField>
@@ -134,7 +146,7 @@ export default function VisualizerPage({ notify }: { notify: Notify }) {
           <Slider size="small" min={0} max={500} step={10} value={prefs.leadMs} onChange={(_, v) => setPrefs({ leadMs: v as number })} />
         </Box>
       </Stack>
-      <TvPanel notify={notify} />
+      {backdrop ? <Box className={bar.className} sx={{ ...bar.sx, px: 0, py: 0 }}><TvPanel notify={notify} /></Box> : <TvPanel notify={notify} />}
     </Stack>
   );
 }

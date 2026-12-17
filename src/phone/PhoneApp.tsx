@@ -150,7 +150,7 @@ export default function PhoneApp({ settings, onSettings, notify, themePref, onTh
             </Stack>
           )}
           <Box sx={{ flex: 1, minHeight: 0, overflowY: fillPage ? "hidden" : "auto", px: fillPage || view !== "library" ? 0 : 1.5, pb: view === "library" && !fillPage ? 2 : 0 }}>
-            {view === "home" && <HomePage active={tab === "home"} djOn={djOn} notify={notify} openDj={() => openLibrary("dj")} />}
+            {view === "home" && <HomePage active={tab === "home"} djOn={djOn} notify={notify} openDj={() => openLibrary("dj")} openSettings={() => setSettingsOpen(true)} />}
             {view === "search" && <SearchPage active={tab === "search"} openLibrary={openLibrary} />}
             {/* The music views stay mounted (the library loads and checks the
                 folder from here), so they keep their place between tabs. */}

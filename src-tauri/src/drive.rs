@@ -177,12 +177,30 @@ fn start_download(b: Arc<dyn Backend>, path: &Path, e: &Entry) -> std::io::Resul
         let res = (|| -> Result<(), String> {
             let mut body = b.open(&id, None)?;
             let mut buf = vec![0u8; 256 * 1024];
+            let mut got = 0u64;
+            let mut retries = 0;
             loop {
-                let n = body.read(&mut buf).map_err(|e| format!("The download stopped: {e}"))?;
+                let n = match body.read(&mut buf) {
+                    Ok(n) => n,
+                    // The connection went quiet or dropped (the phone slept,
+                    // Wi-Fi changed): carry on from where it got to.
+                    Err(e) if retries < 5 && got < d2.total => {
+                        retries += 1;
+                        dlog(&format!("drive: {name} stalled at {} KB ({e}), picking up again", got / 1024));
+                        std::thread::sleep(Duration::from_secs(retries));
+                        match b.open(&id, Some(got)) {
+                            Ok(r) => body = r,
+                            Err(e) => dlog(&format!("drive: {name} couldn't pick up again: {e}")),
+                        }
+                        continue;
+                    }
+                    Err(e) => return Err(format!("The download stopped: {e}")),
+                };
                 if n == 0 {
                     break;
                 }
                 file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                got += n as u64;
                 let mut st = d2.state.lock().unwrap();
                 st.0 += n as u64;
                 d2.cv.notify_all();

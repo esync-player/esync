@@ -221,8 +221,8 @@ jobs:
           path: out/
           retention-days: 30
 
-  # The Android app (an APK for 64-bit ARM phones, which is nearly all of
-  # them). Signed with eSync's Android key from the ANDROID_KEYSTORE secret
+  # The Android app: one APK for 64-bit ARM phones (nearly all of them) and
+  # 32-bit ones (older and budget "Go edition" phones). Signed with eSync's Android key from the ANDROID_KEYSTORE secret
   # ("password:base64 of the .jks file", key alias "esync") so each APK
   # installs over the last. Without the secret it's signed with a throwaway
   # test key, and main doesn't publish it.
@@ -245,7 +245,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android, armv7-linux-androideabi
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -281,7 +281,13 @@ jobs:
       - name: Build the APK
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          npx tauri android build --apk --target aarch64 --ci
+          # Both kinds of phone in one APK. If the 32-bit part won't build,
+          # still ship the 64-bit APK (and say so) rather than none.
+          if ! npx tauri android build --apk --target aarch64 armv7 --ci; then
+            echo "::warning::The 32-bit Android build failed; this APK is for 64-bit phones only."
+            rm -rf src-tauri/gen/android/app/build/outputs/apk
+            npx tauri android build --apk --target aarch64 --ci
+          fi
 
       - name: Collect the APK
         run: |

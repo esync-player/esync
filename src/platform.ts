@@ -13,6 +13,49 @@ interface AndroidBridge {
   driveError?(): string;
   /** Hide the phone's status and navigation bars (visualizer full screen). */
   immersive?(on: boolean): void;
+  /** JSON: what works on this phone and why not (PhoneCheck.kt). */
+  phoneCheck?(): string;
+  phoneFix?(what: string): void;
+}
+
+export interface PhoneCheckItem {
+  id: string;
+  ok: boolean;
+  title: string;
+  why: string;
+  /** What phoneFix opens, "" when there's nothing to tap. */
+  fix: string;
+  fixLabel: string;
+}
+
+export interface PhoneCheck {
+  phone: string;
+  android: string;
+  sdk: number;
+  pixel: boolean;
+  items: PhoneCheckItem[];
+}
+
+/** Checks the page itself can make (the visualizer's graphics). */
+function pageChecks(): PhoneCheckItem[] {
+  let gl2 = false;
+  try { gl2 = !!document.createElement("canvas").getContext("webgl2"); } catch { /* no WebGL */ }
+  return gl2 ? [] : [{
+    id: "webgl", ok: false, title: "The visualizer can't run here",
+    why: "The visualizer needs WebGL 2 graphics, which this phone's Android System WebView doesn't offer. Updating Android System WebView from the Play Store usually fixes it. Music plays either way.",
+    fix: "webview", fixLabel: "Update",
+  }];
+}
+
+/** The phone check, or null off the phone (or on an older app without it). */
+export function phoneCheck(): PhoneCheck | null {
+  if (!android?.phoneCheck) return null;
+  try {
+    const c = JSON.parse(android.phoneCheck()) as PhoneCheck;
+    return { ...c, items: [...pageChecks(), ...c.items] };
+  } catch {
+    return null;
+  }
 }
 
 export const android: AndroidBridge | undefined = (window as unknown as { eSyncAndroid?: AndroidBridge }).eSyncAndroid;

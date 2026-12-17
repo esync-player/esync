@@ -227,7 +227,7 @@ impl Backend for WebDav {
 
     fn open(&self, id: &str, from: Option<u64>) -> Result<Stream, String> {
         let url = self.url(id);
-        let r = send(LABEL, &Req { method: "GET", url: &url, headers: &[], body: None, secs: 600, from }, &|_| self.auth())?;
+        let r = send(LABEL, &Req { method: "GET", url: &url, headers: &[], body: None, secs: 0, from }, &|_| self.auth())?;
         if from.is_some_and(|n| n > 0) && r.status() == 200 {
             // The server ignored the "from here on" ask: skip to it.
             let mut rd = r.into_reader();

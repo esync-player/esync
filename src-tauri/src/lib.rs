@@ -49,6 +49,7 @@ mod smart;
 mod secret;
 #[cfg(desktop)]
 mod share;
+mod shuffle;
 mod tv;
 mod updates;
 mod winamp_link;
@@ -240,6 +241,14 @@ fn require_paths(s: &Settings) -> CmdResult<()> {
         return Err("Choose your music library folder in Settings first.".into());
     }
     if s.device_root.is_empty() || !device::is_rockbox(Path::new(&s.device_root)) {
+        let root = Path::new(&s.device_root);
+        if !s.device_root.is_empty() && rbsync_core::ipod::is_ipod(root) {
+            let id = rbsync_core::ipod::identify(root);
+            return Err(match id.sync {
+                rbsync_core::ipod::SyncKind::Shuffle => "This is an iPod shuffle: fill it from the Device page.".into(),
+                _ => format!("This {} isn't running Rockbox. {}", id.name, id.note),
+            });
+        }
         return Err("Connect your iPod and select it on the Device page.".into());
     }
     Ok(())
@@ -986,6 +995,8 @@ pub fn run() {
             preview_sync,
             run_sync,
             cancel_sync,
+            shuffle::shuffle_preview,
+            shuffle::shuffle_fill,
             ffmpeg_status,
             install_ffmpeg,
             list_themes,

@@ -19,11 +19,11 @@ export const WINDOW_BG = { dark: BRAND.obsidian, light: BRAND.titanium };
  * `phone`: the phone app's own look. Square edges, Space Grotesk headings,
  * and see-through cards so the visualizer running behind the menus shows.
  */
-export function makeTheme(mode: "light" | "dark", phone = false) {
+export function makeTheme(mode: "light" | "dark", phone = false, glassDesktop = false) {
   const light = mode === "light";
   const scroll = light ? "#B4B6BC" : "#3A3C43";
   const base = makeDesktopTheme(mode, light, scroll);
-  if (!phone) return base;
+  if (!phone) return glassDesktop ? withGlass(base, light) : base;
   const solid = light ? "#FFFFFF" : "#141417";
   const glass = light ? "rgba(255,255,255,0.84)" : "rgba(18,18,22,0.72)";
   const display = '"Space Grotesk", Inter, "Roboto Flex", system-ui, sans-serif';
@@ -94,6 +94,35 @@ function makeDesktopTheme(mode: "light" | "dark", light: boolean, scroll: string
       MuiLinearProgress: { styleOverrides: { root: { borderRadius: 4, height: 6 } } },
       MuiChip: { styleOverrides: { root: { borderRadius: 8 } } },
       MuiTextField: { defaultProps: { variant: "outlined", size: "small", fullWidth: true } },
+    },
+  });
+}
+
+/**
+ * Desktop with the visualizer behind the window: see-through cards and
+ * frosted panels (the rail, the player bar), the phone's look on the
+ * desktop's layout. Menus and dialogs stay solid.
+ */
+function withGlass(base: ReturnType<typeof createTheme>, light: boolean) {
+  const solid = light ? "#FFFFFF" : "#141417";
+  return createTheme(base, {
+    palette: { background: { paper: light ? "rgba(255,255,255,0.80)" : "rgba(20,20,24,0.66)" } },
+    components: {
+      MuiCssBaseline: {
+        styleOverrides: {
+          "html, body, #root": { height: "100%", overflow: "hidden" },
+          "*": { scrollbarWidth: "thin", scrollbarColor: `${light ? "#B4B6BC" : "#3A3C43"} transparent` },
+          ".quiet-scroll": { scrollbarColor: "transparent transparent" },
+          ".quiet-scroll:hover": { scrollbarColor: `${light ? "#B4B6BC" : "#3A3C43"} transparent` },
+          ".es-panel": { backgroundColor: light ? "rgba(242,242,244,.72)" : "rgba(14,14,17,.6)", WebkitBackdropFilter: "blur(20px) saturate(1.2)", backdropFilter: "blur(20px) saturate(1.2)" },
+        },
+      },
+      MuiPopover: { styleOverrides: { paper: { backgroundColor: solid } } },
+      MuiMenu: { styleOverrides: { paper: { backgroundColor: solid } } },
+      MuiAutocomplete: { styleOverrides: { paper: { backgroundColor: solid } } },
+      MuiDialog: { styleOverrides: { paper: { backgroundColor: solid } } },
+      MuiDrawer: { styleOverrides: { paper: { backgroundColor: solid } } },
+      MuiSnackbarContent: { styleOverrides: { root: { backgroundColor: solid } } },
     },
   });
 }

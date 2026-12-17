@@ -219,7 +219,7 @@ impl Backend for OneDrive {
         // Graph answers with a redirect to a download address that needs
         // no sign-in; the sign-in isn't sent on to it.
         let url = format!("{API}/me/drive/items/{}/content", enc(id));
-        let r = send(LABEL, &Req { method: "GET", url: &url, headers: &[], body: None, secs: 600, from }, &|f| self.auth(f))?;
+        let r = send(LABEL, &Req { method: "GET", url: &url, headers: &[], body: None, secs: 0, from }, &|f| self.auth(f))?;
         Ok(Box::new(r.into_reader()))
     }
 

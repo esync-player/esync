@@ -50,6 +50,31 @@ export interface DeviceInfo {
   total_bytes: number;
   free_bytes: number;
   tagcache_files: number;
+  /** Which iPod this is and how eSync syncs it (absent on older builds). */
+  model?: IpodIdentity | null;
+}
+
+export type IpodSyncKind = "rockbox" | "needs_rockbox" | "shuffle" | "unsupported";
+
+export interface IpodIdentity {
+  family: string | null;
+  name: string;
+  capacity_gb: number;
+  model_number: string | null;
+  sync: IpodSyncKind;
+  note: string;
+}
+
+export interface ShufflePreview {
+  songs: number;
+  kept: number;
+  copy: number;
+  convert: number;
+  remove: number;
+  left_out: number;
+  others: number;
+  bytes: number;
+  capacity: number;
 }
 
 export type Action =
@@ -787,6 +812,10 @@ export const api = {
   restoreFirmware: (backup: string) => invoke<void>("restore_firmware", { backup }),
   ejectDevice: () => invoke<void>("eject_device"),
   cancelSync: () => invoke<void>("cancel_sync"),
+  shufflePreview: (rels: string[]) => invoke<ShufflePreview>("shuffle_preview", { rels }),
+  shuffleFill: (rels: string[]) => invoke<ShufflePreview>("shuffle_fill", { rels }),
+  onShuffleProgress: (cb: (p: { done: number; total: number; song: string }) => void): Promise<UnlistenFn> =>
+    listen<{ done: number; total: number; song: string }>("shuffle-progress", (e) => cb(e.payload)),
   rebuildDatabase: () => invoke<number>("rebuild_database"),
   applyRockboxSettings: () => invoke<string | null>("apply_rockbox_settings"),
   installLikeButton: () => invoke<string>("install_like_button"),

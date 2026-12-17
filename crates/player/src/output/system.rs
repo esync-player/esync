@@ -8,17 +8,38 @@
 //!
 //! cpal streams can't move between threads on every system, so each open
 //! stream lives on a small thread of its own and is dropped there.
+//!
+//! Pausing really pauses the stream (not just feeding it silence), so the
+//! system sees eSync as paused: on Android that matters for audio focus.
+//! A watchdog notices a stream that stopped asking for audio without saying
+//! why (seen on Android after a notification sound) and reports the device
+//! as lost, so the engine opens a fresh one instead of sitting silent.
 
 use super::{Backend, DeviceError, OpenRequest, Opened};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// About this much audio is kept queued on the device side.
 const BUFFER_MS: u64 = 250;
+
+/// A running stream that hasn't asked for audio for this long has stalled.
+const STALL_MS: u64 = 2_000;
+
+/// What the stream's thread is asked to do.
+enum Ctl {
+    Play,
+    Pause,
+}
+
+fn now_ms() -> u64 {
+    use std::sync::OnceLock;
+    static T0: OnceLock<Instant> = OnceLock::new();
+    T0.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
 
 #[derive(Default)]
 struct Shared {
@@ -27,12 +48,15 @@ struct Shared {
     space: Condvar,
     playing: AtomicBool,
     lost: Mutex<Option<String>>,
+    /// When the stream last asked for audio (`now_ms`).
+    last_callback: AtomicU64,
 }
 
 struct Open {
     shared: Arc<Shared>,
-    /// Dropping this stops the stream thread (and the stream).
-    _stop: mpsc::Sender<()>,
+    /// Play/pause for the stream's thread. Dropping it stops the thread
+    /// (and the stream).
+    ctl: mpsc::Sender<Ctl>,
     in_rate: u32,
     in_ch: usize,
     out_rate: u32,
@@ -81,10 +105,13 @@ impl Open {
     }
 
     fn check_lost(&self) -> Result<(), DeviceError> {
-        match self.shared.lost.lock().unwrap().clone() {
-            Some(why) => Err(DeviceError::Lost(why)),
-            None => Ok(()),
+        if let Some(why) = self.shared.lost.lock().unwrap().clone() {
+            return Err(DeviceError::Lost(why));
         }
+        if self.shared.playing.load(Ordering::SeqCst) && now_ms().saturating_sub(self.shared.last_callback.load(Ordering::SeqCst)) > STALL_MS {
+            return Err(DeviceError::Lost("the audio output stopped responding".into()));
+        }
+        Ok(())
     }
 
     /// One song frame mapped to the device's channels.
@@ -151,7 +178,7 @@ impl Backend for System {
         let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "System output".into());
         let config = choose(&device, req)?;
         let shared = Arc::new(Shared::default());
-        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let (ctl_tx, ctl_rx) = mpsc::channel::<Ctl>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let sh = shared.clone();
         let cfg = config;
@@ -163,6 +190,7 @@ impl Backend for System {
                 let stream = device.build_output_stream::<f32, _, _>(
                     cfg,
                     move |out: &mut [f32], _| {
+                        cb_sh.last_callback.store(now_ms(), Ordering::Relaxed);
                         if !cb_sh.playing.load(Ordering::Relaxed) {
                             out.fill(0.0);
                             return;
@@ -175,6 +203,12 @@ impl Backend for System {
                         cb_sh.space.notify_all();
                     },
                     move |e| {
+                        // Underruns, a route the system followed by itself and
+                        // the like need nothing from us.
+                        use cpal::ErrorKind as K;
+                        if matches!(e.kind(), K::Xrun | K::DeviceChanged | K::RealtimeDenied) {
+                            return;
+                        }
                         *err_sh.lost.lock().unwrap() = Some(e.to_string());
                         err_sh.space.notify_all();
                     },
@@ -187,9 +221,28 @@ impl Backend for System {
                         return;
                     }
                 };
+                sh.last_callback.store(now_ms(), Ordering::SeqCst);
                 let _ = ready_tx.send(Ok(()));
                 // Hold the stream until the backend closes it.
-                let _ = stop_rx.recv();
+                let mut running = true;
+                while let Ok(c) = ctl_rx.recv() {
+                    let res = match c {
+                        Ctl::Play if !running => {
+                            // A paused stream only counts as stalled once it's running again.
+                            sh.last_callback.store(now_ms(), Ordering::SeqCst);
+                            stream.play().map(|_| running = true)
+                        }
+                        Ctl::Pause if running => stream.pause().map(|_| running = false),
+                        _ => Ok(()),
+                    };
+                    if let Err(e) = res {
+                        // Some systems can't pause a stream: it keeps running, playing silence.
+                        if !matches!(c, Ctl::Pause) {
+                            *sh.lost.lock().unwrap() = Some(e.to_string());
+                            sh.space.notify_all();
+                        }
+                    }
+                }
                 drop(stream);
             })
             .map_err(other)?;
@@ -201,7 +254,7 @@ impl Backend for System {
         let note = req.exclusive.then(|| "Exclusive mode is only on Windows; using the system mixer.".to_string());
         self.open = Some(Open {
             shared,
-            _stop: stop_tx,
+            ctl: ctl_tx,
             in_rate: req.rate.max(1),
             in_ch: req.channels.max(1) as usize,
             out_rate,
@@ -266,14 +319,19 @@ impl Backend for System {
     fn start(&mut self) -> Result<(), DeviceError> {
         if let Some(o) = &self.open {
             o.check_lost()?;
-            o.shared.playing.store(true, Ordering::SeqCst);
+            if !o.shared.playing.swap(true, Ordering::SeqCst) {
+                o.shared.last_callback.store(now_ms(), Ordering::SeqCst);
+            }
+            let _ = o.ctl.send(Ctl::Play);
         }
         Ok(())
     }
 
+    /// Pause: the stream itself stops until `start`.
     fn stop(&mut self) -> Result<(), DeviceError> {
         if let Some(o) = &self.open {
             o.shared.playing.store(false, Ordering::SeqCst);
+            let _ = o.ctl.send(Ctl::Pause);
         }
         Ok(())
     }
@@ -308,7 +366,7 @@ mod tests {
 
     fn open(in_rate: u32, out_rate: u32, in_ch: usize, out_ch: usize) -> Open {
         let (tx, _rx) = mpsc::channel();
-        Open { shared: Arc::default(), _stop: tx, in_rate, in_ch, out_rate, out_ch, cap: 0, device_id: None, last: Vec::new(), pos: 0.0 }
+        Open { shared: Arc::default(), ctl: tx, in_rate, in_ch, out_rate, out_ch, cap: 0, device_id: None, last: Vec::new(), pos: 0.0 }
     }
 
     #[test]

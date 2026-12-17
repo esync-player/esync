@@ -182,6 +182,14 @@ class MainActivity : TauriActivity() {
       }
     }
 
+    /** What works on this phone and what doesn't, and why (JSON; see PhoneCheck). */
+    @JavascriptInterface
+    fun phoneCheck(): String = PhoneCheck.run(this@MainActivity, this@MainActivity.hasMusicAccess()).toString()
+
+    /** Open the screen that fixes one of phoneCheck's items. */
+    @JavascriptInterface
+    fun phoneFix(what: String) = runOnUiThread { PhoneCheck.fix(this@MainActivity, what) }
+
     @JavascriptInterface
     fun openUrl(url: String) {
       if (!url.startsWith("https://")) return

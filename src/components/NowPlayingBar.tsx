@@ -17,7 +17,7 @@ import { usePlayer } from "../player/PlayerContext";
 import Stars from "./Stars";
 
 /** The computer's player bar (the phone has its own, in phone/MiniPlayer.tsx). */
-export default function NowPlayingBar({ onQueue, onSound }: { onQueue: () => void; onSound: () => void }) {
+export default function NowPlayingBar({ onQueue, onSound, glass = false }: { onQueue: () => void; onSound: () => void; glass?: boolean }) {
   const player = usePlayer();
   const { status } = player;
   const [seek, setSeek] = useState<number | null>(null);
@@ -49,7 +49,7 @@ export default function NowPlayingBar({ onQueue, onSound }: { onQueue: () => voi
   const nextRepeat = s.repeat === "off" ? "all" : s.repeat === "all" ? "one" : "off";
 
   return (
-    <Box sx={{ height: 88, flexShrink: 0, borderTop: 1, borderColor: "divider", bgcolor: "background.paper", display: "grid",
+    <Box className={glass ? "es-panel" : undefined} sx={{ height: 88, flexShrink: 0, borderTop: 1, borderColor: "divider", bgcolor: glass ? undefined : "background.paper", display: "grid",
       gridTemplateColumns: "minmax(220px, 1fr) minmax(360px, 2fr) minmax(220px, 1fr)", alignItems: "center", px: 2, gap: 2 }}>
       {/* Now playing */}
       <Stack direction="row" spacing={1.5} alignItems="center" sx={{ minWidth: 0 }}>

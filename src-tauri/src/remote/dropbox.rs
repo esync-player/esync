@@ -204,7 +204,7 @@ impl Backend for Dropbox {
         let url = format!("{CONTENT}/files/download");
         // Header values must be plain ASCII: escape everything else.
         let arg = ascii_json(&arg);
-        let r = send(LABEL, &Req { method: "POST", url: &url, headers: &[("Dropbox-API-Arg", &arg)], body: Some(("", &[])), secs: 600, from }, &|f| self.auth(f))?;
+        let r = send(LABEL, &Req { method: "POST", url: &url, headers: &[("Dropbox-API-Arg", &arg)], body: Some(("", &[])), secs: 0, from }, &|f| self.auth(f))?;
         Ok(Box::new(r.into_reader()))
     }
 

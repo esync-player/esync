@@ -56,6 +56,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
   private var latest = JSONObject()
   private var pausedSince = 0L
   private var resumeAfterFocus = false
+  private var resumedAt = 0L
   private var foreground = false
   private var started = false
   @Volatile private var alive = true
@@ -77,12 +78,16 @@ class PlaybackService : MediaBrowserServiceCompat() {
       }
       // A call, a voice assistant, or a navigation prompt or notification
       // sound: pause fully (never just lower it), then carry on afterwards.
+      // (Two sounds close together: the second can arrive before the status
+      // shows the music playing again, so a resume we just asked for counts.)
       AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-        if (lastState == "playing") resumeAfterFocus = true
+        val justResumed = System.currentTimeMillis() - resumedAt < 3000
+        if (lastState == "playing" || latest.optString("state") == "playing" || justResumed) resumeAfterFocus = true
         EsyncNative.send("pause")
       }
       AudioManager.AUDIOFOCUS_GAIN -> if (resumeAfterFocus) {
         resumeAfterFocus = false
+        resumedAt = System.currentTimeMillis()
         EsyncNative.send("play")
       }
     }
@@ -359,13 +364,16 @@ class PlaybackService : MediaBrowserServiceCompat() {
         holdWake(true)
       } else {
         if (pausedSince == 0L) pausedSince = System.currentTimeMillis()
-        holdWake(false)
+        // Paused for a notification or a call: stay awake so a song still
+        // coming from Drive keeps downloading and the music comes back.
+        holdWake(resumeAfterFocus)
       }
       if (started) notifyNow(s.optString("title"), s.optString("artist"), playing, rating)
     }
     // Nothing playing for 10 minutes (or nothing at all): get out of the way.
     // (Android Auto keeps the browser part going while it's connected.)
-    if (started && !playing && !force && (state == "stopped" || System.currentTimeMillis() - pausedSince > 10 * 60 * 1000)) {
+    // A long call still gets the music back afterwards.
+    if (started && !playing && !force && !resumeAfterFocus && (state == "stopped" || System.currentTimeMillis() - pausedSince > 10 * 60 * 1000)) {
       leaveForeground()
     }
   }
