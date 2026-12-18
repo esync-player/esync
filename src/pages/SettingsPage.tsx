@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Button } from "@mui/material";
 import { api } from "../api";
 import FolderField from "../components/FolderField";
-import { CloudBrowse, CloudService, DriveFolder, DriveStatus, Settings } from "../api";
+import { CloudBrowse, CloudService, CopyFormat, DriveFolder, DriveStatus, Settings } from "../api";
+import { FORMATS, formatInfo } from "../formats";
 import { AboutSection } from "../components/Updates";
 import { android, isPhone } from "../platform";
 import { usePlayer } from "../player/PlayerContext";
@@ -119,12 +120,9 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
       </Section>
 
       <Section title="Transcoding">
-        <TextField select label="iPod copy format" value={settings.transcode} onChange={(e) => set("transcode", e.target.value as Settings["transcode"])} sx={{ maxWidth: 420 }}
-          helperText={TRANSCODE_HELP[settings.transcode]}>
-          <MenuItem value="off">Original files (no conversion)</MenuItem>
-          <MenuItem value="flac_cd">CD-quality FLAC (16-bit / 44.1 kHz)</MenuItem>
-          <MenuItem value="mp3">MP3 V0 (portable)</MenuItem>
-          <MenuItem value="opus">Opus 160 kbps (portable)</MenuItem>
+        <TextField select label="Default iPod format" value={settings.transcode} onChange={(e) => set("transcode", e.target.value as CopyFormat)} sx={{ maxWidth: 420 }}
+          helperText={`${formatInfo(settings.transcode).help} Each iPod can have its own format on the Sync page.`}>
+          {FORMATS.map((f) => <MenuItem key={f.value} value={f.value}>{f.label}</MenuItem>)}
         </TextField>
         {settings.transcode !== "off" && <FfmpegStatus />}
       </Section>
@@ -154,12 +152,6 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
   );
 }
 
-const TRANSCODE_HELP: Record<Settings["transcode"], string> = {
-  off: "Files are copied exactly as they are in your library.",
-  flac_cd: "Hi-res FLAC is converted to CD quality, which the iPod's DAC can fully play. It usually saves half the space or more. CD-quality files and MP3s are copied as is.",
-  mp3: "Lossless files become MP3s at about 245 kbps. Files that are already lossy are copied as is.",
-  opus: "Lossless files become Opus at 160 kbps, the smallest option with very good quality. Files that are already lossy are copied as is.",
-};
 
 function FfmpegStatus() {
   const [path, setPath] = useState<string | null | undefined>(undefined);

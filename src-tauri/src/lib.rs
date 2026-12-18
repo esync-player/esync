@@ -213,15 +213,101 @@ fn open_manifest(app: &AppHandle, device_root: &Path) -> CmdResult<Manifest> {
     Manifest::open(&dir.join(format!("{}.db", device_id(device_root)?))).map_err(err)
 }
 
-fn playlist_config(s: &Settings) -> PlaylistConfig {
+/// What one iPod gets, kept in its own manifest so each iPod has its own.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IpodOptions {
+    /// Song format for this iPod (`None` = the default in Settings).
+    pub format: Option<Profile>,
+    /// Only these library folders (or files) go on it, as library-relative
+    /// paths with `/`. `None` = the whole library.
+    pub folders: Option<Vec<String>>,
+    /// Someone else's iPod: its ratings, play counts and Liked songs stay
+    /// on it and don't change the library, and playlists only go to it.
+    pub separate: bool,
+}
+
+const IPOD_OPTIONS_KEY: &str = "ipod_options";
+
+fn ipod_options(manifest: &Manifest) -> IpodOptions {
+    manifest.get_kv(IPOD_OPTIONS_KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+}
+
+impl IpodOptions {
+    fn format(&self, s: &Settings) -> Profile {
+        self.format.unwrap_or(s.transcode)
+    }
+
+    /// The library files picked for this iPod (`None` = all of them).
+    fn selection(&self, library: &[FileEntry]) -> Option<std::collections::HashSet<String>> {
+        let folders = self.folders.as_ref()?;
+        let picked = |rel: &str| {
+            folders.iter().any(|f| {
+                let f = f.trim_matches('/');
+                !f.is_empty()
+                    && rel.is_char_boundary(f.len())
+                    && rel[..f.len()].eq_ignore_ascii_case(f)
+                    && (rel.len() == f.len() || rel.as_bytes()[f.len()] == b'/')
+            })
+        };
+        Some(library.iter().filter(|f| picked(&f.rel)).map(|f| f.rel.clone()).collect())
+    }
+}
+
+#[derive(Serialize)]
+struct IpodOptionsView {
+    options: IpodOptions,
+    /// The format from Settings, used when the iPod has none of its own.
+    default_format: Profile,
+    total_bytes: u64,
+}
+
+/// This iPod's own format, song choice and listening setting.
+#[tauri::command]
+async fn get_ipod_options(app: AppHandle) -> CmdResult<IpodOptionsView> {
+    let s = load_settings(&app);
+    if s.device_root.trim().is_empty() {
+        return Err("Connect your iPod first.".into());
+    }
+    let dev_root = PathBuf::from(&s.device_root);
+    let manifest = open_manifest(&app, &dev_root)?;
+    let total_bytes = device::probe(&dev_root).map(|d| d.total_bytes).unwrap_or(0);
+    Ok(IpodOptionsView { options: ipod_options(&manifest), default_format: s.transcode, total_bytes })
+}
+
+#[tauri::command]
+async fn set_ipod_options(app: AppHandle, state: State<'_, AppState>, options: IpodOptions) -> CmdResult<()> {
+    let s = load_settings(&app);
+    if s.device_root.trim().is_empty() {
+        return Err("Connect your iPod first.".into());
+    }
+    if options.folders.as_ref().is_some_and(|f| f.is_empty()) {
+        return Err("Tick at least one artist or folder, or choose the whole library.".into());
+    }
+    let manifest = open_manifest(&app, Path::new(&s.device_root))?;
+    manifest.set_kv(IPOD_OPTIONS_KEY, &serde_json::to_string(&options).map_err(err)?).map_err(err)?;
+    // The old preview was made for the old choice.
+    *state.last_plan.lock().expect("lock") = None;
+    Ok(())
+}
+
+fn playlist_config(s: &Settings, separate: bool) -> PlaylistConfig {
     let opt = |v: &str| (!v.trim().is_empty()).then(|| PathBuf::from(v));
     PlaylistConfig {
         library_root: s.library_root.clone(),
         device_root: PathBuf::from(&s.device_root),
         winamp_dir: None,
         extra_dir: opt(&s.extra_playlist_dir),
-        policy: MergePolicy::default(),
+        policy: MergePolicy { pc_only: separate, ..MergePolicy::default() },
     }
+}
+
+/// Playlists to sync. Someone else's iPod keeps its own Liked playlist.
+fn wanted_pair(p: &playlist_sync::PlaylistPair, reserved: &[String], separate: bool, liked: &Path) -> bool {
+    if reserved.iter().any(|n| n.eq_ignore_ascii_case(&p.name)) {
+        return false;
+    }
+    !(separate && p.device.to_string_lossy().eq_ignore_ascii_case(&liked.to_string_lossy()))
 }
 
 fn scan_device(root: &Path) -> CmdResult<Vec<FileEntry>> {
@@ -336,15 +422,22 @@ async fn preview_sync(app: AppHandle, state: State<'_, AppState>) -> CmdResult<P
     let library = scan::scan(&lib_root, scan::is_syncable).map_err(err)?;
     let dev_files = scan_device(&dev_root)?;
     let mappings = manifest.mappings().map_err(err)?;
-    if s.transcode != Profile::Off && transcode::find_ffmpeg().is_none() {
+    let opts = ipod_options(&manifest);
+    let format = opts.format(&s);
+    if format != Profile::Off && transcode::find_ffmpeg().is_none() {
         // Install it on first need rather than asking.
         transcode::install_ffmpeg().map_err(|e| format!("Transcoding needs ffmpeg, and installing it automatically failed: {e}"))?;
         if transcode::find_ffmpeg().is_none() {
             return Err("ffmpeg was installed but can't be found yet. Restart the app and try again.".into());
         }
     }
-    let encodes = transcode::plan_encodes(&lib_root, &library, s.transcode);
-    let plan = plan::build(&library, &dev_files, &mappings, &PlanOptions { delete_removed: s.delete_removed, selection: None, encodes });
+    let selection = opts.selection(&library);
+    let picked: Vec<FileEntry> = match &selection {
+        Some(sel) => library.iter().filter(|f| sel.contains(&f.rel)).cloned().collect(),
+        None => library.clone(),
+    };
+    let encodes = transcode::plan_encodes(&lib_root, &picked, format);
+    let plan = plan::build(&library, &dev_files, &mappings, &PlanOptions { delete_removed: s.delete_removed, selection, encodes });
 
     // Playlist preview against the paths the device will have after the sync.
     let mut pm = PathMap::from_mappings(&mappings);
@@ -355,15 +448,16 @@ async fn preview_sync(app: AppHandle, state: State<'_, AppState>) -> CmdResult<P
             plan::Action::Delete { .. } => {}
         }
     }
-    let pcfg = playlist_config(&s);
+    let pcfg = playlist_config(&s, opts.separate);
     // Renames and deletes made in the app reach the iPod at the next sync;
     // preview as if they already had.
     let ops = rbsync_core::pc_playlists::PendingOps::load(&playlists::ops_path(&app)?);
     let reserved = smart::reserved_names(&app);
+    let liked = like::liked_playlist(&dev_root);
     let pairs: Vec<_> = ops
         .adjust_pairs(playlist_sync::discover(&pcfg).map_err(err)?)
         .into_iter()
-        .filter(|p| !reserved.iter().any(|n| n.eq_ignore_ascii_case(&p.name)))
+        .filter(|p| wanted_pair(p, &reserved, opts.separate, &liked))
         .collect();
     let playlists = pairs
         .iter()
@@ -533,7 +627,8 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
             }
 
             let pm = PathMap::from_mappings(&manifest.mappings().map_err(err)?);
-            let pcfg = playlist_config(&s);
+            let separate = ipod_options(&manifest).separate;
+            let pcfg = playlist_config(&s, separate);
             // Playlists renamed or deleted in the app: do the same on the iPod
             // first, so the old ones don't come back as new.
             let ops_file = playlists::ops_path(&app)?;
@@ -544,10 +639,11 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
             }
             // Smart playlists are written separately, one way.
             let reserved = smart::reserved_names(&app);
+            let liked = like::liked_playlist(&dev_root);
             let pairs: Vec<_> = playlist_sync::discover(&pcfg)
                 .map_err(err)?
                 .into_iter()
-                .filter(|p| !reserved.iter().any(|n| n.eq_ignore_ascii_case(&p.name)))
+                .filter(|p| wanted_pair(p, &reserved, separate, &liked))
                 .collect();
             let reports = pairs
                 .iter()
@@ -558,7 +654,9 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
             smart::sync_to_device(&app, &app.state::<player::PlayerState>(), &dev_root, &pm)?;
             // The DJ: skips and plays from the iPod's log first, so the new
             // picks already know about them. A problem here doesn't stop the sync.
-            if let Err(e) = dj::import_ipod_listens(&app, &dev_root, &pm) {
+            if separate {
+                // Someone else's listening isn't the library owner's.
+            } else if let Err(e) = dj::import_ipod_listens(&app, &dev_root, &pm) {
                 eprintln!("DJ: couldn't read the iPod's playback log: {e}");
             }
             if let Err(e) = dj::sync_to_device(&app, &app.state::<player::PlayerState>(), &dev_root, &pm) {
@@ -568,7 +666,11 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
             // Ratings and play counts.
             ensure_runtime_settings(&dev_root)?;
             like::install(&dev_root).map_err(err)?;
-            let report = sync_stats(&app, &s, &dev_root, &mut manifest)?;
+            let report = if separate {
+                StatsReport { notes: vec!["This iPod keeps its own ratings and play counts.".into()], ..Default::default() }
+            } else {
+                sync_stats(&app, &s, &dev_root, &mut manifest)?
+            };
             emit(JobEvent::Stats { report });
 
             if s.art_enabled {
@@ -976,6 +1078,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
+            get_ipod_options,
+            set_ipod_options,
             winamp_link::winamp_import_now,
             save_settings,
             drive::drive_status,
@@ -1130,4 +1234,26 @@ pub fn run() {
                 voice::stop_server(app);
             }
         });
+}
+
+#[cfg(test)]
+mod ipod_options_tests {
+    use super::*;
+
+    #[test]
+    fn ticked_folders_pick_their_songs() {
+        let lib: Vec<FileEntry> = ["ABBA/Gold/01 - Dancing Queen.flac", "ABBA Tribute/x.flac", "Elton John/Hits/01.flac", "Queen/A/1.flac", "Queen/B/1.flac", "loose.mp3"]
+            .iter()
+            .map(|r| FileEntry { rel: r.to_string(), size: 1, mtime: 0 })
+            .collect();
+        let all = IpodOptions::default();
+        assert!(all.selection(&lib).is_none());
+        let some = IpodOptions { folders: Some(vec!["abba".into(), "Queen/B".into(), "loose.mp3".into()]), ..Default::default() };
+        let mut got: Vec<_> = some.selection(&lib).unwrap().into_iter().collect();
+        got.sort();
+        assert_eq!(got, ["ABBA/Gold/01 - Dancing Queen.flac", "Queen/B/1.flac", "loose.mp3"]);
+        let s = Settings { transcode: Profile::FlacCd, ..Default::default() };
+        assert_eq!(all.format(&s), Profile::FlacCd);
+        assert_eq!(IpodOptions { format: Some(Profile::Aac128), ..Default::default() }.format(&s), Profile::Aac128);
+    }
 }

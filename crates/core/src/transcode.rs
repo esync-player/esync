@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
     /// Copy files unchanged.
@@ -24,19 +24,139 @@ pub enum Profile {
     Off,
     /// Hi-res FLAC/WAV/AIFF → 16-bit/44.1 kHz FLAC. CD-quality files are copied.
     FlacCd,
+    /// Lossless → MP3 320 kbps (constant).
+    #[serde(rename = "mp3_320")]
+    Mp3_320,
     /// Lossless → MP3 V0 (about 245 kbps).
     Mp3,
+    /// Lossless → MP3 V2 (about 190 kbps).
+    Mp3V2,
+    /// Lossless → MP3 V5 (about 130 kbps).
+    Mp3V5,
+    /// Lossless → MP3 V7 (about 100 kbps).
+    Mp3V7,
+    /// Lossless → AAC 256 kbps (.m4a).
+    #[serde(rename = "aac_256")]
+    Aac256,
+    /// Lossless → AAC 192 kbps (.m4a).
+    #[serde(rename = "aac_192")]
+    Aac192,
+    /// Lossless → AAC 128 kbps (.m4a).
+    #[serde(rename = "aac_128")]
+    Aac128,
     /// Lossless → Opus 160 kbps.
+    Opus,
+    /// Lossless → Opus 128 kbps.
+    #[serde(rename = "opus_128")]
+    Opus128,
+    /// Lossless → Opus 96 kbps.
+    #[serde(rename = "opus_96")]
+    Opus96,
+    /// Lossless → Opus 64 kbps.
+    #[serde(rename = "opus_64")]
+    Opus64,
+}
+
+/// Which encoder a lossy profile uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    Mp3,
+    Aac,
     Opus,
 }
 
 impl Profile {
+    pub const ALL: [Profile; 14] = [
+        Profile::Off,
+        Profile::FlacCd,
+        Profile::Mp3_320,
+        Profile::Mp3,
+        Profile::Mp3V2,
+        Profile::Mp3V5,
+        Profile::Mp3V7,
+        Profile::Aac256,
+        Profile::Aac192,
+        Profile::Aac128,
+        Profile::Opus,
+        Profile::Opus128,
+        Profile::Opus96,
+        Profile::Opus64,
+    ];
+
     pub fn output_ext(self) -> Option<&'static str> {
         match self {
             Profile::Off => None,
             Profile::FlacCd => Some("flac"),
-            Profile::Mp3 => Some("mp3"),
-            Profile::Opus => Some("opus"),
+            _ => self.codec().map(|c| match c {
+                Codec::Mp3 => "mp3",
+                Codec::Aac => "m4a",
+                Codec::Opus => "opus",
+            }),
+        }
+    }
+
+    /// The lossy encoder, or `None` for copying and CD-quality FLAC.
+    pub fn codec(self) -> Option<Codec> {
+        match self {
+            Profile::Off | Profile::FlacCd => None,
+            Profile::Mp3_320 | Profile::Mp3 | Profile::Mp3V2 | Profile::Mp3V5 | Profile::Mp3V7 => Some(Codec::Mp3),
+            Profile::Aac256 | Profile::Aac192 | Profile::Aac128 => Some(Codec::Aac),
+            Profile::Opus | Profile::Opus128 | Profile::Opus96 | Profile::Opus64 => Some(Codec::Opus),
+        }
+    }
+
+    /// Average bit rate of a lossy profile in kbps (VBR MP3s are typical
+    /// averages for music, used for the space estimate).
+    pub fn kbps(self) -> Option<u64> {
+        Some(match self {
+            Profile::Off | Profile::FlacCd => return None,
+            Profile::Mp3_320 => 320,
+            Profile::Mp3 => 245,
+            Profile::Mp3V2 => 190,
+            Profile::Mp3V5 => 130,
+            Profile::Mp3V7 => 100,
+            Profile::Aac256 => 256,
+            Profile::Aac192 => 192,
+            Profile::Aac128 => 128,
+            Profile::Opus => 160,
+            Profile::Opus128 => 128,
+            Profile::Opus96 => 96,
+            Profile::Opus64 => 64,
+        })
+    }
+
+    /// The encoder settings for ffmpeg.
+    fn encoder_args(self) -> Vec<&'static str> {
+        match self {
+            Profile::Off => vec![],
+            Profile::FlacCd => vec![
+                "-map", "0:v?", "-c:v", "copy", "-c:a", "flac", "-compression_level", "8", "-sample_fmt", "s16", "-ar", "44100", "-af",
+                "aresample=dither_method=triangular",
+            ],
+            Profile::Mp3_320 => vec!["-map", "0:v?", "-c:v", "copy", "-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3"],
+            Profile::Mp3 => vec!["-map", "0:v?", "-c:v", "copy", "-c:a", "libmp3lame", "-q:a", "0", "-id3v2_version", "3"],
+            Profile::Mp3V2 => vec!["-map", "0:v?", "-c:v", "copy", "-c:a", "libmp3lame", "-q:a", "2", "-id3v2_version", "3"],
+            Profile::Mp3V5 => vec!["-map", "0:v?", "-c:v", "copy", "-c:a", "libmp3lame", "-q:a", "5", "-id3v2_version", "3"],
+            Profile::Mp3V7 => vec!["-map", "0:v?", "-c:v", "copy", "-c:a", "libmp3lame", "-q:a", "7", "-id3v2_version", "3"],
+            // Rockbox plays AAC-LC up to 48 kHz; cover art comes from the
+            // album's cover.jpg, so the .m4a carries audio only.
+            Profile::Aac256 => vec!["-vn", "-c:a", "aac", "-b:a", "256k", "-ar", "44100", "-movflags", "+faststart"],
+            Profile::Aac192 => vec!["-vn", "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-movflags", "+faststart"],
+            Profile::Aac128 => vec!["-vn", "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-movflags", "+faststart"],
+            Profile::Opus => vec!["-vn", "-c:a", "libopus", "-b:a", "160k"],
+            Profile::Opus128 => vec!["-vn", "-c:a", "libopus", "-b:a", "128k"],
+            Profile::Opus96 => vec!["-vn", "-c:a", "libopus", "-b:a", "96k"],
+            Profile::Opus64 => vec!["-vn", "-c:a", "libopus", "-b:a", "64k"],
+        }
+    }
+
+    fn muxer(self) -> &'static str {
+        match (self, self.codec()) {
+            (Profile::FlacCd, _) => "flac",
+            (_, Some(Codec::Mp3)) => "mp3",
+            (_, Some(Codec::Aac)) => "ipod",
+            (_, Some(Codec::Opus)) => "opus",
+            _ => "null",
         }
     }
 }
@@ -70,11 +190,11 @@ pub fn needs_transcode(profile: Profile, rel: &str, props: Option<AudioProps>) -
     }
     match profile {
         Profile::Off => false,
-        Profile::Mp3 | Profile::Opus => true,
         Profile::FlacCd => match props {
             Some(p) => p.bit_depth.unwrap_or(16) > 16 || p.sample_rate.unwrap_or(44_100) > 48_000 || ext != "flac",
             None => ext != "flac",
         },
+        _ => true,
     }
 }
 
@@ -93,8 +213,7 @@ pub fn estimate_size(profile: Profile, src_size: u64, props: Option<AudioProps>)
             let rate = p.sample_rate.unwrap_or(44_100).max(44_100) as u64;
             src_size * 16 * 44_100 / (depth * rate)
         }
-        Profile::Mp3 => p.duration_secs * 245_000 / 8,
-        Profile::Opus => p.duration_secs * 160_000 / 8,
+        lossy => p.duration_secs * lossy.kbps().unwrap_or(0) * 1000 / 8,
     }
 }
 
@@ -102,25 +221,8 @@ pub fn ffmpeg_args(profile: Profile, src: &Path, dst: &Path) -> Vec<String> {
     let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"].map(String::from).to_vec();
     a.push(src.display().to_string());
     a.extend(["-map_metadata", "0", "-map", "0:a:0"].map(String::from));
-    match profile {
-        Profile::FlacCd => a.extend(
-            [
-                "-map", "0:v?", "-c:v", "copy", "-c:a", "flac", "-compression_level", "8", "-sample_fmt", "s16", "-ar",
-                "44100", "-af", "aresample=dither_method=triangular",
-            ]
-            .map(String::from),
-        ),
-        Profile::Mp3 => a.extend(["-map", "0:v?", "-c:v", "copy", "-c:a", "libmp3lame", "-q:a", "0", "-id3v2_version", "3"].map(String::from)),
-        Profile::Opus => a.extend(["-vn", "-c:a", "libopus", "-b:a", "160k"].map(String::from)),
-        Profile::Off => {}
-    }
-    a.extend(["-f", match profile {
-        Profile::FlacCd => "flac",
-        Profile::Mp3 => "mp3",
-        Profile::Opus => "opus",
-        Profile::Off => "null",
-    }]
-    .map(String::from));
+    a.extend(profile.encoder_args().into_iter().map(String::from));
+    a.extend(["-f", profile.muxer()].map(String::from));
     a.push(dst.display().to_string());
     a
 }
@@ -327,6 +429,54 @@ mod tests {
     fn estimates() {
         assert_eq!(estimate_size(Profile::FlacCd, 300_000_000, props(24, 96_000)), 300_000_000 * 16 * 44_100 / (24 * 96_000));
         assert_eq!(estimate_size(Profile::Opus, 1, props(16, 44_100)), 200 * 20_000);
+    }
+
+    #[test]
+    fn profile_names_are_stable() {
+        // Saved settings and manifest variants use these names.
+        let names: Vec<String> = Profile::ALL.iter().map(|p| serde_json::to_value(p).unwrap().as_str().unwrap().to_string()).collect();
+        assert_eq!(
+            names,
+            [
+                "off", "flac_cd", "mp3_320", "mp3", "mp3_v2", "mp3_v5", "mp3_v7", "aac_256", "aac_192", "aac_128", "opus", "opus_128", "opus_96",
+                "opus_64"
+            ]
+        );
+        assert_eq!(estimate_size(Profile::Aac128, 1, props(16, 44_100)), 200 * 16_000);
+        assert_eq!(target_ext(Profile::Aac192, "a.flac", props(16, 44_100)), Some("m4a"));
+        assert!(!needs_transcode(Profile::Opus64, "a.mp3", None));
+    }
+
+    #[test]
+    fn real_ffmpeg_every_lossy_profile() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            eprintln!("ffmpeg not installed; skipping");
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("hires.flac");
+        let ok = Command::new(&ffmpeg)
+            .args(["-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3:sample_rate=96000", "-c:a", "flac", "-sample_fmt", "s32"])
+            .args(["-metadata", "title=Tone", "-metadata", "artist=Tester", "-metadata", "track=3", "-y"])
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let cache = d.path().join("cache");
+        for p in Profile::ALL.into_iter().filter(|p| p.codec().is_some()) {
+            let out = transcode_cached(&ffmpeg, p, &src, &cache).unwrap_or_else(|e| panic!("{p:?}: {e}"));
+            assert_eq!(out.extension().unwrap(), p.output_ext().unwrap());
+            use lofty::file::TaggedFileExt;
+            use lofty::tag::Accessor;
+            let f = lofty::read_from_path(&out).unwrap_or_else(|e| panic!("{p:?}: {e}"));
+            let tag = f.primary_tag().or_else(|| f.first_tag()).unwrap_or_else(|| panic!("{p:?}: no tags"));
+            assert_eq!(tag.title().as_deref(), Some("Tone"), "{p:?}");
+            assert_eq!(tag.artist().as_deref(), Some("Tester"), "{p:?}");
+            assert_eq!(tag.track(), Some(3), "{p:?}");
+            let props = probe(&out).unwrap();
+            assert!(props.sample_rate.unwrap() <= 48_000, "{p:?}");
+            assert!(props.duration_secs >= 2, "{p:?}");
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ export interface Settings {
   rebuild_database: boolean;
   art_enabled: boolean;
   art_max_size: number;
-  transcode: "off" | "flac_cd" | "mp3" | "opus";
+  transcode: CopyFormat;
   sync_ratings: boolean;
   batch_gb: number;
   /** Show the iPod pages (Device, Sync, Themes). */
@@ -78,8 +78,8 @@ export interface ShufflePreview {
 }
 
 export type Action =
-  | { kind: "copy"; src: string; dst: string; size: number; encode?: Settings["transcode"] }
-  | { kind: "replace"; src: string; dst: string; size: number; reason: "source_changed" | "device_changed" | "format_changed"; encode?: Settings["transcode"]; old_size: number; replaces?: string }
+  | { kind: "copy"; src: string; dst: string; size: number; encode?: CopyFormat }
+  | { kind: "replace"; src: string; dst: string; size: number; reason: "source_changed" | "device_changed" | "format_changed"; encode?: CopyFormat; old_size: number; replaces?: string }
   | { kind: "move"; src: string; from: string; to: string; variant: string }
   | { kind: "adopt"; src: string; dst: string }
   | { kind: "delete"; src: string; dst: string; size: number };
@@ -197,6 +197,23 @@ export interface FirmwarePackage {
   files: number;
   bytes: number;
   notes: string[];
+}
+
+/** How songs are stored on an iPod (lossless files are converted; lossy ones are copied). */
+export type CopyFormat =
+  | "off" | "flac_cd"
+  | "mp3_320" | "mp3" | "mp3_v2" | "mp3_v5" | "mp3_v7"
+  | "aac_256" | "aac_192" | "aac_128"
+  | "opus" | "opus_128" | "opus_96" | "opus_64";
+
+/** One iPod's own choices, kept with that iPod. */
+export interface IpodOptions {
+  /** null = the default format from Settings. */
+  format: CopyFormat | null;
+  /** Library folders (or files) to sync; null = the whole library. */
+  folders: string[] | null;
+  /** Someone else's iPod: its ratings, plays and Liked songs stay on it. */
+  separate: boolean;
 }
 
 export interface Track {
@@ -767,6 +784,8 @@ export const api = {
   podcastSetAuto: (on: boolean) => invoke<void>("podcast_set_auto", { on }),
   onPodcasts: (cb: () => void): Promise<UnlistenFn> => listen("podcasts", () => cb()),
   getSettings: () => invoke<Settings>("get_settings"),
+  getIpodOptions: () => invoke<{ options: IpodOptions; default_format: CopyFormat; total_bytes: number }>("get_ipod_options"),
+  setIpodOptions: (options: IpodOptions) => invoke<void>("set_ipod_options", { options }),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   detectDevices: () => invoke<DeviceInfo[]>("detect_devices"),
   probeDevice: (root: string) => invoke<DeviceInfo>("probe_device", { root }),

@@ -25,6 +25,11 @@ pub struct MergePolicy {
     pub device_removals_apply_to_pc: bool,
     /// Removing a track on the PC removes it from the device playlist.
     pub pc_removals_apply_to_device: bool,
+    /// One way only: the device's playlist becomes a copy of the PC's and
+    /// nothing on the device changes the PC (for an iPod that belongs to
+    /// someone else).
+    #[serde(default)]
+    pub pc_only: bool,
 }
 
 impl Default for MergePolicy {
@@ -32,7 +37,7 @@ impl Default for MergePolicy {
         // The PC is the source of truth: removals made on the PC reach the
         // iPod, but removing a track on the iPod never deletes it on the PC
         // (it comes back on the next sync).
-        Self { device_removals_apply_to_pc: false, pc_removals_apply_to_device: true }
+        Self { device_removals_apply_to_pc: false, pc_removals_apply_to_device: true, pc_only: false }
     }
 }
 
@@ -65,6 +70,20 @@ fn counts(list: &[String]) -> HashMap<&str, usize> {
 /// Merge `pc` and `device` against `base`. With no base (first sync) the
 /// result is the union of both sides and nothing is removed.
 pub fn merge(base: Option<&[String]>, pc: &[String], device: &[String], policy: MergePolicy) -> MergeResult {
+    if policy.pc_only {
+        let mut seen = HashSet::new();
+        let merged: Vec<String> = pc.iter().filter(|k| seen.insert(k.as_str())).cloned().collect();
+        let set_m: HashSet<&str> = merged.iter().map(String::as_str).collect();
+        let set_d: HashSet<&str> = device.iter().map(String::as_str).collect();
+        let mut gone = HashSet::new();
+        return MergeResult {
+            added_to_pc: Vec::new(),
+            removed_from_pc: Vec::new(),
+            added_to_device: merged.iter().filter(|k| !set_d.contains(k.as_str())).cloned().collect(),
+            removed_from_device: device.iter().filter(|k| !set_m.contains(k.as_str()) && gone.insert(k.as_str())).cloned().collect(),
+            merged,
+        };
+    }
     let empty: Vec<String> = Vec::new();
     let first_sync = base.is_none();
     let base = base.unwrap_or(&empty);
@@ -133,6 +152,16 @@ mod tests {
     }
 
     #[test]
+    fn pc_only_ignores_the_device() {
+        let policy = MergePolicy { pc_only: true, ..MergePolicy::default() };
+        let r = merge(Some(&v(&["a", "b"])), &v(&["a", "c"]), &v(&["a", "b", "x"]), policy);
+        assert_eq!(r.merged, v(&["a", "c"]));
+        assert!(!r.pc_changed());
+        assert_eq!(r.added_to_device, v(&["c"]));
+        assert_eq!(r.removed_from_device, v(&["b", "x"]));
+    }
+
+    #[test]
     fn first_sync_is_union() {
         let r = merge(None, &v(&["a", "b"]), &v(&["c", "a"]), MergePolicy::default());
         assert_eq!(r.merged, v(&["a", "b", "c"]));
@@ -152,7 +181,7 @@ mod tests {
     #[test]
     fn removals_propagate_both_ways_when_enabled() {
         let base = v(&["a", "b", "c"]);
-        let policy = MergePolicy { device_removals_apply_to_pc: true, pc_removals_apply_to_device: true };
+        let policy = MergePolicy { device_removals_apply_to_pc: true, pc_removals_apply_to_device: true, pc_only: false };
         let r = merge(Some(&base), &v(&["a", "c"]), &v(&["a", "b"]), policy);
         assert_eq!(r.merged, v(&["a"]));
         assert_eq!(r.removed_from_pc, v(&["c"]));

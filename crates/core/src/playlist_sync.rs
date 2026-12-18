@@ -166,6 +166,10 @@ pub fn tracks_needed(cfg: &PlaylistConfig, pairs: &[PlaylistPair]) -> Result<Has
 /// new snapshot.
 pub fn sync_pair(cfg: &PlaylistConfig, pair: &PlaylistPair, pm: &PathMap, manifest: &mut Manifest, dry_run: bool) -> Result<PlaylistReport> {
     let pc_file = pc_path(pair);
+    if cfg.policy.pc_only && pc_file.is_none() {
+        // The device's own playlist: one way, it's left alone.
+        return Ok(PlaylistReport { name: pair.name.clone(), ..Default::default() });
+    }
     let pc_pl = read_or_empty(pc_file.as_deref())?;
     let dev_pl = read_or_empty(Some(&pair.device))?;
     // Keep the device's own path style, e.g. `/<HDD0>/Music/...` on the Classic.

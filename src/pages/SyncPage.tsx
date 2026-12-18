@@ -6,6 +6,7 @@ import StopIcon from "@mui/icons-material/Stop";
 import EjectIcon from "@mui/icons-material/Eject";
 import { Action, api, formatBytes, JobEvent, Preview, Settings } from "../api";
 import type { Notify } from "../App";
+import IpodCard from "../components/IpodCard";
 
 type Kind = Action["kind"];
 const LABELS: Record<Kind, string> = { copy: "New", replace: "Updated", move: "Moved", adopt: "Already on iPod", delete: "Removed" };
@@ -160,6 +161,7 @@ export default function SyncPage({ settings, preview, setPreview, notify }: { se
       </Stack>
 
       {!settings.library_root && <Alert severity="info">Set your music library folder in Settings to get started.</Alert>}
+      {settings.library_root && settings.device_root && <IpodCard key={settings.device_root} notify={notify} disabled={loading || !!running} onChanged={() => { setPreview(null); doPreview(); }} />}
       {loading && <Box><LinearProgress /><Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Scanning your library and iPod… (if a conversion format is on and ffmpeg is missing, it's installed first)</Typography></Box>}
 
       {running && <Progress r={running} />}
