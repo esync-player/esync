@@ -109,6 +109,7 @@ const GRID = `40px ${COLS.map((c) => c.width).join(" ")}`;
 
 /** The phone's Library tab picks the view (its chips stand in for the tabs)
  *  and Search jumps to an artist or album. Search lives on its own tab there. */
+/** Library sections picked from outside the page (the chips over it on the phone, tablet and computer). */
 export interface PhoneNav {
   view: View;
   setView: (v: View) => void;
@@ -576,8 +577,8 @@ export default function LibraryPage({ settings, notify, phoneNav }: { settings: 
   return (
     <Stack sx={{ height: "100%", minHeight: 0 }} spacing={2}>
       <Stack direction="row" spacing={isPhone ? 1 : 2} alignItems="center" useFlexGap flexWrap={isPhone ? "wrap" : "nowrap"}>
-        {!isPhone && <Typography variant="h4" sx={{ flexShrink: 0 }}>Library</Typography>}
-        {!phoneNav && <TextField
+        {!isPhone && !phoneNav && <Typography variant="h4" sx={{ flexShrink: 0 }}>Library</Typography>}
+        {!isPhone && <TextField
           placeholder="Search songs, artists, albums"
           value={query}
           onChange={(e) => setQuery(e.target.value)}

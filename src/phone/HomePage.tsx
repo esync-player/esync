@@ -1,6 +1,8 @@
-// Phone: Home. What you've been into lately, the news, and the DJ.
+// Home: what you've been into lately, the news, and the DJ. One column on
+// the phone; on a tablet or the computer the cards pair up side by side and
+// the album shelves widen.
 import { useEffect, useMemo, useState } from "react";
-import { Box, Button, ButtonBase, CircularProgress, Stack, Typography } from "@mui/material";
+import { Box, Button, ButtonBase, CircularProgress, Stack, Typography, useMediaQuery } from "@mui/material";
 import PlayArrowIcon from "@mui/icons-material/PlayArrowRounded";
 import StarIcon from "@mui/icons-material/StarRounded";
 import { api, formatTime, PodcastsView, Track } from "../api";
@@ -10,7 +12,8 @@ import { albumKey, artistOf } from "../pages/LibraryPage";
 import type { Notify } from "../App";
 import { startDj } from "./dj";
 import { PhoneCheckNotice } from "./PhoneCheck";
-import { DISPLAY, kicker, MONO, pageTitle, sectionTitle } from "./look";
+import { isPhone } from "../platform";
+import { DISPLAY, ink, kicker, MONO, pageTitle, sectionTitle } from "./look";
 
 interface AlbumTile {
   key: string;
@@ -99,23 +102,31 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
   const paused = status?.state === "paused" && !!status.path;
   const halfHeard = (pods?.shows ?? []).flatMap((s) => s.episodes.filter((e) => e.pos_ms > 0 && !e.played && e.downloaded).slice(0, 1).map((e) => ({ show: s, ep: e }))).slice(0, 2);
   const now = new Date();
+  const wide = useMediaQuery("(min-width: 900px)");
+  // Wide: two columns. Headings and shelves span both; the cards pair up
+  // DJ beside the news, then continue listening beside your top rated.
+  const span = { gridColumn: "1 / -1" };
+  const at = (n: number) => (wide ? { order: n } : {});
 
   return (
-    <Stack spacing={2.75} sx={{ px: 2, pt: 2.5, pb: 3 }}>
-      <Box>
+    <Box sx={wide
+      ? { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 3, alignItems: "start", px: 4, pt: 4, pb: 5, maxWidth: 1360 }
+      : { display: "flex", flexDirection: "column", gap: 2.75, px: 2, pt: 2.5, pb: 3 }}>
+      <Box sx={{ ...span, order: 0 }}>
         <Typography sx={kicker}>{now.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })} · {partOfDay(now)}</Typography>
-        <Typography component="h1" sx={{ ...pageTitle, mt: 0.75 }}>Your rotation</Typography>
+        <Typography component="h1" sx={{ ...pageTitle, mt: 0.75, ...(wide ? { fontSize: 44, letterSpacing: "-1.4px" } : {}) }}>Your rotation</Typography>
       </Box>
 
-      <PhoneCheckNotice openSettings={openSettings} />
+      <Box sx={{ ...span, order: 0, "&:empty": { display: "none" } }}><PhoneCheckNotice openSettings={openSettings} /></Box>
 
       {/* Start the DJ */}
       <ButtonBase onClick={() => (djOn ? openDj() : run("dj", () => startDj()))} disabled={busy === "dj"}
-        sx={{ position: "relative", overflow: "hidden", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.75, p: 2.5, textAlign: "left", bgcolor: "#D90429", color: "#fff" }}>
-        <Box aria-hidden sx={{ position: "absolute", right: -20, top: -34, fontFamily: DISPLAY, fontWeight: 700, fontSize: 150, lineHeight: 1, color: "rgba(10,10,12,.18)" }}>DJ</Box>
+        sx={{ position: "relative", overflow: "hidden", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.75, p: wide ? 3.5 : 2.5, textAlign: "left", bgcolor: "#D90429", color: "#fff",
+          ...at(1), ...(wide && !(pods && pods.shows.length > 0) ? span : {}), ...(wide ? { minHeight: 268, justifyContent: "flex-end" } : {}) }}>
+        <Box aria-hidden sx={{ position: "absolute", right: -20, top: wide ? -50 : -34, fontFamily: DISPLAY, fontWeight: 700, fontSize: wide ? 230 : 150, lineHeight: 1, color: "rgba(10,10,12,.18)" }}>DJ</Box>
         <Typography sx={{ fontFamily: MONO, fontSize: 11, letterSpacing: "1.5px" }}>AI DJ · YOUR LIBRARY ONLY</Typography>
-        <Typography sx={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 30, letterSpacing: "-.8px", lineHeight: 1.05 }}>{djOn ? "The DJ is on" : "Start the DJ"}</Typography>
-        <Typography sx={{ fontSize: 13, lineHeight: 1.4, maxWidth: 260 }}>
+        <Typography sx={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: wide ? 38 : 30, letterSpacing: "-.8px", lineHeight: 1.05 }}>{djOn ? "The DJ is on" : "Start the DJ"}</Typography>
+        <Typography sx={{ fontSize: 13, lineHeight: 1.4, maxWidth: wide ? 360 : 260 }}>
           {djOn ? "Tap to see the show and what's coming up." : `${/^[aeiou]/.test(partOfDay(now)) ? "An" : "A"} ${partOfDay(now)} set picked from your own listening, with spoken intros. Shuffle and repeat stay off while it plays.`}
         </Typography>
         <Box sx={{ mt: 1, display: "flex", alignItems: "center", gap: 1, bgcolor: "#0A0A0C", px: 1.75, py: 1.25, fontWeight: 600, fontSize: 13 }}>
@@ -125,7 +136,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
       </ButtonBase>
 
       {(paused && (cur || status?.podcast)) || halfHeard.length > 0 ? (
-        <Stack spacing={1.25} component="section">
+        <Stack spacing={1.25} component="section" sx={at(3)}>
           <Typography component="h2" sx={sectionTitle}>Continue listening</Typography>
           <Box sx={{ bgcolor: "background.paper" }}>
             {paused && (cur || status?.podcast) && (
@@ -142,7 +153,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
 
       {/* The news */}
       {pods && pods.shows.length > 0 && (
-        <Stack component="section" spacing={1.5} sx={{ p: 1.75, bgcolor: "background.paper", borderTop: "3px solid", borderColor: "primary.main" }}>
+        <Stack component="section" spacing={1.5} sx={{ p: 1.75, bgcolor: "background.paper", borderTop: "3px solid", borderColor: "primary.main", ...at(2), ...(wide ? { alignSelf: "stretch", justifyContent: "space-between" } : {}) }}>
           <Stack direction="row" justifyContent="space-between" alignItems="baseline">
             <Typography component="h2" sx={sectionTitle}>News</Typography>
             <Typography sx={kicker}>{pods.shows.length} {pods.shows.length === 1 ? "show" : "shows"}</Typography>
@@ -152,7 +163,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
               const ep = s.episodes[0];
               return (
                 <ButtonBase key={s.id} disabled={!ep} onClick={() => ep && run("pod", () => api.podcastPlay(s.id, ep.guid))}
-                  sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.5, p: 1.25, minHeight: 72, textAlign: "left", bgcolor: "rgba(242,242,244,.06)" }}>
+                  sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.5, p: 1.25, minHeight: 72, textAlign: "left", bgcolor: ink(0.06) }}>
                   <Typography variant="body2" sx={{ fontWeight: 600 }}>{s.title}</Typography>
                   <Typography variant="caption" color="text.secondary">
                     {ep ? `${new Date(ep.at * 1000).toLocaleDateString(undefined, { weekday: "short" })}${ep.secs ? ` · ${Math.round(ep.secs / 60)} min` : ""}${ep.played ? " · heard" : ""}` : "No episodes yet"}
@@ -161,7 +172,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
               );
             })}
           </Box>
-          <Button variant="outlined" color="inherit" disabled={busy === "news"} sx={{ borderRadius: 0, minHeight: 44, borderColor: "rgba(242,242,244,.3)" }}
+          <Button variant="outlined" color="inherit" disabled={busy === "news"} sx={{ borderRadius: 0, minHeight: 44, borderColor: ink(0.3) }}
             startIcon={busy === "news" ? <CircularProgress size={16} color="inherit" /> : undefined}
             onClick={() => run("news", async () => {
               const n = await api.podcastPlayLatest("now");
@@ -172,10 +183,10 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
         </Stack>
       )}
 
-      {recentAlbums.length > 0 && <AlbumShelf title="Recently in rotation" albums={recentAlbums} onPlay={(a) => player.play(a.rels, 0)} />}
+      {recentAlbums.length > 0 && <AlbumShelf title="Recently in rotation" albums={recentAlbums} wide={wide} onPlay={(a) => player.play(a.rels, 0)} />}
 
       {rated.length > 0 && (
-        <Stack spacing={1.25} component="section">
+        <Stack spacing={1.25} component="section" sx={at(4)}>
           <Typography component="h2" sx={sectionTitle}>You rated these highly lately</Typography>
           <Box sx={{ bgcolor: "background.paper" }}>
             {rated.map((t, i) => (
@@ -195,12 +206,12 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
         </Stack>
       )}
 
-      {freshAlbums.length > 0 && <AlbumShelf title="Fresh in your library" albums={freshAlbums} onPlay={(a) => player.play(a.rels, 0)} />}
+      {freshAlbums.length > 0 && <AlbumShelf title="Fresh in your library" albums={freshAlbums} wide={wide} onPlay={(a) => player.play(a.rels, 0)} />}
 
       {tracks.length === 0 && (
-        <Typography color="text.secondary">Your music shows up here once the library has loaded. Pick a music folder or sign in to Google Drive in Settings (the gear, top right).</Typography>
+        <Typography color="text.secondary" sx={{ ...span, order: 9 }}>Your music shows up here once the library has loaded. Pick a music folder{isPhone ? " or sign in to Google Drive" : ""} in Settings (the gear{isPhone && !wide ? ", top right" : ""}).</Typography>
       )}
-    </Stack>
+    </Box>
   );
 }
 
@@ -211,7 +222,7 @@ function ContinueRow({ rel, title, sub, pct, onPlay }: { rel?: string; title: st
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>{title}</Typography>
         <Typography variant="caption" noWrap component="div" color="text.secondary">{sub}</Typography>
-        <Box sx={{ height: 3, bgcolor: "rgba(242,242,244,.12)", mt: 0.75 }}>
+        <Box sx={{ height: 3, bgcolor: ink(0.12), mt: 0.75 }}>
           <Box sx={{ height: 3, width: `${Math.round(Math.min(1, Math.max(0, pct)) * 100)}%`, bgcolor: "primary.main" }} />
         </Box>
       </Box>
@@ -219,11 +230,11 @@ function ContinueRow({ rel, title, sub, pct, onPlay }: { rel?: string; title: st
   );
 }
 
-function AlbumShelf({ title, albums, onPlay }: { title: string; albums: AlbumTile[]; onPlay: (a: AlbumTile) => void }) {
+function AlbumShelf({ title, albums, wide, onPlay }: { title: string; albums: AlbumTile[]; wide: boolean; onPlay: (a: AlbumTile) => void }) {
   return (
-    <Stack spacing={1.25} component="section">
+    <Stack spacing={1.25} component="section" sx={wide ? { gridColumn: "1 / -1", order: title.startsWith("Fresh") ? 6 : 5 } : undefined}>
       <Typography component="h2" sx={sectionTitle}>{title}</Typography>
-      <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 1 }}>
+      <Box sx={{ display: "grid", gridTemplateColumns: wide ? "repeat(6, minmax(0, 1fr))" : "repeat(3, minmax(0, 1fr))", gap: wide ? 2 : 1 }}>
         {albums.map((a) => (
           <ButtonBase key={a.key} onClick={() => onPlay(a)} aria-label={`Play ${a.title}`}
             sx={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 0.75, textAlign: "left" }}>

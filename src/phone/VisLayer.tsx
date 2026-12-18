@@ -23,13 +23,16 @@ import { DISPLAY, MONO } from "./look";
 
 const control = (c: VisControl) => emit("vis-control", c);
 
-export default function VisLayer({ full, playing, immersive, onImmersive }: {
+export default function VisLayer({ full, playing, immersive, onImmersive, insetLeft = 0, insetBottom = 180 }: {
   /** The Visualizer tab is open. */
   full: boolean;
   playing: boolean;
   /** Full screen: the phone's own bars and eSync's tabs hidden too. */
   immersive: boolean;
   onImmersive: (on: boolean) => void;
+  /** Room to leave for the tablet's side rail, and for the player and tabs below. */
+  insetLeft?: number;
+  insetBottom?: number;
 }) {
   const player = usePlayer();
   const [prefs, setPrefs] = useVisPrefs();
@@ -80,7 +83,7 @@ export default function VisLayer({ full, playing, immersive, onImmersive }: {
       {/* The Visualizer tab's own controls, over the picture */}
       {full && (!immersive || showControls) && (
         <Box onClick={(e) => { e.stopPropagation(); press(); }}
-          sx={{ position: "absolute", left: 0, right: 0, top: 0, bottom: immersive ? 0 : 180, zIndex: 3, display: "flex", flexDirection: "column", justifyContent: "space-between",
+          sx={{ position: "absolute", left: immersive ? 0 : insetLeft, right: 0, top: 0, bottom: immersive ? 0 : insetBottom, zIndex: 3, display: "flex", flexDirection: "column", justifyContent: "space-between",
             px: 2, pt: 2.5, pb: 2, pointerEvents: "none", "& button": { pointerEvents: "auto" }, animation: "es-rise .45s ease-out",
             "@keyframes es-rise": { from: { transform: "translateY(60px)", opacity: 0 }, to: { transform: "none", opacity: 1 } } }}>
           <Stack direction="row" justifyContent="space-between" alignItems="center">

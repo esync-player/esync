@@ -1,6 +1,6 @@
-// Phone: Search, a tab of its own (no search bar across every page).
+// Search, a page of its own (no search bar across every page). Wider grids on a tablet or the computer.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Box, ButtonBase, InputBase, Stack, Typography } from "@mui/material";
+import { Box, ButtonBase, InputBase, Stack, Typography, useMediaQuery } from "@mui/material";
 import SearchIcon from "@mui/icons-material/SearchRounded";
 import CloseIcon from "@mui/icons-material/CloseRounded";
 import PersonIcon from "@mui/icons-material/PersonRounded";
@@ -8,7 +8,7 @@ import { Track } from "../api";
 import { usePlayer } from "../player/PlayerContext";
 import { Cover } from "../components/Browse";
 import { albumKey, artistOf, Filter, fold, View } from "../pages/LibraryPage";
-import { DISPLAY, kicker, pageTitle, sectionTitle } from "./look";
+import { DISPLAY, ink, kicker, pageTitle, scrim, sectionTitle } from "./look";
 
 const RECENT_KEY = "esync.phone.searches";
 
@@ -83,15 +83,18 @@ export default function SearchPage({ active, openLibrary }: {
     }
   };
 
+  const wide = useMediaQuery("(min-width: 900px)");
+
   return (
-    <Stack spacing={2} sx={{ px: 2, pt: 2.5, pb: 3 }}>
-      <Typography component="h1" sx={pageTitle}>Search</Typography>
-      <Stack direction="row" alignItems="center" spacing={1.25} sx={{ height: 48, px: 1.5, border: "1px solid rgba(242,242,244,.35)", bgcolor: "rgba(10,10,12,.55)" }}>
+    <Stack spacing={2} sx={wide ? { px: 4, pt: 4, pb: 5, maxWidth: 1200 } : { px: 2, pt: 2.5, pb: 3 }}>
+      <Typography component="h1" sx={{ ...pageTitle, ...(wide ? { fontSize: 44, letterSpacing: "-1.4px" } : {}) }}>Search</Typography>
+      <Stack direction="row" alignItems="center" spacing={1.25} sx={{ height: wide ? 56 : 48, px: 1.5, border: "1px solid", borderColor: ink(0.35), bgcolor: scrim(0.55), maxWidth: wide ? 720 : undefined,
+        "&:focus-within": { borderColor: "primary.main" } }}>
         <SearchIcon sx={{ color: "primary.main" }} />
         <InputBase inputRef={input} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Songs, artists, albums"
           inputProps={{ "aria-label": "Search your library", enterKeyHint: "search" }}
           onKeyDown={(e) => { if (e.key === "Enter") { remember(); (e.target as HTMLInputElement).blur(); } }}
-          sx={{ flex: 1, fontSize: 15 }} />
+          sx={{ flex: 1, fontSize: wide ? 17 : 15 }} />
         {q && <ButtonBase aria-label="Clear" onClick={() => { setQ(""); input.current?.focus(); }} sx={{ width: 40, height: 40 }}><CloseIcon fontSize="small" /></ButtonBase>}
       </Stack>
 
@@ -102,18 +105,18 @@ export default function SearchPage({ active, openLibrary }: {
               <Typography sx={kicker}>Recent</Typography>
               <Stack direction="row" flexWrap="wrap" useFlexGap gap={0.75}>
                 {recent.map((r) => (
-                  <ButtonBase key={r} onClick={() => setQ(r)} sx={{ height: 36, px: 1.5, bgcolor: "rgba(242,242,244,.08)", fontSize: 13 }}>{r}</ButtonBase>
+                  <ButtonBase key={r} onClick={() => setQ(r)} sx={{ height: 36, px: 1.5, bgcolor: ink(0.08), fontSize: 13 }}>{r}</ButtonBase>
                 ))}
               </Stack>
             </Stack>
           )}
           <Stack spacing={1}>
             <Typography sx={kicker}>Browse</Typography>
-            <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 1 }}>
+            <Box sx={{ display: "grid", gridTemplateColumns: wide ? "repeat(4, minmax(0, 1fr))" : "repeat(2, minmax(0, 1fr))", gap: 1 }}>
               {BROWSE.map((b, i) => (
                 <ButtonBase key={b.label} onClick={() => openLibrary(b.to)}
-                  sx={{ height: 64, px: 1.5, display: "flex", flexDirection: "column", alignItems: "flex-start", justifyContent: "center", gap: 0.25, textAlign: "left",
-                    bgcolor: "background.paper", borderLeft: "3px solid", borderColor: i % 3 === 0 ? "primary.main" : i % 3 === 1 ? "#F2F2F4" : "#9A9CA3" }}>
+                  sx={{ height: wide ? 84 : 64, px: wide ? 2 : 1.5, display: "flex", flexDirection: "column", alignItems: "flex-start", justifyContent: "center", gap: 0.25, textAlign: "left",
+                    bgcolor: "background.paper", borderLeft: "3px solid", borderColor: i % 3 === 0 ? "primary.main" : i % 3 === 1 ? "text.primary" : "#9A9CA3" }}>
                   <Typography sx={{ fontFamily: DISPLAY, fontWeight: 600, fontSize: 16 }}>{b.label}</Typography>
                   <Typography variant="caption" color="text.secondary">{b.sub}</Typography>
                 </ButtonBase>
@@ -140,7 +143,7 @@ export default function SearchPage({ active, openLibrary }: {
           {results.albums.length > 0 && (
             <Stack spacing={1}>
               <Typography component="h2" sx={sectionTitle}>Albums</Typography>
-              <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 1 }}>
+              <Box sx={{ display: "grid", gridTemplateColumns: wide ? "repeat(6, minmax(0, 1fr))" : "repeat(3, minmax(0, 1fr))", gap: wide ? 2 : 1 }}>
                 {results.albums.map(([k, t]) => (
                   <ButtonBase key={k} onClick={() => { remember(); openLibrary("songs", { kind: "album", value: k, label: `Album: ${t.album}` }); }}
                     sx={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 0.5, textAlign: "left" }}>

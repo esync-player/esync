@@ -11,3 +11,11 @@ export const pageTitle = { fontFamily: DISPLAY, fontWeight: 700, fontSize: 34, l
 
 /** Section heading. */
 export const sectionTitle = { fontFamily: DISPLAY, fontWeight: 600, fontSize: 18, m: 0 };
+
+/** Text-coloured ink at some strength: light on dark, dark on light. */
+export const ink = (a: number) => (t: { palette: { mode: string } }) =>
+  t.palette.mode === "dark" ? `rgba(242,242,244,${a})` : `rgba(10,10,12,${a})`;
+
+/** A see-through fill for things floating over the visualizer. */
+export const scrim = (a: number) => (t: { palette: { mode: string } }) =>
+  t.palette.mode === "dark" ? `rgba(10,10,12,${a})` : `rgba(242,242,244,${a})`;

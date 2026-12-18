@@ -61,3 +61,9 @@ export function phoneCheck(): PhoneCheck | null {
 export const android: AndroidBridge | undefined = (window as unknown as { eSyncAndroid?: AndroidBridge }).eSyncAndroid;
 
 export const isPhone = !!android || /Android/i.test(navigator.userAgent);
+
+/**
+ * A tablet (or a big phone unfolded): enough room for the side rail and
+ * wide pages instead of the phone's bottom tabs. Follows rotation.
+ */
+export const TABLET_QUERY = "(min-width: 720px) and (min-height: 560px)";

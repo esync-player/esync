@@ -16,6 +16,8 @@ import VisCanvas, { VisControl, VisPresetInfo } from "../vis/VisCanvas";
 import { useVisPrefs } from "../vis/prefs";
 import TvPanel from "../vis/TvPanel";
 import type { Notify } from "../App";
+import { usePlayer } from "../player/PlayerContext";
+import { DISPLAY, MONO } from "../phone/look";
 
 interface Monitor {
   index: number;
@@ -36,6 +38,8 @@ const control = (c: VisControl) => emit("vis-control", c);
  */
 export default function VisualizerPage({ notify, backdrop = false }: { notify: Notify; backdrop?: boolean }) {
   const [prefs, setPrefs] = useVisPrefs();
+  const player = usePlayer();
+  const track = player.status?.rel ? player.byRel.get(player.status.rel) : undefined;
   const [info, setInfo] = useState<VisPresetInfo | null>(null);
   const [poppedOut, setPoppedOut] = useState(false);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
@@ -78,7 +82,9 @@ export default function VisualizerPage({ notify, backdrop = false }: { notify: N
   return (
     <Stack spacing={2} sx={{ height: "100%", minHeight: 0 }}>
       <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap className={bar.className} sx={bar.sx}>
-        <Typography variant="h4" sx={{ mr: 2 }}>Visualizer</Typography>
+        {backdrop
+          ? <Typography sx={{ fontFamily: MONO, fontSize: 11, letterSpacing: "1.5px", mr: 2 }}>VISUALIZER · FULL QUALITY</Typography>
+          : <Typography variant="h4" sx={{ mr: 2 }}>Visualizer</Typography>}
         <Tooltip title="Previous preset"><IconButton onClick={() => control({ action: "prev" })}><SkipPreviousIcon /></IconButton></Tooltip>
         <Tooltip title="Random preset"><IconButton onClick={() => control({ action: "random" })}><ShuffleIcon /></IconButton></Tooltip>
         <Tooltip title="Next preset"><IconButton onClick={() => control({ action: "next" })}><SkipNextIcon /></IconButton></Tooltip>
@@ -102,7 +108,14 @@ export default function VisualizerPage({ notify, backdrop = false }: { notify: N
         ))}
       </Stack>
 
-      <Box sx={{ flex: 1, minHeight: 0, borderRadius: 3, overflow: "hidden", bgcolor: backdrop ? "transparent" : "#000", display: "grid", placeItems: "center" }}>
+      <Box sx={{ flex: 1, minHeight: 0, borderRadius: 3, overflow: "hidden", bgcolor: backdrop ? "transparent" : "#000", display: "grid", placeItems: "center", position: "relative" }}>
+        {/* The song over the picture, as on the phone */}
+        {backdrop && !poppedOut && track && (
+          <Box sx={{ position: "absolute", left: 0, bottom: 0, maxWidth: "70%", bgcolor: "rgba(10,10,12,.5)", px: 2.25, py: 1.75, animation: "es-vis-in .7s ease-out 1.1s both" }}>
+            <Typography sx={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 40, letterSpacing: "-1.2px", lineHeight: 1.05, color: "#F2F2F4" }} noWrap>{track.title}</Typography>
+            <Typography sx={{ color: "#C9CBD1", mt: 0.5, fontSize: 16 }} noWrap>{track.artist}{track.album ? ` · ${track.album}` : ""}</Typography>
+          </Box>
+        )}
         {poppedOut ? (
           <Typography color="grey.500">
             Showing in its own window. Double-click it for fullscreen; arrow keys change presets.

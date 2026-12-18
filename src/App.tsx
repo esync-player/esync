@@ -1,16 +1,15 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Box, Button, CssBaseline, IconButton, Snackbar, Stack, ThemeProvider, Tooltip, Typography, useMediaQuery } from "@mui/material";
+import { Alert, Box, Button, CssBaseline, IconButton, Snackbar, ThemeProvider, Tooltip, useMediaQuery } from "@mui/material";
 import CloseIcon from "@mui/icons-material/Close";
-import SyncIcon from "@mui/icons-material/Sync";
-import UsbIcon from "@mui/icons-material/Usb";
-import QueueMusicIcon from "@mui/icons-material/QueueMusic";
-import PaletteIcon from "@mui/icons-material/Palette";
-import SettingsIcon from "@mui/icons-material/Settings";
-import LibraryMusicIcon from "@mui/icons-material/LibraryMusic";
-import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
-import RadioIcon from "@mui/icons-material/Radio";
-import PodcastsIcon from "@mui/icons-material/Podcasts";
-import AlbumIcon from "@mui/icons-material/Album";
+import SyncIcon from "@mui/icons-material/SyncRounded";
+import UsbIcon from "@mui/icons-material/UsbRounded";
+import PaletteIcon from "@mui/icons-material/PaletteOutlined";
+import SettingsIcon from "@mui/icons-material/SettingsOutlined";
+import HomeIcon from "@mui/icons-material/HomeOutlined";
+import LibraryMusicIcon from "@mui/icons-material/LibraryMusicOutlined";
+import SearchIcon from "@mui/icons-material/SearchRounded";
+import GraphicEqIcon from "@mui/icons-material/GraphicEqRounded";
+import AlbumIcon from "@mui/icons-material/AlbumOutlined";
 import DarkModeIcon from "@mui/icons-material/DarkModeOutlined";
 import LightModeIcon from "@mui/icons-material/LightModeOutlined";
 import { makeTheme } from "./theme";
@@ -20,7 +19,7 @@ import SyncPage from "./pages/SyncPage";
 import PlaylistsPage from "./pages/PlaylistsPage";
 import SettingsPage from "./pages/SettingsPage";
 import ThemesPage from "./pages/ThemesPage";
-import LibraryPage from "./pages/LibraryPage";
+import LibraryPage, { Filter, View } from "./pages/LibraryPage";
 // Loaded only when opened: Butterchurn and its presets are a few MB.
 const VisualizerPage = lazy(() => import("./pages/VisualizerPage"));
 const DesktopBackdrop = lazy(() => import("./vis/DesktopBackdrop"));
@@ -28,37 +27,58 @@ import DjPage from "./pages/DjPage";
 import PodcastsPage from "./pages/PodcastsPage";
 import RipPage from "./pages/RipPage";
 import { PlayerProvider, usePlayer } from "./player/PlayerContext";
-import NowPlayingBar from "./components/NowPlayingBar";
 import QueueDrawer from "./components/QueueDrawer";
-import BrandMark from "./components/BrandMark";
 import SoundDialog from "./components/SoundDialog";
 import { UpdateBanner } from "./components/Updates";
 import WelcomeDialog from "./components/WelcomeDialog";
 import { isPhone } from "./platform";
 import PhoneApp from "./phone/PhoneApp";
+import HomePage from "./phone/HomePage";
+import SearchPage, { LibrarySection } from "./phone/SearchPage";
+import { useDjMode } from "./phone/dj";
+import Rail, { RailItem } from "./shell/Rail";
+import PlayerBar from "./shell/PlayerBar";
+import DjBanner from "./shell/DjBanner";
+import SectionChips from "./shell/SectionChips";
 import { useVisPrefs } from "./vis/prefs";
 import { listen } from "@tauri-apps/api/event";
 
 // Pages only for syncing an iPod.
 const IPOD_PAGES: Page[] = ["device", "sync", "themes"];
 
-type Page = "library" | "rip" | "dj" | "podcasts" | "visualizer" | "device" | "sync" | "playlists" | "themes" | "settings";
+type Page = "home" | "library" | "search" | "visualizer" | "rip" | "device" | "sync" | "themes" | "settings";
 
-// Pages that lay themselves out to fill the window, with their own list scrolling
-// inside. Every other page is a column of cards that scrolls as one page.
-const FILL_PAGES: Page[] = ["library", "rip", "visualizer", "playlists", "sync"];
+// Pages that lay themselves out to fill the window, with their own list
+// scrolling inside. Every other page is a column of cards that scrolls as one
+// page. (Library fills for the music views and playlists; see `fill` below.)
+const FILL_PAGES: Page[] = ["rip", "visualizer", "sync"];
 
-const NAV: { id: Page; label: string; icon: JSX.Element }[] = [
+// The phone's four (Home, Library, Search, Visualizer), then what only a
+// computer does: ripping CDs and the iPod.
+const NAV: RailItem<Page>[] = [
+  { id: "home", label: "Home", icon: <HomeIcon /> },
   { id: "library", label: "Library", icon: <LibraryMusicIcon /> },
-  { id: "rip", label: "Rip CD", icon: <AlbumIcon /> },
-  { id: "dj", label: "DJ", icon: <RadioIcon /> },
-  { id: "podcasts", label: "Podcasts", icon: <PodcastsIcon /> },
-  { id: "visualizer", label: "Visualizer", icon: <AutoAwesomeIcon /> },
-  { id: "device", label: "Device", icon: <UsbIcon /> },
+  { id: "search", label: "Search", icon: <SearchIcon /> },
+  { id: "visualizer", label: "Visualizer", icon: <GraphicEqIcon /> },
+  { id: "rip", label: "Rip CD", icon: <AlbumIcon />, group: "Computer" },
+  { id: "device", label: "Device", icon: <UsbIcon />, group: "iPod" },
   { id: "sync", label: "Sync", icon: <SyncIcon /> },
-  { id: "playlists", label: "Playlists", icon: <QueueMusicIcon /> },
   { id: "themes", label: "Themes", icon: <PaletteIcon /> },
-  { id: "settings", label: "Settings", icon: <SettingsIcon /> },
+];
+
+// Library, like the phone's: the music views, then playlists, the DJ and
+// podcasts, and (on the computer) the tag clean-up list.
+const MUSIC_VIEWS: View[] = ["songs", "albums", "artists", "folders", "genres", "fix"];
+const SECTIONS: { id: LibrarySection; label: string }[] = [
+  { id: "songs", label: "Songs" },
+  { id: "albums", label: "Albums" },
+  { id: "artists", label: "Artists" },
+  { id: "folders", label: "Folders" },
+  { id: "playlists", label: "Playlists" },
+  { id: "dj", label: "DJ" },
+  { id: "podcasts", label: "Podcasts" },
+  { id: "genres", label: "Genres" },
+  { id: "fix", label: "Needs attention" },
 ];
 
 export type ThemePref = "system" | "light" | "dark";
@@ -98,17 +118,31 @@ export default function App() {
     document.documentElement.style.colorScheme = mode;
     document.body.style.backgroundColor = theme.palette.background.default;
   }, [mode, theme]);
-  const [page, setPage] = useState<Page>("library");
-  const fill = FILL_PAGES.includes(page);
+  const [page, setPage] = useState<Page>("home");
+  const [section, setSection] = useState<LibrarySection>("songs");
+  const [jump, setJump] = useState<{ seq: number; view: View; filter: Filter } | null>(null);
+  const musicView = MUSIC_VIEWS.includes(section as View);
+  const fill = FILL_PAGES.includes(page) || (page === "library" && (musicView || section === "playlists"));
   const [queueOpen, setQueueOpen] = useState(false);
   const [soundOpen, setSoundOpen] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const nav = NAV.filter((n) => settings?.ipod !== false || !IPOD_PAGES.includes(n.id));
+  const nav = NAV.filter((n) => settings?.ipod !== false || !IPOD_PAGES.includes(n.id))
+    // With no iPod pages the "iPod" heading goes too.
+    .map((n) => (n.group === "iPod" && settings?.ipod === false ? { ...n, group: undefined } : n));
   // On short windows the rail drops its labels (they show as tooltips) so it
-  // always fits, instead of pushing the whole window into scrolling. A labelled
-  // item is about 57px plus 2px spacing; the rail also holds the eSync mark and
-  // the dark mode toggle, and sits above the 88px now playing bar.
-  const tallRail = useMediaQuery(`(min-height: ${nav.length * 59 + 128 + 88}px)`);
+  // always fits, instead of pushing the whole window into scrolling. A
+  // labelled item is 56px; the rail also holds the eSync mark (88px), two
+  // group headings, light/dark and Settings, and sits above the 84px player.
+  const tallRail = useMediaQuery(`(min-height: ${nav.length * 56 + 88 + 60 + 104 + 84}px)`);
+  const djOn = useDjMode();
+  const openLibrary = (s: LibrarySection, filter?: Filter) => {
+    setSection(s);
+    if (MUSIC_VIEWS.includes(s as View)) setJump({ seq: Date.now(), view: s as View, filter: filter ?? null });
+    setPage("library");
+  };
+  // Library sections other than the music views mount on first visit, then stay.
+  const [seenPlaylists, setSeenPlaylists] = useState(false);
+  useEffect(() => { if (page === "library" && section === "playlists") setSeenPlaylists(true); }, [page, section]);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [toast, setToast] = useState<{ message: string; severity: "success" | "error" | "info" | "warning"; action?: { label: string; run: () => void } } | null>(null);
 
@@ -123,11 +157,13 @@ export default function App() {
   // page shows the review.
   const pageRef = useRef(page);
   pageRef.current = page;
+  const sectionRef = useRef(section);
+  sectionRef.current = section;
   useEffect(() => {
     const un = api.onRipsPending((rips) => {
-      if (rips.length === 0 || pageRef.current === "library") return;
+      if (rips.length === 0 || (pageRef.current === "library" && MUSIC_VIEWS.includes(sectionRef.current as View))) return;
       const r = rips[rips.length - 1];
-      notify(`New CD rip found: ${r.album || r.folder}. eSync can fix the album for you.`, "info", { label: "Review", run: () => setPage("library") });
+      notify(`New CD rip found: ${r.album || r.folder}. eSync can fix the album for you.`, "info", { label: "Review", run: () => openLibrary("songs") });
     });
     // A good rip was tidied up without asking.
     const un2 = api.onRipFixed((r) => {
@@ -166,59 +202,61 @@ export default function App() {
       <Box sx={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <UpdateBanner />
       <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
-        {/* Material 3 navigation rail (a bar along the bottom on a phone) */}
-        {!isPhone && <Stack component="nav" className={backdrop ? "es-panel" : undefined} alignItems="center" spacing={tallRail ? 0.25 : 1}
-          sx={{ width: 88, flexShrink: 0, pt: 0, pb: 0.5, bgcolor: backdrop ? undefined : "background.default", borderRight: 1, borderColor: "divider", overflow: "hidden" }}>
-          {/* eSync mark, centred over the rail with a hairline under it */}
-          <Box sx={{ width: "100%", display: "flex", justifyContent: "center", py: "12px", mb: 0, borderBottom: 1, borderColor: "divider", flexShrink: 0 }}>
-            <BrandMark size={63} />
-          </Box>
-          {nav.map((n) => {
-            const active = page === n.id;
-            const item = (
-              <Box key={n.id} onClick={() => setPage(n.id)} role="button" aria-label={n.label} aria-current={active ? "page" : undefined}
-                sx={{ display: "flex", flexDirection: "column", alignItems: "center", cursor: "pointer", width: 72, userSelect: "none", flexShrink: 0 }}>
-                <Box sx={{ width: 56, height: 32, borderRadius: 16, display: "grid", placeItems: "center",
-                  bgcolor: active ? "primary.main" : "transparent", color: active ? "primary.contrastText" : "text.secondary",
-                  transition: "background-color 150ms", "&:hover": { bgcolor: active ? "primary.main" : "action.hover" } }}>
-                  {n.icon}
-                </Box>
-                {tallRail && (
-                  <Typography variant="caption" sx={{ mt: 0.5, fontWeight: active ? 700 : 500, color: active ? "text.primary" : "text.secondary" }}>
-                    {n.label}
-                  </Typography>
-                )}
-              </Box>
-            );
-            return tallRail ? item : <Tooltip key={n.id} title={n.label} placement="right">{item}</Tooltip>;
-          })}
-          <Box sx={{ flex: 1 }} />
-          <Tooltip title={mode === "dark" ? "Switch to light mode" : "Switch to dark mode"} placement="right">
-            <IconButton aria-label="Toggle dark mode" onClick={() => setThemePref(mode === "dark" ? "light" : "dark")}>
-              {mode === "dark" ? <LightModeIcon /> : <DarkModeIcon />}
-            </IconButton>
-          </Tooltip>
-        </Stack>}
+        <Rail items={nav} active={page === "settings" ? null : page} onPick={setPage} labels={tallRail}
+          footer={<>
+            <Tooltip title={mode === "dark" ? "Switch to light mode" : "Switch to dark mode"} placement="right">
+              <IconButton aria-label="Toggle dark mode" sx={{ borderRadius: 0, width: 48, height: 44 }} onClick={() => setThemePref(mode === "dark" ? "light" : "dark")}>
+                {mode === "dark" ? <LightModeIcon /> : <DarkModeIcon />}
+              </IconButton>
+            </Tooltip>
+            <Tooltip title="Settings" placement="right">
+              <IconButton aria-label="Settings" aria-current={page === "settings" ? "page" : undefined} onClick={() => setPage("settings")}
+                sx={{ borderRadius: 0, width: 48, height: 44, color: page === "settings" ? "primary.main" : "text.secondary", bgcolor: page === "settings" ? "action.selected" : undefined }}>
+                <SettingsIcon />
+              </IconButton>
+            </Tooltip>
+          </>} />
 
-        <Box component="main" sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: fill ? "hidden" : "auto", p: isPhone ? 1.5 : fill ? 3 : 4, bgcolor: backdrop ? "transparent" : "background.default" }}>
-          {settings && page === "library" && <LibraryPage key={settings.library_root} settings={settings} notify={notify} />}
-          {settings && page === "rip" && <RipPage settings={settings} onChange={updateSettings} notify={notify} />}
-          {page === "dj" && <DjPage notify={notify} />}
-          {page === "podcasts" && <PodcastsPage notify={notify} />}
-          {page === "visualizer" && <Suspense fallback={null}><VisualizerPage notify={notify} backdrop={backdrop} /></Suspense>}
-          {settings && page === "device" && <DevicePage settings={settings} onChange={updateSettings} notify={notify} />}
-          {settings && page === "sync" && <SyncPage settings={settings} preview={preview} setPreview={setPreview} notify={notify} />}
-          {settings && page === "playlists" && <PlaylistsPage settings={settings} preview={preview} goToSync={() => setPage("sync")} notify={notify} />}
-          {settings && page === "themes" && <ThemesPage settings={settings} notify={notify} />}
-          {settings && page === "settings" && <SettingsPage settings={settings} onChange={updateSettings} themePref={themePref} onThemeChange={setThemePref} />}
+        <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+          {djOn && page !== "visualizer" && <DjBanner notify={notify} />}
+          {page === "library" && (
+            <Box sx={{ flexShrink: 0, pl: 1.5 }}>
+              <SectionChips items={SECTIONS} active={section} onPick={(s) => openLibrary(s)} px={1.5} />
+            </Box>
+          )}
+          <Box component="main" sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: fill ? "hidden" : "auto",
+            p: page === "home" || page === "search" ? 0 : page === "library" ? "8px 24px 24px" : fill ? 3 : 4 }}>
+            {page === "home" && <HomePage active djOn={djOn} notify={notify} openDj={() => openLibrary("dj")} openSettings={() => setPage("settings")} />}
+            {page === "search" && <SearchPage active openLibrary={openLibrary} />}
+            {/* The library stays loaded (Home and Search read it from here). */}
+            {settings && (
+              <Box sx={{ display: page === "library" && musicView ? "flex" : "none", flexDirection: "column", height: "100%" }}>
+                <LibraryPage key={settings.library_root} settings={settings} notify={notify}
+                  phoneNav={{ view: musicView ? (section as View) : "songs", setView: (v) => setSection(v), jump }} />
+              </Box>
+            )}
+            {settings && seenPlaylists && (
+              <Box sx={{ display: page === "library" && section === "playlists" ? "flex" : "none", flexDirection: "column", height: "100%" }}>
+                <PlaylistsPage settings={settings} preview={preview} goToSync={() => setPage("sync")} notify={notify} />
+              </Box>
+            )}
+            {page === "library" && section === "dj" && <DjPage notify={notify} />}
+            {page === "library" && section === "podcasts" && <PodcastsPage notify={notify} />}
+            {settings && page === "rip" && <RipPage settings={settings} onChange={updateSettings} notify={notify} />}
+            {page === "visualizer" && <Suspense fallback={null}><VisualizerPage notify={notify} backdrop={backdrop} /></Suspense>}
+            {settings && page === "device" && <DevicePage settings={settings} onChange={updateSettings} notify={notify} />}
+            {settings && page === "sync" && <SyncPage settings={settings} preview={preview} setPreview={setPreview} notify={notify} />}
+            {settings && page === "themes" && <ThemesPage settings={settings} notify={notify} />}
+            {settings && page === "settings" && <SettingsPage settings={settings} onChange={updateSettings} themePref={themePref} onThemeChange={setThemePref} />}
+          </Box>
         </Box>
       </Box>
-      <NowPlayingBar onQueue={() => setQueueOpen(true)} onSound={() => setSoundOpen(true)} glass={backdrop} />
+      <PlayerBar onQueue={() => setQueueOpen(true)} onSound={() => setSoundOpen(true)} />
       </Box>
       <QueueDrawer open={queueOpen} onClose={() => setQueueOpen(false)} notify={notify} />
       <SoundDialog open={soundOpen} onClose={() => setSoundOpen(false)} />
       </>}
-      {settings && !settings.welcomed && <WelcomeDialog settings={settings} onDone={(s, dj) => { updateSettings(s); if (!isPhone) setPage(dj ? "dj" : "library"); }} />}
+      {settings && !settings.welcomed && <WelcomeDialog settings={settings} onDone={(s, dj) => { updateSettings(s); if (!isPhone) { if (dj) openLibrary("dj"); else setPage("home"); } }} />}
       </PlayerProvider>
 
       <Snackbar open={!!toast} autoHideDuration={toast?.severity === "error" ? null : toast?.action ? 10000 : 5000} onClose={() => setToast(null)}
