@@ -1,0 +1,19 @@
+{
+  "version": "1.0.16",
+  "notes": "Per-iPod song format, lossy bitrates and tick what goes on each iPod",
+  "pub_date": "2026-12-18T03:23:28Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRMGpyNmM2Q1dDUVFvUnJuUXlYUnpXaUVkeW15R3hMSVI3OXE4dG9MQUFhZzJ3RzRzQkQ3amluQklscTRMOUJEMDRBbWlrM0E0aDlwNXU0SVRJclJ3Q1RxV3BQK3pJOFFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTYzOTY5CWZpbGU6ZVN5bmNfMS4wLjE2X3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjAuMTYKc213NmtaakQyTW5EbFJveUFuV3JWMmxuUEZTenN3VGJKcmV2OWRGb2Jscm9PaEkvdHBjRWVjY1EwV0Z3VU9veVU4T1Y3aHhLZm1mSHlScHpGRDR0RGc9PQo=",
+      "url": "https://api.github.com/repos/esync-player/esync/contents/rockbox-sync-setup.exe?ref=app-updates"
+    },
+    "darwin-aarch64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRMGpyNmM2Q1dDUVZRWTZtQzAveGZjV3N1cCtpQzJkWVgxZHdoN1NFMDB6L1BBMVJFdGVpTWoyZHpXdWNXMVhwcXNmK29xNHcwc1hSbjdPcjg4eWJGU2Y5RktETlNEUmdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTYzOTU4CWZpbGU6ZVN5bmMuYXBwLnRhci5negl2ZXJzaW9uOjEuMC4xNgpjemZrRDdpWTlwbzVUQnducXNRODd2OU83RWk3RG1PTGNVcnJoUDVhenoxUEZtT3JUNDJFeCtBdU50ZkhzYjd4aTFjVnRnZ0d2aVlnbUtBRDJrbnBDZz09Cg==",
+      "url": "https://api.github.com/repos/esync-player/esync/contents/rockbox-sync-mac.app.tar.gz?ref=app-updates"
+    }
+  },
+  "android": {
+    "version": "1.0.16",
+    "url": "https://github.com/esync-player/esync/releases/download/v1.0.16/eSync-1.0.16.apk"
+  }
+}
