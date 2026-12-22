@@ -14,11 +14,12 @@ import StarIcon from "@mui/icons-material/StarRounded";
 import StarBorderIcon from "@mui/icons-material/StarBorderRounded";
 import MusicNoteIcon from "@mui/icons-material/MusicNoteRounded";
 import { api, formatTime } from "../api";
-import { usePlayer } from "../player/PlayerContext";
+import { usePlayer, usePlayerClock } from "../player/PlayerContext";
 import { MONO } from "./look";
 
 export default function MiniPlayer({ onExpand, onQueue }: { onExpand: () => void; onQueue: () => void }) {
   const player = usePlayer();
+  const clock = usePlayerClock();
   const { status } = player;
   const [seek, setSeek] = useState<number | null>(null);
   const [art, setArt] = useState<string | null>(null);
@@ -35,7 +36,7 @@ export default function MiniPlayer({ onExpand, onQueue }: { onExpand: () => void
     return () => window.clearInterval(id);
   }, [playing]);
   const [at, setAt] = useState({ pos: 0, t: Date.now() });
-  useEffect(() => setAt({ pos: status?.position_ms ?? 0, t: Date.now() }), [status?.position_ms, status?.item_id]);
+  useEffect(() => setAt({ pos: clock.position_ms, t: Date.now() }), [clock.position_ms, status?.item_id]);
 
   useEffect(() => {
     let live = true;
@@ -51,7 +52,7 @@ export default function MiniPlayer({ onExpand, onQueue }: { onExpand: () => void
   void tick;
   const s = status.settings;
   const stopped = status.state === "stopped" && !status.path;
-  const dur = status.duration_ms ?? track?.duration_ms ?? 0;
+  const dur = clock.duration_ms ?? track?.duration_ms ?? 0;
   const pos = seek ?? Math.min(dur || Infinity, at.pos + (playing ? Date.now() - at.t : 0));
   const title = track?.title ?? status.podcast?.title ?? status.path?.split(/[\\/]/).pop() ?? "";
   const artist = track?.artist ?? status.podcast?.show ?? "";

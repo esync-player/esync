@@ -64,7 +64,7 @@ fn albums(tracks: &[Track], only_artist: Option<&str>) -> Vec<(String, Album)> {
             continue;
         }
         if let Some(a) = only_artist {
-            if !artist_of(t).eq_ignore_ascii_case(a) {
+            if artist_of(t).to_lowercase() != a.to_lowercase() {
                 continue;
             }
         }
@@ -75,7 +75,7 @@ fn albums(tracks: &[Track], only_artist: Option<&str>) -> Vec<(String, Album)> {
     for (_, a) in v.iter_mut() {
         a.rels.sort();
     }
-    v.sort_by(|a, b| (a.1.artist.to_lowercase(), a.1.year, a.1.title.to_lowercase()).cmp(&(b.1.artist.to_lowercase(), b.1.year, b.1.title.to_lowercase())));
+    v.sort_by_key(|a| (a.1.artist.to_lowercase(), a.1.year, a.1.title.to_lowercase()));
     v
 }
 
@@ -136,7 +136,7 @@ pub fn browse(app: &AppHandle, parent: &str) -> Vec<Item> {
                 e.1 += 1;
             }
             m.into_values()
-                .map(|(name, n, rel)| Item { id: format!("artist:{name}"), subtitle: format!("{n} songs"), title: name, browsable: true, playable: true, art: Some(rel), grid: true, ..Default::default() })
+                .map(|(name, n, rel)| Item { id: format!("artist:{name}"), subtitle: format!("{n} songs"), title: name, browsable: true, playable: true, art: Some(rel), grid: true })
                 .collect()
         }
         "podcasts" => {
@@ -166,28 +166,45 @@ pub fn browse(app: &AppHandle, parent: &str) -> Vec<Item> {
     }
 }
 
+/// Segments after `path` if `rel` is strictly inside `path` (case-insensitive Unicode).
+fn rest_under<'a>(rel: &'a str, path: &str) -> Option<Vec<&'a str>> {
+    let rel_parts: Vec<&str> = rel.split('/').collect();
+    if path.is_empty() {
+        return Some(rel_parts);
+    }
+    let dir_parts: Vec<String> = path.split('/').filter(|p| !p.is_empty()).map(|p| p.to_lowercase()).collect();
+    if rel_parts.len() <= dir_parts.len() {
+        return None;
+    }
+    for (a, b) in rel_parts.iter().zip(dir_parts.iter()) {
+        if a.to_lowercase() != *b {
+            return None;
+        }
+    }
+    Some(rel_parts[dir_parts.len()..].to_vec())
+}
+
 /// Songs under `path` ("" is the top), in file-name order (track order in a
 /// tidy library), with `/`-separated relative paths.
 fn under<'a>(tracks: &'a [Track], path: &str) -> Vec<&'a Track> {
-    let prefix = if path.is_empty() { String::new() } else { format!("{}/", path.to_lowercase()) };
-    let mut v: Vec<&Track> = tracks.iter().filter(|t| t.rel.to_lowercase().starts_with(&prefix)).collect();
+    let mut v: Vec<&Track> = tracks.iter().filter(|t| rest_under(&t.rel, path).is_some()).collect();
     v.sort_by_key(|t| t.rel.to_lowercase());
     v
 }
 
 /// A folder's subfolders, then its own songs.
 fn dir_items(tracks: &[Track], path: &str) -> Vec<Item> {
-    let skip = if path.is_empty() { 0 } else { path.len() + 1 };
     let mut subs: BTreeMap<String, (String, usize, String)> = BTreeMap::new();
     let mut songs = Vec::new();
     for t in under(tracks, path) {
-        let rest = t.rel.get(skip..).unwrap_or(&t.rel);
-        match rest.split_once('/') {
-            Some((name, _)) => {
-                let e = subs.entry(name.to_lowercase()).or_insert_with(|| (name.to_string(), 0, t.rel.clone()));
+        let Some(rest) = rest_under(&t.rel, path) else { continue };
+        match rest.as_slice() {
+            [name, _, ..] => {
+                let e = subs.entry(name.to_lowercase()).or_insert_with(|| ((*name).to_string(), 0, t.rel.clone()));
                 e.1 += 1;
             }
-            None => songs.push(t),
+            [file] => songs.push((t, (*file).to_string())),
+            [] => {}
         }
     }
     let mut v: Vec<Item> = subs
@@ -197,9 +214,9 @@ fn dir_items(tracks: &[Track], path: &str) -> Vec<Item> {
             Item { id: format!("dir:{full}"), subtitle: format!("{n} songs"), title: name, browsable: true, playable: true, art: Some(rel), ..Default::default() }
         })
         .collect();
-    v.extend(songs.into_iter().map(|t| Item {
+    v.extend(songs.into_iter().map(|(t, file)| Item {
         id: format!("dirat:{}", t.rel),
-        title: if t.title.is_empty() { t.rel.get(skip..).unwrap_or(&t.rel).to_string() } else { t.title.clone() },
+        title: if t.title.is_empty() { file } else { t.title.clone() },
         subtitle: t.artist.clone(),
         playable: true,
         art: Some(t.rel.clone()),

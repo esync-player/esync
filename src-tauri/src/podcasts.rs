@@ -201,7 +201,7 @@ fn fetch_show(app: &AppHandle, show: &Show) {
 fn refresh(app: &AppHandle, force: bool) {
     let Ok(_one) = REFRESHING.try_lock() else { return };
     let shows = with_saved(app, |s| s.shows.clone());
-    let due: Vec<Show> = shows.iter().filter(|s| force || with_feeds(app, |m| m.get(&s.id).map_or(true, |c| now() - c.fetched_at >= REFRESH_SECS))).cloned().collect();
+    let due: Vec<Show> = shows.iter().filter(|s| force || with_feeds(app, |m| m.get(&s.id).is_none_or(|c| now() - c.fetched_at >= REFRESH_SECS))).cloned().collect();
     if !due.is_empty() {
         for s in &due {
             fetch_show(app, s);

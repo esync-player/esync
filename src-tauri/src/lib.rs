@@ -181,7 +181,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 pub(crate) fn settings_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(crate::dirs::config(&app).map_err(err)?.join("settings.json"))
+    Ok(crate::dirs::config(app).map_err(err)?.join("settings.json"))
 }
 
 fn load_settings(app: &AppHandle) -> Settings {
@@ -209,7 +209,7 @@ fn device_id(root: &Path) -> CmdResult<String> {
 }
 
 fn open_manifest(app: &AppHandle, device_root: &Path) -> CmdResult<Manifest> {
-    let dir = crate::dirs::data(&app).map_err(err)?.join("manifests");
+    let dir = crate::dirs::data(app).map_err(err)?.join("manifests");
     Manifest::open(&dir.join(format!("{}.db", device_id(device_root)?))).map_err(err)
 }
 
@@ -445,13 +445,17 @@ async fn preview_sync(app: AppHandle, state: State<'_, AppState>) -> CmdResult<P
         match a {
             plan::Action::Copy { src, dst, .. } | plan::Action::Adopt { src, dst } | plan::Action::Replace { src, dst, .. } => pm.insert(src, dst),
             plan::Action::Move { src, to, .. } => pm.insert(src, to),
-            plan::Action::Delete { .. } => {}
+            plan::Action::Delete { src, .. } => pm.release(src),
         }
     }
     let pcfg = playlist_config(&s, opts.separate);
     // Renames and deletes made in the app reach the iPod at the next sync;
-    // preview as if they already had.
-    let ops = rbsync_core::pc_playlists::PendingOps::load(&playlists::ops_path(&app)?);
+    // preview as if they already had (never for someone else's iPod).
+    let ops = if opts.separate {
+        rbsync_core::pc_playlists::PendingOps::default()
+    } else {
+        playlists::load_manifest_ops(&app, &manifest)
+    };
     let reserved = smart::reserved_names(&app);
     let liked = like::liked_playlist(&dev_root);
     let pairs: Vec<_> = ops
@@ -629,13 +633,15 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
             let pm = PathMap::from_mappings(&manifest.mappings().map_err(err)?);
             let separate = ipod_options(&manifest).separate;
             let pcfg = playlist_config(&s, separate);
-            // Playlists renamed or deleted in the app: do the same on the iPod
-            // first, so the old ones don't come back as new.
-            let ops_file = playlists::ops_path(&app)?;
-            let ops = rbsync_core::pc_playlists::PendingOps::load(&ops_file);
+            // Playlists renamed or deleted in the app: apply to this iPod
+            // first (never to someone else's iPod), then clear only this
+            // iPod's pending queue so other personal iPods still receive them.
+            let ops = playlists::load_manifest_ops(&app, &manifest);
             if !ops.is_empty() {
-                ops.apply(&dev_root, &mut manifest).map_err(err)?;
-                let _ = std::fs::remove_file(&ops_file);
+                if !separate {
+                    ops.apply(&dev_root, &mut manifest).map_err(err)?;
+                }
+                playlists::clear_manifest_ops(&manifest);
             }
             // Smart playlists are written separately, one way.
             let reserved = smart::reserved_names(&app);
@@ -651,16 +657,16 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(err)?;
             emit(JobEvent::Playlists { reports });
-            smart::sync_to_device(&app, &app.state::<player::PlayerState>(), &dev_root, &pm)?;
-            // The DJ: skips and plays from the iPod's log first, so the new
-            // picks already know about them. A problem here doesn't stop the sync.
-            if separate {
-                // Someone else's listening isn't the library owner's.
-            } else if let Err(e) = dj::import_ipod_listens(&app, &dev_root, &pm) {
-                eprintln!("DJ: couldn't read the iPod's playback log: {e}");
-            }
-            if let Err(e) = dj::sync_to_device(&app, &app.state::<player::PlayerState>(), &dev_root, &pm) {
-                eprintln!("DJ: couldn't write the DJ playlists: {e}");
+            if !separate {
+                smart::sync_to_device(&app, &app.state::<player::PlayerState>(), &dev_root, &pm)?;
+                // The DJ: skips and plays from the iPod's log first, so the new
+                // picks already know about them. A problem here doesn't stop the sync.
+                if let Err(e) = dj::import_ipod_listens(&app, &dev_root, &pm) {
+                    eprintln!("DJ: couldn't read the iPod's playback log: {e}");
+                }
+                if let Err(e) = dj::sync_to_device(&app, &app.state::<player::PlayerState>(), &dev_root, &pm) {
+                    eprintln!("DJ: couldn't write the DJ playlists: {e}");
+                }
             }
 
             // Ratings and play counts.
@@ -717,7 +723,7 @@ async fn install_ffmpeg() -> CmdResult<Option<String>> {
 }
 
 fn themes_dir(app: &AppHandle) -> CmdResult<PathBuf> {
-    let d = crate::dirs::data(&app).map_err(err)?.join("themes");
+    let d = crate::dirs::data(app).map_err(err)?.join("themes");
     std::fs::create_dir_all(&d).map_err(err)?;
     Ok(d)
 }
@@ -728,7 +734,7 @@ static BUILTIN_THEMES: include_dir::Dir<'static> = include_dir::include_dir!("$C
 /// Unpack the built-in themes into the app's data folder when they've
 /// changed since the last run.
 fn builtin_themes_dir(app: &AppHandle) -> CmdResult<PathBuf> {
-    let dir = crate::dirs::data(&app).map_err(err)?.join("builtin-themes");
+    let dir = crate::dirs::data(app).map_err(err)?.join("builtin-themes");
     let mut files = Vec::new();
     fn walk<'a>(d: &'a include_dir::Dir<'a>, out: &mut Vec<&'a include_dir::File<'a>>) {
         out.extend(d.files());
@@ -1018,6 +1024,7 @@ pub fn run() {
             sound::start(app.handle());
             podcasts::start(app.handle());
             app.manage(heal::HealState::default());
+            #[cfg(not(target_os = "android"))]
             heal::start(app.handle());
             // Testing aid: RBSYNC_TV_TEST=1 presses "Send to TV" after start-up.
             // RBSYNC_TV_CALIBRATE=<wav> then also plays that file with the TV

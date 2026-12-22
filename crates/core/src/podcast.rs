@@ -3,7 +3,7 @@
 //! This module only knows feeds and episodes; the app does the fetching,
 //! keeps the episodes it downloaded, and remembers where you stopped.
 
-use crate::dj_news::{parse_feed_date, summary_of, tidy};
+use crate::dj_news::{parse_feed_date, summary_of, tidy, unescape_xml_text};
 use quick_xml::events::{BytesStart, Event};
 use serde::{Deserialize, Serialize};
 
@@ -90,12 +90,12 @@ pub fn parse_duration(s: &str) -> u64 {
 /// Read a podcast's RSS feed. Items without audio are left out.
 pub fn parse_feed(xml: &str) -> Feed {
     let mut r = quick_xml::Reader::from_str(xml);
-    r.config_mut().trim_text(true);
     let mut feed = Feed::default();
     // Element names from the root down to where the reader is.
     let mut path: Vec<String> = Vec::new();
     let mut ep: Option<(Episode, String, String)> = None; // episode, raw description, raw date
     let mut channel_image_url = String::new();
+    let mut cur_text = String::new();
 
     let start = |e: &BytesStart, path: &[String], ep: &mut Option<(Episode, String, String)>, feed: &mut Feed| {
         let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
@@ -120,32 +120,35 @@ pub fn parse_feed(xml: &str) -> Feed {
             Ok(Event::Start(e)) => {
                 start(&e, &path, &mut ep, &mut feed);
                 path.push(String::from_utf8_lossy(e.name().as_ref()).to_string());
+                cur_text.clear();
             }
             Ok(Event::Empty(e)) => start(&e, &path, &mut ep, &mut feed),
-            Ok(ref ev @ (Event::Text(_) | Event::CData(_))) => {
-                let text = match ev {
-                    Event::Text(t) => t.unescape().map(|c| c.to_string()).unwrap_or_default(),
-                    Event::CData(t) => String::from_utf8_lossy(t).to_string(),
-                    _ => unreachable!(),
-                };
-                let here = path.last().map(String::as_str).unwrap_or("");
-                let parent = path.len().checked_sub(2).and_then(|i| path.get(i)).map(String::as_str).unwrap_or("");
-                if let Some((ep, desc, date)) = ep.as_mut() {
-                    match here {
-                        "title" if parent == "item" => ep.title.push_str(&text),
-                        "guid" => ep.guid.push_str(text.trim()),
-                        "pubDate" | "dc:date" if date.is_empty() => date.push_str(&text),
-                        "itunes:duration" => ep.secs = parse_duration(&text),
-                        "description" | "itunes:summary" | "content:encoded" if desc.is_empty() => desc.push_str(&text),
-                        _ => {}
-                    }
-                } else if here == "title" && parent == "channel" && feed.title.is_empty() {
-                    feed.title = tidy(&text);
-                } else if here == "url" && parent == "image" && channel_image_url.is_empty() {
-                    channel_image_url = text.trim().to_string();
-                }
+            Ok(Event::Text(t)) => {
+                cur_text.push_str(&unescape_xml_text(&t));
+            }
+            Ok(Event::CData(t)) => {
+                cur_text.push_str(&String::from_utf8_lossy(&t));
             }
             Ok(Event::End(e)) => {
+                let here = path.last().map(String::as_str).unwrap_or("");
+                let parent = path.len().checked_sub(2).and_then(|i| path.get(i)).map(String::as_str).unwrap_or("");
+                if !cur_text.is_empty() {
+                    if let Some((ep, desc, date)) = ep.as_mut() {
+                        match here {
+                            "title" if parent == "item" && ep.title.is_empty() => ep.title = tidy(&cur_text),
+                            "guid" if ep.guid.is_empty() => ep.guid = cur_text.trim().to_string(),
+                            "pubDate" | "dc:date" if date.is_empty() => *date = cur_text.trim().to_string(),
+                            "itunes:duration" => ep.secs = parse_duration(&cur_text),
+                            "description" | "itunes:summary" | "content:encoded" if desc.is_empty() => *desc = cur_text.clone(),
+                            _ => {}
+                        }
+                    } else if here == "title" && parent == "channel" && feed.title.is_empty() {
+                        feed.title = tidy(&cur_text);
+                    } else if here == "url" && parent == "image" && channel_image_url.is_empty() {
+                        channel_image_url = cur_text.trim().to_string();
+                    }
+                }
+                cur_text.clear();
                 path.pop();
                 if e.name().as_ref() == b"item" {
                     if let Some((mut e, desc, date)) = ep.take() {
@@ -168,7 +171,7 @@ pub fn parse_feed(xml: &str) -> Feed {
     if feed.image.is_empty() {
         feed.image = channel_image_url;
     }
-    feed.episodes.sort_by(|a, b| b.at.cmp(&a.at));
+    feed.episodes.sort_by_key(|a| std::cmp::Reverse(a.at));
     feed
 }
 
@@ -258,5 +261,27 @@ mod tests {
         assert!(finished(295_000, 300_000));
         assert!(!finished(200_000, 300_000));
         assert!(!finished(0, 0));
+    }
+
+    #[test]
+    fn entities_preserved() {
+        let xml = r#"<rss><channel>
+          <title>Arts &amp; Culture&#8217;s Hour</title>
+          <item>
+            <title>Rock &amp; Soul &apos;75 &#8217;Revisited&#8217;</title>
+            <guid>ep-1&amp;part=2</guid>
+            <description>Stories &amp; songs from the artist&#8217;s archive.</description>
+            <pubDate>Mon, 14 Dec 2026 21:30:00 GMT</pubDate>
+            <enclosure url="https://example.com/ep.mp3?a=1&amp;b=2" type="audio/mpeg"/>
+          </item>
+        </channel></rss>"#;
+        let f = parse_feed(xml);
+        assert_eq!(f.title, "Arts & Culture's Hour");
+        assert_eq!(f.episodes.len(), 1);
+        let e = &f.episodes[0];
+        assert_eq!(e.title, "Rock & Soul '75 'Revisited'");
+        assert_eq!(e.guid, "ep-1&part=2");
+        assert_eq!(e.summary, "Stories & songs from the artist's archive.");
+        assert_eq!(e.url, "https://example.com/ep.mp3?a=1&b=2");
     }
 }

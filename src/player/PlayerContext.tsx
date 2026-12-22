@@ -1,7 +1,12 @@
 // Player state shared by the now-playing bar, the library and the queue.
-import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { android } from "../platform";
 import { api, PlayerCommand, QueuePlace, PlayerSettings, PlayerStatus, QueueView, Track } from "../api";
+
+export interface PlayerClock {
+  position_ms: number;
+  duration_ms: number | null;
+}
 
 interface PlayerApi {
   status: PlayerStatus | null;
@@ -24,6 +29,35 @@ interface PlayerApi {
 }
 
 const Ctx = createContext<PlayerApi | null>(null);
+const ClockCtx = createContext<PlayerClock>({ position_ms: 0, duration_ms: null });
+
+function sameStatusMeta(a: PlayerStatus | null, b: PlayerStatus): boolean {
+  if (!a) return false;
+  return (
+    a.state === b.state &&
+    a.item_id === b.item_id &&
+    a.path === b.path &&
+    a.rel === b.rel &&
+    a.codec === b.codec &&
+    a.bit_perfect === b.bit_perfect &&
+    a.queue_version === b.queue_version &&
+    a.error === b.error &&
+    a.os_media === b.os_media &&
+    a.format?.rate === b.format?.rate &&
+    a.format?.channels === b.format?.channels &&
+    a.format?.bits === b.format?.bits &&
+    a.output?.device === b.output?.device &&
+    a.output?.rate === b.output?.rate &&
+    a.output?.exclusive === b.output?.exclusive &&
+    a.output?.valid_bits === b.output?.valid_bits &&
+    a.output?.note === b.output?.note &&
+    a.podcast?.show_id === b.podcast?.show_id &&
+    a.podcast?.show === b.podcast?.show &&
+    a.podcast?.guid === b.podcast?.guid &&
+    a.podcast?.title === b.podcast?.title &&
+    JSON.stringify(a.settings) === JSON.stringify(b.settings)
+  );
+}
 
 function foldSort(s: string): string {
   return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -52,12 +86,18 @@ export function usePlayer(): PlayerApi {
   return v;
 }
 
+export function usePlayerClock(): PlayerClock {
+  return useContext(ClockCtx);
+}
+
 export function PlayerProvider({ children, onError }: { children: ReactNode; onError: (msg: string) => void }) {
   const [status, setStatus] = useState<PlayerStatus | null>(null);
+  const [clock, setClock] = useState<PlayerClock>({ position_ms: 0, duration_ms: null });
   const [queue, setQueue] = useState<QueueView>({ items: [], current: null });
   const [tracks, setTracksState] = useState<Track[]>([]);
   const [tracksVersion, setTracksVersion] = useState(0);
   const [byRel, setByRel] = useState<Map<string, Track>>(new Map());
+  const statusRef = useRef<PlayerStatus | null>(null);
   const tracksRef = useRef<Track[]>([]);
   const byRelRef = useRef<Map<string, Track>>(new Map());
   const lastError = useRef<string | null>(null);
@@ -113,12 +153,40 @@ export function PlayerProvider({ children, onError }: { children: ReactNode; onE
     setTracksVersion((v) => v + 1);
   }, []);
 
+  const applyLocalRatings = useCallback((ratingOf: (lowerRel: string) => number | undefined) => {
+    const map = new Map(byRelRef.current);
+    let changed = false;
+    const next = tracksRef.current.map((t) => {
+      const r = ratingOf(t.rel.toLowerCase());
+      if (r === undefined || r === t.rating) return t;
+      changed = true;
+      const updated = { ...t, rating: r };
+      map.set(t.rel, updated);
+      return updated;
+    });
+    if (!changed) return;
+    tracksRef.current = next;
+    byRelRef.current = map;
+    setTracksState(next);
+    setByRel(map);
+  }, []);
+
   // Receive player status and queue changes pushed from the backend (no polling).
   useEffect(() => {
     let alive = true;
     const applyStatus = (s: PlayerStatus) => {
       if (!alive) return;
-      setStatus(s);
+      setClock((prev) =>
+        prev.position_ms === s.position_ms && prev.duration_ms === s.duration_ms
+          ? prev
+          : { position_ms: s.position_ms, duration_ms: s.duration_ms }
+      );
+      if (!sameStatusMeta(statusRef.current, s)) {
+        statusRef.current = s;
+        setStatus(s);
+      } else {
+        statusRef.current = s;
+      }
       if (s.error && s.error !== lastError.current) onError(s.error);
       lastError.current = s.error;
     };
@@ -129,10 +197,8 @@ export function PlayerProvider({ children, onError }: { children: ReactNode; onE
 
     const unStatus = api.onPlayerStatus(applyStatus);
     const unRatings = api.onRatingsChanged(({ rels, stars }) => {
-      const changed = rels.map((r) => byRelRef.current.get(r) ?? [...byRelRef.current.values()].find((t) => t.rel.toLowerCase() === r.toLowerCase()))
-        .filter((t): t is Track => !!t)
-        .map((t) => ({ ...t, rating: stars }));
-      patchTracks(changed);
+      const set = new Set(rels.map((r) => r.toLowerCase()));
+      applyLocalRatings((k) => (set.has(k) ? stars : undefined));
     });
     const unQueue = api.onPlayerQueue(applyQueue);
 
@@ -146,7 +212,7 @@ export function PlayerProvider({ children, onError }: { children: ReactNode; onE
       unRatings.then((f) => f());
       unQueue.then((f) => f());
     };
-  }, [onError, patchTracks]);
+  }, [onError, applyLocalRatings]);
 
   // Phone: while music plays, Android shows a notification that keeps
   // eSync running with the screen off.
@@ -163,53 +229,68 @@ export function PlayerProvider({ children, onError }: { children: ReactNode; onE
     }
   }, [playingState, playingRel, byRel]);
 
-  const wrap = async (p: Promise<unknown>) => {
+  const wrap = useCallback(async (p: Promise<unknown>) => {
     try {
       await p;
     } catch (e) {
       onError(String(e));
     }
-  };
+  }, [onError]);
 
-  const value: PlayerApi = {
-    status,
-    queue,
-    byRel,
-    tracks,
-    tracksVersion,
-    setTracks,
-    patchTracks,
-    play: (rels, start) => wrap(api.play(rels, start)),
-    enqueue: (rels, place) => wrap(api.enqueue(rels, place)),
-    move: (from, to) => wrap(api.playerMove(from, to)),
-    command: (cmd, arg) => wrap(api.playerCommand(cmd, arg)),
-    updateSettings: async (patch) => {
-      if (!status) return;
-      const next = { ...status.settings, ...patch };
-      setStatus({ ...status, settings: next });
-      await wrap(api.setPlayerSettings(next));
-    },
-    rate: async (rels, stars) => {
-      const set = new Set(rels.map((r) => r.toLowerCase()));
-      const map = new Map(byRelRef.current);
-      const next = tracksRef.current.map((t) => {
-        if (!set.has(t.rel.toLowerCase())) return t;
-        const updated = { ...t, rating: stars };
-        map.set(t.rel, updated);
-        return updated;
-      });
-      tracksRef.current = next;
-      byRelRef.current = map;
-      setTracksState(next);
-      setByRel(map);
-      try {
-        return await api.setRating(rels, stars);
-      } catch (e) {
-        onError(String(e));
-        return false;
-      }
-    },
-  };
+  const play = useCallback((rels: string[], start: number | null) => wrap(api.play(rels, start)), [wrap]);
+  const enqueue = useCallback((rels: string[], place: QueuePlace) => wrap(api.enqueue(rels, place)), [wrap]);
+  const move = useCallback((from: number, to: number) => wrap(api.playerMove(from, to)), [wrap]);
+  const command = useCallback((cmd: PlayerCommand, arg?: number) => wrap(api.playerCommand(cmd, arg)), [wrap]);
+  const updateSettings = useCallback(async (patch: Partial<PlayerSettings>) => {
+    const cur = statusRef.current;
+    if (!cur) return;
+    const next = { ...cur.settings, ...patch };
+    const updated = { ...cur, settings: next };
+    statusRef.current = updated;
+    setStatus(updated);
+    await wrap(api.setPlayerSettings(next));
+  }, [wrap]);
+  const rate = useCallback(async (rels: string[], stars: number) => {
+    const set = new Set(rels.map((r) => r.toLowerCase()));
+    const prevRatings = new Map<string, number>();
+    for (const t of tracksRef.current) {
+      const k = t.rel.toLowerCase();
+      if (set.has(k)) prevRatings.set(k, t.rating);
+    }
+    applyLocalRatings((k) => (set.has(k) ? stars : undefined));
+    try {
+      const ok = await api.setRating(rels, stars);
+      if (!ok) applyLocalRatings((k) => prevRatings.get(k));
+      return ok;
+    } catch (e) {
+      applyLocalRatings((k) => prevRatings.get(k));
+      onError(String(e));
+      return false;
+    }
+  }, [applyLocalRatings, onError]);
 
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  const value = useMemo<PlayerApi>(
+    () => ({
+      status,
+      queue,
+      byRel,
+      tracks,
+      tracksVersion,
+      setTracks,
+      patchTracks,
+      play,
+      enqueue,
+      move,
+      command,
+      updateSettings,
+      rate,
+    }),
+    [status, queue, byRel, tracks, tracksVersion, setTracks, patchTracks, play, enqueue, move, command, updateSettings, rate]
+  );
+
+  return (
+    <Ctx.Provider value={value}>
+      <ClockCtx.Provider value={clock}>{children}</ClockCtx.Provider>
+    </Ctx.Provider>
+  );
 }

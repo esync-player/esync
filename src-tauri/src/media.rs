@@ -167,19 +167,21 @@ fn handle_os_event(app: &AppHandle, event: MediaControlEvent) {
                 let _ = w.set_focus();
             }
         }
-        MediaControlEvent::Quit => {
-            if !app.state::<crate::AppState>().running.load(Ordering::SeqCst) {
+        MediaControlEvent::Quit
+            if !app.state::<crate::AppState>().running.load(Ordering::SeqCst) => {
                 app.exit(0);
             }
-        }
         _ => {}
     }
 }
 
 #[cfg(not(target_os = "android"))]
+type MetaKey = (String, String, String, Option<u64>, Option<String>);
+
+#[cfg(not(target_os = "android"))]
 #[derive(Default)]
 struct OsSync {
-    meta_key: Option<(String, String, String, Option<u64>, Option<String>)>,
+    meta_key: Option<MetaKey>,
     art_source: Option<String>,
     cover_url: Option<String>,
     state: Option<PlayState>,
@@ -300,7 +302,7 @@ fn write_cover_file(app: &AppHandle, rel: Option<&str>, path: &str) -> Option<Pa
     let dir = audio_path.parent()?;
     let src = art::find_source(dir, std::slice::from_ref(&audio_path))?;
     let jpeg = art::render(&src, ArtOptions { max_size: 512, ..Default::default() }).ok()?;
-    let cache_dir = crate::dirs::cache(&app).or_else(|_| crate::dirs::data(&app)).ok()?;
+    let cache_dir = crate::dirs::cache(app).or_else(|_| crate::dirs::data(app)).ok()?;
     std::fs::create_dir_all(&cache_dir).ok()?;
     let out = cache_dir.join("now-playing.jpg");
     std::fs::write(&out, jpeg).ok()?;

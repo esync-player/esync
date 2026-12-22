@@ -254,6 +254,71 @@ pub fn parse_lookup(json: &Value, disc_id: &str, audio_tracks: usize) -> Vec<CdR
     out
 }
 
+/// The drive's maker and model ("ASUS BW-16D1X-U"), for the rip log and to
+/// match the read offset in older rip logs. Windows only for now.
+#[cfg(windows)]
+pub fn drive_model(path: &str) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::System::Ioctl::{
+        PropertyStandardQuery, StorageDeviceProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    let wide: Vec<u16> = std::ffi::OsStr::new(path).encode_wide().chain(Some(0)).collect();
+    // SAFETY: plain Win32 calls on a handle we open and close here; the
+    // output buffer is ours and its size is passed along.
+    unsafe {
+        let h = CreateFileW(wide.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+        if h == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut q: STORAGE_PROPERTY_QUERY = std::mem::zeroed();
+        q.PropertyId = StorageDeviceProperty;
+        q.QueryType = PropertyStandardQuery;
+        let mut buf = vec![0u8; 1024];
+        let mut got = 0u32;
+        let ok = DeviceIoControl(
+            h,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            &q as *const _ as *const _,
+            std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            buf.as_mut_ptr() as *mut _,
+            buf.len() as u32,
+            &mut got,
+            std::ptr::null_mut(),
+        );
+        CloseHandle(h);
+        if ok == 0 || (got as usize) < std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
+            return None;
+        }
+        let d = &*(buf.as_ptr() as *const STORAGE_DEVICE_DESCRIPTOR);
+        let text = |off: u32| -> String {
+            let off = off as usize;
+            if off == 0 || off >= buf.len() {
+                return String::new();
+            }
+            let end = buf[off..].iter().position(|&b| b == 0).map_or(buf.len(), |p| off + p);
+            String::from_utf8_lossy(&buf[off..end]).trim().to_string()
+        };
+        let name = format!("{} {}", text(d.VendorIdOffset), text(d.ProductIdOffset));
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!name.is_empty()).then_some(name)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn drive_model(_path: &str) -> Option<String> {
+    None
+}
+
+/// Same drive? Logs and Windows space the maker and model differently.
+pub fn same_drive(a: &str, b: &str) -> bool {
+    let k = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    !k(a).is_empty() && k(a) == k(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,69 +395,4 @@ mod tests {
         assert_eq!(r[0].tracks[1].title, "Other Song");
         assert_eq!(r[0].tracks[1].artist, "Singer & Band");
     }
-}
-
-/// The drive's maker and model ("ASUS BW-16D1X-U"), for the rip log and to
-/// match the read offset in older rip logs. Windows only for now.
-#[cfg(windows)]
-pub fn drive_model(path: &str) -> Option<String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
-    use windows_sys::Win32::System::Ioctl::{
-        PropertyStandardQuery, StorageDeviceProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY,
-    };
-    use windows_sys::Win32::System::IO::DeviceIoControl;
-
-    let wide: Vec<u16> = std::ffi::OsStr::new(path).encode_wide().chain(Some(0)).collect();
-    // SAFETY: plain Win32 calls on a handle we open and close here; the
-    // output buffer is ours and its size is passed along.
-    unsafe {
-        let h = CreateFileW(wide.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
-        if h == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let mut q: STORAGE_PROPERTY_QUERY = std::mem::zeroed();
-        q.PropertyId = StorageDeviceProperty;
-        q.QueryType = PropertyStandardQuery;
-        let mut buf = vec![0u8; 1024];
-        let mut got = 0u32;
-        let ok = DeviceIoControl(
-            h,
-            IOCTL_STORAGE_QUERY_PROPERTY,
-            &q as *const _ as *const _,
-            std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
-            buf.as_mut_ptr() as *mut _,
-            buf.len() as u32,
-            &mut got,
-            std::ptr::null_mut(),
-        );
-        CloseHandle(h);
-        if ok == 0 || (got as usize) < std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
-            return None;
-        }
-        let d = &*(buf.as_ptr() as *const STORAGE_DEVICE_DESCRIPTOR);
-        let text = |off: u32| -> String {
-            let off = off as usize;
-            if off == 0 || off >= buf.len() {
-                return String::new();
-            }
-            let end = buf[off..].iter().position(|&b| b == 0).map_or(buf.len(), |p| off + p);
-            String::from_utf8_lossy(&buf[off..end]).trim().to_string()
-        };
-        let name = format!("{} {}", text(d.VendorIdOffset), text(d.ProductIdOffset));
-        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        (!name.is_empty()).then_some(name)
-    }
-}
-
-#[cfg(not(windows))]
-pub fn drive_model(_path: &str) -> Option<String> {
-    None
-}
-
-/// Same drive? Logs and Windows space the maker and model differently.
-pub fn same_drive(a: &str, b: &str) -> bool {
-    let k = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
-    !k(a).is_empty() && k(a) == k(b)
 }

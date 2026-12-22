@@ -3,6 +3,7 @@ package dev.rbsync.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.app.SearchManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -10,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.view.View
@@ -22,6 +24,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
+  companion object {
+    const val ACTION_WARM_ENGINE = "dev.rbsync.app.WARM_ENGINE"
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
@@ -36,13 +42,18 @@ class MainActivity : TauriActivity() {
       v.setPadding(b.left, b.top, b.right, b.bottom)
       WindowInsetsCompat.CONSUMED
     }
-    if (Build.VERSION.SDK_INT >= 33 &&
+    val warm = intent?.action == ACTION_WARM_ENGINE
+    if (!warm && Build.VERSION.SDK_INT >= 33 &&
       ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
       // The "now playing" notification that keeps music going with the screen off.
       requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
     }
-    if (!hasMusicAccess()) askMusicAccess()
-    signInAnswer(intent)
+    val prefs = getPreferences(MODE_PRIVATE)
+    if (!warm && !hasMusicAccess() && !prefs.getBoolean("asked_music_access", false)) {
+      prefs.edit().putBoolean("asked_music_access", true).apply()
+      askMusicAccess()
+    }
+    handleIntent(intent)
     // Back closes the open player or page first. At the start, eSync goes to
     // the background like other music apps, and the music keeps playing.
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -58,6 +69,40 @@ class MainActivity : TauriActivity() {
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
+    handleIntent(intent)
+  }
+
+  private fun handleIntent(intent: Intent?) {
+    if (intent == null) return
+    when (intent.action) {
+      ACTION_WARM_ENGINE -> {
+        intent.action = null
+        moveTaskToBack(true)
+        Thread {
+          val deadline = System.currentTimeMillis() + 10_000L
+          while (!EsyncNative.ready() && System.currentTimeMillis() < deadline) {
+            try { Thread.sleep(100) } catch (_: InterruptedException) { break }
+          }
+          if (EsyncNative.ready()) PlaybackService.start(this)
+        }.start()
+        return
+      }
+      MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH -> {
+        val q = intent.getStringExtra(SearchManager.QUERY) ?: ""
+        intent.action = null
+        Thread {
+          val deadline = System.currentTimeMillis() + 10_000L
+          while (!EsyncNative.ready() && System.currentTimeMillis() < deadline) {
+            try { Thread.sleep(100) } catch (_: InterruptedException) { break }
+          }
+          if (EsyncNative.ready()) {
+            EsyncNative.playSearch(q)
+            PlaybackService.start(this)
+          }
+        }.start()
+        return
+      }
+    }
     signInAnswer(intent)
   }
 

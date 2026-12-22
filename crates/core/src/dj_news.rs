@@ -247,13 +247,37 @@ pub struct FeedItem {
     pub summary: String,
 }
 
+/// Unescape XML text content including numeric character references and common HTML entities.
+pub(crate) fn unescape_xml_text(t: &quick_xml::events::BytesText<'_>) -> String {
+    t.unescape_with(|ent| {
+        Some(match ent {
+            "amp" => "&",
+            "lt" => "<",
+            "gt" => ">",
+            "quot" => "\"",
+            "apos" => "'",
+            "nbsp" => " ",
+            "ndash" => "–",
+            "mdash" => "—",
+            "rsquo" => "’",
+            "lsquo" => "‘",
+            "rdquo" => "”",
+            "ldquo" => "“",
+            "hellip" => "…",
+            _ => "",
+        })
+    })
+    .map(|c| c.into_owned())
+    .unwrap_or_else(|_| String::from_utf8_lossy(t).into_owned())
+}
+
 /// Items in an RSS or Atom feed.
 pub fn parse_feed(xml: &str) -> Vec<FeedItem> {
     let mut r = quick_xml::Reader::from_str(xml);
-    r.config_mut().trim_text(true);
     let mut out = Vec::new();
     let (mut in_item, mut field) = (false, String::new());
     let (mut title, mut link, mut date, mut summary) = (String::new(), String::new(), String::new(), String::new());
+    let mut cur_text = String::new();
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) => {
@@ -264,28 +288,34 @@ pub fn parse_feed(xml: &str) -> Vec<FeedItem> {
                 } else if in_item {
                     if name == "link" {
                         if let Some(h) = e.attributes().flatten().find(|a| a.key.as_ref() == b"href") {
-                            link = String::from_utf8_lossy(&h.value).to_string();
+                            link = h.unescape_value().map(|v| v.into_owned()).unwrap_or_else(|_| String::from_utf8_lossy(&h.value).to_string());
                         }
                     }
                     field = name;
+                    cur_text.clear();
                 }
             }
             Ok(Event::Empty(e)) => {
                 if in_item && e.local_name().as_ref() == b"link" {
                     if let Some(h) = e.attributes().flatten().find(|a| a.key.as_ref() == b"href") {
-                        link = String::from_utf8_lossy(&h.value).to_string();
+                        link = h.unescape_value().map(|v| v.into_owned()).unwrap_or_else(|_| String::from_utf8_lossy(&h.value).to_string());
                     }
                 }
             }
             Ok(Event::Text(t)) if in_item => {
-                let text = t.unescape().map(|c| c.to_string()).unwrap_or_default();
-                push_field(&field, &text, &mut title, &mut link, &mut date, &mut summary);
+                cur_text.push_str(&unescape_xml_text(&t));
             }
             Ok(Event::CData(t)) if in_item => {
-                let text = String::from_utf8_lossy(&t).to_string();
-                push_field(&field, &text, &mut title, &mut link, &mut date, &mut summary);
+                cur_text.push_str(&String::from_utf8_lossy(&t));
             }
             Ok(Event::End(e)) => {
+                if in_item && !field.is_empty() {
+                    let trimmed = cur_text.trim();
+                    if !trimmed.is_empty() {
+                        push_field(&field, trimmed, &mut title, &mut link, &mut date, &mut summary);
+                    }
+                    cur_text.clear();
+                }
                 let name = e.local_name();
                 if name.as_ref() == b"item" || name.as_ref() == b"entry" {
                     in_item = false;
@@ -581,5 +611,20 @@ mod tests {
             { "mbid": { "type": "literal", "value": "a74b" } }
         ] } });
         assert_eq!(parse_influences(&reply), vec![("a74b".into(), true, "Pixies".into()), ("a74b".into(), false, "Muse".into())]);
+    }
+
+    #[test]
+    fn entities_and_links() {
+        let rss = r#"<rss><channel><item>
+            <title>Simon &amp; Garfunkel&#8217;s &quot;Live&quot; LP</title>
+            <link>https://example.com/item?a=1&amp;b=2</link>
+            <description>Rock &amp; Roll&#8217;s finest &apos;70s show.</description>
+            <pubDate>Fri, 05 Dec 2026 12:00:00 GMT</pubDate>
+        </item></channel></rss>"#;
+        let items = parse_feed(rss);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Simon & Garfunkel's \"Live\" LP");
+        assert_eq!(items[0].link, "https://example.com/item?a=1&b=2");
+        assert_eq!(items[0].summary, "Rock & Roll's finest '70s show.");
     }
 }

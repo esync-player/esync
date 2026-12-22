@@ -1,5 +1,5 @@
 // Search, a page of its own (no search bar across every page). Wider grids on a tablet or the computer.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Box, ButtonBase, InputBase, Stack, Typography, useMediaQuery } from "@mui/material";
 import SearchIcon from "@mui/icons-material/SearchRounded";
 import CloseIcon from "@mui/icons-material/CloseRounded";
@@ -42,6 +42,7 @@ export default function SearchPage({ active, openLibrary }: {
   const player = usePlayer();
   const { tracks, tracksVersion } = player;
   const [q, setQ] = useState("");
+  const deferredQ = useDeferredValue(q);
   const [recent, setRecent] = useState<string[]>(loadRecent);
   const input = useRef<HTMLInputElement>(null);
 
@@ -50,26 +51,44 @@ export default function SearchPage({ active, openLibrary }: {
     if (active) window.setTimeout(() => input.current?.focus(), 150);
   }, [active]);
 
-  const folded = useMemo(() => tracks.map((t) => fold(`${t.title} ${t.artist} ${t.album_artist} ${t.album} ${t.genre} ${t.year ?? ""}`)),
+  const folded = useMemo(
+    () =>
+      tracks.map((t) => {
+        const artist = artistOf(t);
+        const artistFold = fold(artist);
+        return {
+          haystack: fold(`${t.title} ${t.artist} ${t.album_artist} ${t.album} ${t.genre} ${t.year ?? ""}`),
+          artist,
+          artistFold,
+          artistAndAlbumFold: fold(`${artist} ${t.album}`),
+          albumKey: albumKey(t),
+        };
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tracksVersion]);
+    [tracksVersion]
+  );
 
-  const words = fold(q).split(/\s+/).filter(Boolean);
   const results = useMemo(() => {
+    const words = fold(deferredQ).split(/\s+/).filter(Boolean);
     if (!words.length) return null;
     const songs: Track[] = [];
     const artists = new Map<string, string>();
     const albums = new Map<string, Track>();
-    tracks.forEach((t, i) => {
-      if (!words.every((w) => folded[i].includes(w))) return;
-      if (songs.length < 60) songs.push(t);
-      const a = artistOf(t);
-      if (a && words.every((w) => fold(a).includes(w)) && !artists.has(fold(a))) artists.set(fold(a), a);
-      if (t.album && words.every((w) => fold(`${a} ${t.album}`).includes(w)) && !albums.has(albumKey(t))) albums.set(albumKey(t), t);
-    });
-    return { songs, artists: [...artists.entries()].slice(0, 5), albums: [...albums.entries()].slice(0, 6) };
+    for (let i = 0; i < tracks.length; i++) {
+      const f = folded[i];
+      if (!f || !words.every((w) => f.haystack.includes(w))) continue;
+      if (songs.length < 60) songs.push(tracks[i]);
+      if (f.artist && artists.size < 5 && !artists.has(f.artistFold) && words.every((w) => f.artistFold.includes(w))) {
+        artists.set(f.artistFold, f.artist);
+      }
+      if (tracks[i].album && albums.size < 6 && !albums.has(f.albumKey) && words.every((w) => f.artistAndAlbumFold.includes(w))) {
+        albums.set(f.albumKey, tracks[i]);
+      }
+      if (songs.length >= 60 && artists.size >= 5 && albums.size >= 6) break;
+    }
+    return { songs, artists: [...artists.entries()], albums: [...albums.entries()] };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, tracksVersion, folded]);
+  }, [deferredQ, tracksVersion, folded]);
 
   const remember = () => {
     const v = q.trim();

@@ -220,7 +220,7 @@ pub fn identify(root: &Path) -> Identity {
         family = Some(Shuffle2);
     }
     let model_number = model_number.map(|m| {
-        let m = m.trim_start_matches(|c: char| c == 'x' || c == 'X').to_string();
+        let m = m.trim_start_matches(['x', 'X']).to_string();
         if m.starts_with('M') { m } else { format!("M{m}") }
     });
 

@@ -98,8 +98,8 @@ function SyncStatus({ preview, goToSync }: { preview: Preview | null; goToSync: 
   );
 }
 
-export default function PlaylistsPage({ preview, goToSync, notify }: {
-  settings: Settings; preview: Preview | null; goToSync: () => void; notify: Notify;
+export default function PlaylistsPage({ preview, goToSync, notify, active = true }: {
+  settings: Settings; preview: Preview | null; goToSync: () => void; notify: Notify; active?: boolean;
 }) {
   const player = usePlayer();
   const offline = useOffline();
@@ -229,21 +229,26 @@ export default function PlaylistsPage({ preview, goToSync, notify }: {
     }
   };
 
+  const keyState = useRef({ selected, isSmart, items, all, removeSelected });
+  keyState.current = { selected, isSmart, items, all, removeSelected };
   useEffect(() => {
+    if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
-      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA")) return;
-      if (e.key === "Delete" && selected.size && !isSmart) {
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      const { selected: curSel, isSmart: curSmart, items: curItems, all: curAll, removeSelected: curRemove } = keyState.current;
+      if (e.key === "Delete" && curSel.size && !curSmart) {
         e.preventDefault();
-        removeSelected();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && items.length) {
+        curRemove();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && curItems.length) {
         e.preventDefault();
-        setSelected(new Set(all));
+        setSelected(new Set(curAll));
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, [active]);
 
   const curSmart = smarts.find((x) => `smart:${x.id}` === current);
   const cur = lists.find((p) => p.id === current) ?? (curSmart ? { id: current!, name: curSmart.name, songs: curSmart.songs } : undefined);

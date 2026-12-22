@@ -13,7 +13,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(not(target_os = "android"))]
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -30,6 +32,7 @@ pub struct VoiceState {
     /// Held while a request is using the server, so it isn't swapped mid-way.
     gpu: Mutex<()>,
     /// The studio voice's decoder, loaded once.
+    #[cfg(not(target_os = "android"))]
     decoder: Mutex<Option<Arc<rbsync_maya::Decoder>>>,
     last_used: AtomicI64,
     setup_running: AtomicBool,
@@ -43,7 +46,7 @@ fn now() -> i64 {
 }
 
 fn layout(app: &AppHandle) -> CmdResult<Layout> {
-    Ok(Layout { root: crate::dirs::local_data(&app).map_err(err)?.join("dj-voice") })
+    Ok(Layout { root: crate::dirs::local_data(app).map_err(err)?.join("dj-voice") })
 }
 
 #[cfg(windows)]
@@ -500,7 +503,7 @@ fn voice_of(cfg: &DjSettings, l: &Layout) -> Option<String> {
     #[cfg(target_os = "android")]
     {
         let _ = l;
-        return Some(PHONE_VOICE.to_string()).filter(|_| cfg.voice_enabled);
+        return cfg.voice_enabled.then_some(PHONE_VOICE.to_string());
     }
     #[allow(unreachable_code)]
     if cfg.voice == dv::STUDIO_VOICE && studio_ready(l) {
@@ -518,6 +521,7 @@ fn voice_of(cfg: &DjSettings, l: &Layout) -> Option<String> {
 
 /// Speak `text` in the studio voice (Maya1 on llama.cpp, then the SNAC
 /// decoder on the processor) to a WAV at `out`.
+#[cfg(not(target_os = "android"))]
 fn studio_say(app: &AppHandle, l: &Layout, description: &str, text: &str, out: &Path) -> CmdResult<()> {
     let vs = app.state::<VoiceState>();
     let tokens: Vec<i64> = {
@@ -574,7 +578,7 @@ fn render_with(app: &AppHandle, l: &Layout, voice: &str, own: &[(String, String)
             return Ok(p);
         }
         let swaps: Vec<(String, String)> = own.iter().filter(|(n, s)| !n.trim().is_empty() && !s.trim().is_empty()).cloned().collect();
-        let said = dv::swap_names(&rbsync_maya::strip_tags(text), &swaps);
+        let said = dv::swap_names(&dv::strip_tags(text), &swaps);
         let out = l.clips().join(dv::clip_name(voice, &said, label));
         if !out.is_file() {
             std::fs::create_dir_all(l.clips()).map_err(err)?;
@@ -590,6 +594,7 @@ fn render_with(app: &AppHandle, l: &Layout, voice: &str, own: &[(String, String)
         }
         return Ok(out);
     }
+    #[cfg(not(target_os = "android"))]
     if let Some(description) = voice.strip_prefix("maya@") {
         // The studio voice says names well; only your own "sounds like"
         // entries are swapped in, as plain words.
@@ -601,7 +606,7 @@ fn render_with(app: &AppHandle, l: &Layout, voice: &str, own: &[(String, String)
         }
         return Ok(out);
     }
-    let text = &rbsync_maya::strip_tags(text);
+    let text = &dv::strip_tags(text);
     let names = dv::merged_names(own);
     let names = names.as_slice();
     // `voice` may carry a depth and accent strength: "bm_fable@1@0.5".

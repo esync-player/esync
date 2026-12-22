@@ -8,6 +8,7 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import TuneIcon from "@mui/icons-material/Tune";
 import { api, CopyFormat, formatBytes, IpodOptions, Track } from "../api";
 import { FORMATS, estimateSize, formatInfo } from "../formats";
+import { usePlayer } from "../player/PlayerContext";
 import type { Notify } from "../App";
 
 interface Folder {
@@ -61,10 +62,11 @@ function isPicked(rel: string, picked: Set<string>): boolean {
 
 /** This iPod's format, which songs go on it, and whose listening it is. */
 export default function IpodCard({ notify, onChanged, disabled }: { notify: Notify; onChanged: () => void; disabled?: boolean }) {
+  const { tracks, setTracks } = usePlayer();
   const [opts, setOpts] = useState<IpodOptions | null>(null);
   const [defaultFormat, setDefaultFormat] = useState<CopyFormat>("off");
   const [total, setTotal] = useState(0);
-  const [tracks, setTracks] = useState<Track[] | null>(null);
+  const [loaded, setLoaded] = useState(tracks.length > 0);
   const [picking, setPicking] = useState(false);
 
   useEffect(() => {
@@ -73,17 +75,19 @@ export default function IpodCard({ notify, onChanged, disabled }: { notify: Noti
       setDefaultFormat(v.default_format);
       setTotal(v.total_bytes);
     }).catch(() => setOpts(null));
-    api.libraryLoad().then(setTracks).catch(() => setTracks([]));
-  }, []);
+    if (tracks.length === 0) {
+      api.libraryLoad().then(setTracks).catch(() => {}).finally(() => setLoaded(true));
+    }
+  }, [tracks.length, setTracks]);
 
   const format = opts?.format ?? defaultFormat;
   const folders = opts?.folders ?? null;
   const chosen = useMemo(() => {
-    if (!tracks) return null;
+    if (!loaded && tracks.length === 0) return null;
     if (!folders) return tracks;
     const picked = new Set(folders.map((f) => f.toLowerCase()));
     return tracks.filter((t) => isPicked(t.rel, picked));
-  }, [tracks, folders]);
+  }, [tracks, loaded, folders]);
   const size = useMemo(() => (chosen ? chosen.reduce((n, t) => n + estimateSize(t, format), 0) : 0), [chosen, format]);
 
   if (!opts) return null;
@@ -141,7 +145,7 @@ export default function IpodCard({ notify, onChanged, disabled }: { notify: Noti
         </Stack>
       </CardContent>
       {picking && (
-        <Picker tracks={tracks} format={format} capacity={total} initial={opts.folders ?? []}
+        <Picker tracks={loaded || tracks.length > 0 ? tracks : null} format={format} capacity={total} initial={opts.folders ?? []}
           onClose={() => setPicking(false)}
           onSave={(folders) => {
             setPicking(false);
@@ -156,7 +160,14 @@ function Picker({ tracks, format, capacity, initial, onClose, onSave }: {
   tracks: Track[] | null; format: CopyFormat; capacity: number; initial: string[]; onClose: () => void; onSave: (folders: string[]) => void;
 }) {
   const tree = useMemo(() => (tracks ? buildTree(tracks) : []), [tracks]);
-  const [sel, setSel] = useState<Set<string>>(() => new Set(initial));
+  const [sel, setSel] = useState<Set<string>>(() => {
+    const byLower = new Map<string, string>();
+    for (const a of tree) {
+      byLower.set(a.path.toLowerCase(), a.path);
+      for (const c of a.children) byLower.set(c.path.toLowerCase(), c.path);
+    }
+    return new Set(initial.map((p) => byLower.get(p.toLowerCase()) ?? p));
+  });
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState("");
 

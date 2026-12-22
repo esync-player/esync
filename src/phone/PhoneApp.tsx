@@ -136,13 +136,13 @@ export default function PhoneApp({ settings, onSettings, notify, themePref, onTh
             folder from here), so they keep their place between tabs. */}
         {settings && (
           <Box sx={{ display: view === "library" && musicView ? "flex" : "none", flexDirection: "column", height: "100%", px: 1.5, pt: 0.5 }}>
-            <LibraryPage key={settings.library_root} settings={settings} notify={notify}
+            <LibraryPage key={settings.library_root} settings={settings} notify={notify} active={view === "library" && musicView}
               phoneNav={{ view: musicView ? (section as View) : "songs", setView: (v) => setSection(v), jump }} />
           </Box>
         )}
         {settings && seen.has("playlists") && (
           <Box sx={{ display: view === "library" && section === "playlists" ? "flex" : "none", flexDirection: "column", height: "100%", px: 1.5, pt: 0.5 }}>
-            <PlaylistsPage settings={settings} preview={null} goToSync={() => {}} notify={notify} />
+            <PlaylistsPage settings={settings} preview={null} goToSync={() => {}} notify={notify} active={view === "library" && section === "playlists"} />
           </Box>
         )}
         {view === "library" && section === "dj" && <Box sx={{ pt: 0.5 }}><DjPage notify={notify} /></Box>}

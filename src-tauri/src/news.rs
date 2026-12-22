@@ -20,7 +20,7 @@ fn now() -> i64 {
 }
 
 fn news_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(crate::dirs::config(&app).map_err(err)?.join("dj-news.json"))
+    Ok(crate::dirs::config(app).map_err(err)?.join("dj-news.json"))
 }
 
 /// The last fetched news (empty if none, or if news is turned off).

@@ -97,6 +97,12 @@ pub fn write_old(entries: &[Entry]) -> Vec<u8> {
 
 /// The 3rd/4th generation iTunesSD.
 pub fn write_new(entries: &[Entry]) -> Vec<u8> {
+    write_new_with_raw(entries, &HashMap::new())
+}
+
+/// The 3rd/4th generation iTunesSD, preserving original `rths` track records
+/// (duration, album/artist ids, VoiceOver id) for songs eSync did not manage.
+fn write_new_with_raw(entries: &[Entry], raw_rths: &HashMap<String, Vec<u8>>) -> Vec<u8> {
     const TRACK: usize = 0x174;
     let n = entries.len();
     let le = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
@@ -128,10 +134,28 @@ pub fn write_new(entries: &[Entry]) -> Vec<u8> {
         le(&mut out, (tracks_at + i * TRACK) as u32);
     }
 
+    // Offset new album/artist ids above any preserved raw rths records so they don't collide.
+    let mut next_album_id = 0u32;
+    let mut next_artist_id = 0u32;
+    for e in entries {
+        if let Some(raw) = raw_rths.get(&e.path.to_ascii_lowercase()) {
+            if raw.len() == TRACK {
+                let alb = u32::from_le_bytes(raw[0x130..0x134].try_into().unwrap());
+                let art = u32::from_le_bytes(raw[0x150..0x154].try_into().unwrap());
+                next_album_id = next_album_id.max(alb.saturating_add(1));
+                next_artist_id = next_artist_id.max(art.saturating_add(1));
+            }
+        }
+    }
+
     // Albums and artists are numbered in order of first appearance.
     let mut albums: HashMap<&str, u32> = HashMap::new();
     let mut artists: HashMap<&str, u32> = HashMap::new();
     for e in entries {
+        if let Some(raw) = raw_rths.get(&e.path.to_ascii_lowercase()).filter(|r| r.len() == TRACK) {
+            out.extend_from_slice(raw);
+            continue;
+        }
         let start = out.len();
         out.extend_from_slice(b"rths");
         le(&mut out, TRACK as u32);
@@ -152,16 +176,24 @@ pub fn write_new(entries: &[Entry]) -> Vec<u8> {
         le(&mut out, 0);
         le(&mut out, 0); // gapless
         le(&mut out, 0);
-        let next = albums.len() as u32;
-        le(&mut out, *albums.entry(e.album.as_str()).or_insert(next));
+        let alb_id = *albums.entry(e.album.as_str()).or_insert_with(|| {
+            let id = next_album_id;
+            next_album_id += 1;
+            id
+        });
+        le(&mut out, alb_id);
         out.extend_from_slice(&(e.track.min(u16::MAX as u32) as u16).to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes()); // disc
         out.extend_from_slice(&[0; 8]);
         // A stable id for the song (VoiceOver would use it to find its clip).
         let id = blake3::hash(format!("{}|{}", e.title, e.artist).as_bytes());
         out.extend_from_slice(&id.as_bytes()[..8]);
-        let next = artists.len() as u32;
-        le(&mut out, *artists.entry(e.artist.as_str()).or_insert(next));
+        let art_id = *artists.entry(e.artist.as_str()).or_insert_with(|| {
+            let id = next_artist_id;
+            next_artist_id += 1;
+            id
+        });
+        le(&mut out, art_id);
         out.extend_from_slice(&[0; 32]);
         debug_assert_eq!(out.len() - start, TRACK);
     }
@@ -188,6 +220,31 @@ pub fn write_new(entries: &[Entry]) -> Vec<u8> {
     out
 }
 
+/// Extract raw 3rd/4th-gen `rths` track records keyed by lower-cased path.
+fn read_raw_rths(data: &[u8]) -> HashMap<String, Vec<u8>> {
+    const TRACK: usize = 0x174;
+    let mut out = HashMap::new();
+    if !data.starts_with(b"bdhs") {
+        return out;
+    }
+    let u32_at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    let Some(n) = u32_at(64 + 8) else { return out };
+    for i in 0..n.min(100_000) {
+        let Some(at) = u32_at(64 + 20 + 4 * i) else { break };
+        let Some(rec) = data.get(at..at + TRACK) else { break };
+        if &rec[0..4] != b"rths" {
+            continue;
+        }
+        let name = &rec[24..24 + 256];
+        let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        let path = String::from_utf8_lossy(&name[..end]).into_owned();
+        if !path.is_empty() {
+            out.insert(path.to_ascii_lowercase(), rec.to_vec());
+        }
+    }
+    out
+}
+
 /// The song paths in an existing iTunesSD (either layout).
 pub fn read_paths(data: &[u8]) -> Vec<String> {
     if data.starts_with(b"bdhs") {
@@ -208,7 +265,7 @@ pub fn read_paths(data: &[u8]) -> Vec<String> {
         for i in 0..n.min(100_000) {
             let at = head + i * 0x22e;
             let Some(name) = data.get(at + 0x21..at + 0x21 + 522) else { break };
-            let units: Vec<u16> = name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+            let units: Vec<u16> = name.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
             out.push(String::from_utf16_lossy(&units));
         }
         out
@@ -254,16 +311,29 @@ pub struct Want {
     pub duration_ms: u64,
     pub size: u64,
     pub mtime: i64,
+    pub codec: String,
+    pub sample_rate: u32,
+    pub bits: u8,
 }
 
-/// Plays as is on a shuffle (anything else becomes MP3).
+/// Plays as is on a shuffle based on extension alone (prefer [`playable_want`]).
 pub fn playable(rel: &str) -> bool {
     matches!(rel.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref(), Some("mp3" | "m4a" | "aac" | "wav"))
 }
 
+/// Plays as is on a shuffle without transcoding (ALAC `.m4a` and hi-res `.wav` become MP3).
+pub fn playable_want(w: &Want) -> bool {
+    match w.rel.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref() {
+        Some("mp3" | "aac") => true,
+        Some("m4a") => !w.codec.eq_ignore_ascii_case("ALAC") && (w.sample_rate == 0 || w.sample_rate <= 48_000),
+        Some("wav") => (w.sample_rate == 0 || w.sample_rate <= 48_000) && (w.bits == 0 || w.bits <= 16),
+        _ => false,
+    }
+}
+
 /// How big a song will be on the shuffle (MP3 V0 is about 245 kbps).
 fn size_on_shuffle(w: &Want) -> u64 {
-    if playable(&w.rel) {
+    if playable_want(w) {
         w.size
     } else {
         (w.duration_ms * 245 / 8).max(1) * 102 / 100 + 64 * 1024
@@ -295,6 +365,7 @@ struct Plan {
     copy: Vec<Want>,
     remove: Vec<Kept>,
     others: Vec<String>,
+    existing_sd: Vec<u8>,
 }
 
 fn device_file(root: &Path, ipod_path: &str) -> PathBuf {
@@ -305,6 +376,11 @@ fn device_file(root: &Path, ipod_path: &str) -> PathBuf {
     p
 }
 
+fn safe_device_file(root: &Path, ipod_path: &str) -> Option<PathBuf> {
+    let rel = ipod_path.trim_start_matches('/');
+    crate::pathmap::is_safe_rel(rel).then(|| device_file(root, rel))
+}
+
 fn plan(root: &Path, want: &[Want]) -> Result<(Plan, Preview)> {
     let note = load_note(root);
     let ours: HashMap<&str, &Kept> = note.songs.iter().map(|k| (k.rel.as_str(), k)).collect();
@@ -312,7 +388,13 @@ fn plan(root: &Path, want: &[Want]) -> Result<(Plan, Preview)> {
     // Space: what's free now plus what eSync's own songs take.
     let free = fs2::available_space(root)?;
     let total = fs2::total_space(root)?;
-    let ours_bytes: u64 = note.songs.iter().filter_map(|k| std::fs::metadata(device_file(root, &k.path)).ok()).map(|m| m.len()).sum();
+    let ours_bytes: u64 = note
+        .songs
+        .iter()
+        .filter_map(|k| safe_device_file(root, &k.path))
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
     // Keep a little room: the shuffle writes its own play counts.
     let budget = (free + ours_bytes).saturating_sub((total / 100).max(8 << 20));
 
@@ -325,9 +407,11 @@ fn plan(root: &Path, want: &[Want]) -> Result<(Plan, Preview)> {
         if !wanted.insert(w.rel.as_str()) {
             continue;
         }
-        let still = ours.get(w.rel.as_str()).filter(|k| k.src_size == w.size && k.src_mtime == w.mtime && device_file(root, &k.path).is_file());
+        let still = ours
+            .get(w.rel.as_str())
+            .filter(|k| k.src_size == w.size && k.src_mtime == w.mtime && safe_device_file(root, &k.path).is_some_and(|p| p.is_file()));
         let size = match still {
-            Some(k) => std::fs::metadata(device_file(root, &k.path)).map(|m| m.len()).unwrap_or(0),
+            Some(k) => safe_device_file(root, &k.path).and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0),
             None => size_on_shuffle(w),
         };
         if used + size > budget {
@@ -342,23 +426,23 @@ fn plan(root: &Path, want: &[Want]) -> Result<(Plan, Preview)> {
     }
     let kept_rels: HashSet<&str> = keep.iter().map(|(w, _)| w.rel.as_str()).collect();
     let remove: Vec<Kept> = note.songs.iter().filter(|k| !kept_rels.contains(k.rel.as_str())).cloned().collect();
-    let existing = std::fs::read(root.join("iPod_Control").join("iTunes").join("iTunesSD")).unwrap_or_default();
-    let others: Vec<String> = read_paths(&existing)
+    let existing_sd = std::fs::read(root.join("iPod_Control").join("iTunes").join("iTunesSD")).unwrap_or_default();
+    let others: Vec<String> = read_paths(&existing_sd)
         .into_iter()
-        .filter(|p| !our_paths.contains(&p.to_ascii_lowercase()) && device_file(root, p).is_file())
+        .filter(|p| !our_paths.contains(&p.to_ascii_lowercase()) && safe_device_file(root, p).is_some_and(|f| f.is_file()))
         .collect();
     let preview = Preview {
         songs: keep.len() + copy.len(),
         kept: keep.len(),
         copy: copy.len(),
-        convert: copy.iter().filter(|w| !playable(&w.rel)).count(),
+        convert: copy.iter().filter(|w| !playable_want(w)).count(),
         remove: remove.len(),
         left_out,
         others: others.len(),
         bytes: used,
         capacity: total,
     };
-    Ok((Plan { keep, copy, remove, others }, preview))
+    Ok((Plan { keep, copy, remove, others, existing_sd }, preview))
 }
 
 /// What a fill would do, without changing anything.
@@ -369,7 +453,8 @@ pub fn preview(root: &Path, want: &[Want]) -> Result<Preview> {
 /// Fill the shuffle with `want` (most wanted first, as many as fit).
 /// `library_root` is where the songs are, `cache_dir` where MP3s are kept
 /// between fills. `progress(done, total, song)` after each copy; return
-/// false from `cancelled` to carry on.
+/// true from `cancelled` to stop.
+#[allow(clippy::too_many_arguments)]
 pub fn fill(
     root: &Path,
     layout: Layout,
@@ -378,10 +463,11 @@ pub fn fill(
     ffmpeg: Option<&Path>,
     cache_dir: &Path,
     progress: &mut dyn FnMut(usize, usize, &str),
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Preview> {
     let (plan, mut preview) = plan(root, want)?;
-    if plan.copy.iter().any(|w| !playable(&w.rel)) && ffmpeg.is_none() {
+    let encode_indices: Vec<usize> = plan.copy.iter().enumerate().filter(|(_, w)| !playable_want(w)).map(|(i, _)| i).collect();
+    if !encode_indices.is_empty() && ffmpeg.is_none() {
         return Err(Error::Other("Some songs need converting to MP3 for the shuffle, and that needs ffmpeg.".into()));
     }
     let itunes = root.join("iPod_Control").join("iTunes");
@@ -390,7 +476,9 @@ pub fn fill(
 
     // Take off eSync's songs that are no longer wanted.
     for k in &plan.remove {
-        let _ = std::fs::remove_file(device_file(root, &k.path));
+        if let Some(p) = safe_device_file(root, &k.path) {
+            let _ = std::fs::remove_file(p);
+        }
     }
     let gone: HashSet<&str> = plan.remove.iter().map(|k| k.rel.as_str()).collect();
     note.songs.retain(|k| !gone.contains(k.rel.as_str()));
@@ -405,49 +493,129 @@ pub fn fill(
     let total = plan.copy.len();
     let mut copied: Vec<(Want, Kept)> = Vec::new();
     let mut failed = 0;
-    for (i, w) in plan.copy.iter().enumerate() {
-        if cancelled() {
-            break;
-        }
-        progress(i, total, &w.title);
-        let src = library_root.join(w.rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-        let from = if playable(&w.rel) {
-            src.clone()
-        } else {
-            match transcode::transcode_cached_cancellable(ffmpeg.expect("checked above"), Profile::Mp3, &src, cache_dir, cancelled) {
-                Ok(p) => p,
-                Err(Error::Cancelled) => break,
-                Err(_) => {
-                    failed += 1;
-                    continue;
-                }
+
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| -> Result<()> {
+        let mut encoded: HashMap<usize, Result<PathBuf>> = HashMap::new();
+        let mut pipe = None;
+        if let Some(ff) = ffmpeg.filter(|_| encode_indices.len() > 1) {
+            let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4).min(encode_indices.len());
+            let (permit_tx, permit_rx) = std::sync::mpsc::sync_channel::<()>(workers * 2);
+            let (job_tx, job_rx) = std::sync::mpsc::channel::<usize>();
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<(usize, Result<PathBuf>)>();
+            let permit_rx = std::sync::Arc::new(std::sync::Mutex::new(permit_rx));
+            let job_rx = std::sync::Arc::new(std::sync::Mutex::new(job_rx));
+            for i in encode_indices {
+                let _ = job_tx.send(i);
             }
-        };
-        let ext = from.extension().and_then(|e| e.to_str()).unwrap_or("mp3").to_ascii_lowercase();
-        let id = note.next_id;
-        note.next_id += 1;
-        let path = format!("/iPod_Control/Music/F{:02}/ES{:06}.{ext}", id % 20, id);
-        let dst = device_file(root, &path);
-        match crate::sync::copy_atomic(&from, &dst, false, &mut |_| !cancelled()) {
-            Ok(_) => {}
-            Err(Error::Cancelled) => break,
-            Err(e) => {
-                // A full or failing drive: stop and write the list of what made it.
-                if matches!(&e, Error::Io(io) if io.kind() == std::io::ErrorKind::StorageFull) {
-                    preview.left_out += plan.copy.len() - i;
+            drop(job_tx);
+            for _ in 0..(workers * 2) {
+                let _ = permit_tx.try_send(());
+            }
+            let stop_ref = &stop;
+            let copy_ref = &plan.copy;
+            for _ in 0..workers {
+                let job_rx = job_rx.clone();
+                let permit_rx = permit_rx.clone();
+                let done_tx = done_tx.clone();
+                scope.spawn(move || loop {
+                    if stop_ref.load(std::sync::atomic::Ordering::SeqCst) || cancelled() {
+                        break;
+                    }
+                    if permit_rx.lock().unwrap().recv().is_err() {
+                        break;
+                    }
+                    if stop_ref.load(std::sync::atomic::Ordering::SeqCst) || cancelled() {
+                        break;
+                    }
+                    let Ok(idx) = job_rx.lock().unwrap().recv() else { break };
+                    let src = library_root.join(copy_ref[idx].rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+                    let res = transcode::transcode_cached_cancellable(ff, Profile::Mp3, &src, cache_dir, &|| stop_ref.load(std::sync::atomic::Ordering::SeqCst) || cancelled());
+                    if done_tx.send((idx, res)).is_err() {
+                        break;
+                    }
+                });
+            }
+            drop(done_tx);
+            pipe = Some((permit_tx, done_rx));
+        }
+
+        for (i, w) in plan.copy.iter().enumerate() {
+            if cancelled() {
+                break;
+            }
+            progress(i, total, &w.title);
+            let src = library_root.join(w.rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            let from = if playable_want(w) {
+                src.clone()
+            } else if let Some((_, done_rx)) = &pipe {
+                while !encoded.contains_key(&i) {
+                    match done_rx.recv() {
+                        Ok((idx, r)) => {
+                            encoded.insert(idx, r);
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if cancelled() {
                     break;
                 }
-                return Err(e);
+                match encoded.remove(&i).unwrap_or(Err(Error::Cancelled)) {
+                    Ok(p) => p,
+                    Err(Error::Cancelled) => break,
+                    Err(_) => {
+                        failed += 1;
+                        continue;
+                    }
+                }
+            } else {
+                match transcode::transcode_cached_cancellable(ffmpeg.expect("checked above"), Profile::Mp3, &src, cache_dir, cancelled) {
+                    Ok(p) => p,
+                    Err(Error::Cancelled) => break,
+                    Err(_) => {
+                        failed += 1;
+                        continue;
+                    }
+                }
+            };
+            if !playable_want(w) {
+                if let Some((permit_tx, _)) = &pipe {
+                    let _ = permit_tx.try_send(());
+                }
+            }
+            let ext = from.extension().and_then(|e| e.to_str()).unwrap_or("mp3").to_ascii_lowercase();
+            let id = note.next_id;
+            note.next_id += 1;
+            let path = format!("/iPod_Control/Music/F{:02}/ES{:06}.{ext}", id % 20, id);
+            let dst = device_file(root, &path);
+            match crate::sync::copy_atomic(&from, &dst, false, &mut |_| !cancelled()) {
+                Ok(_) => {}
+                Err(Error::Cancelled) => break,
+                Err(e) => {
+                    // A full or failing drive: stop and write the list of what made it.
+                    if matches!(&e, Error::Io(io) if io.kind() == std::io::ErrorKind::StorageFull) {
+                        preview.left_out += plan.copy.len() - i;
+                        break;
+                    }
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return Err(e);
+                }
+            }
+            let kept = Kept { rel: w.rel.clone(), path, src_size: w.size, src_mtime: w.mtime };
+            note.songs.push(kept.clone());
+            copied.push((w.clone(), kept));
+            // Note it as it goes, so a pulled cable leaves nothing unaccounted for.
+            if copied.len().is_multiple_of(25) {
+                save_note(&note)?;
             }
         }
-        let kept = Kept { rel: w.rel.clone(), path, src_size: w.size, src_mtime: w.mtime };
-        note.songs.push(kept.clone());
-        copied.push((w.clone(), kept));
-        // Note it as it goes, so a pulled cable leaves nothing unaccounted for.
-        if copied.len() % 25 == 0 {
-            save_note(&note)?;
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some((permit_tx, done_rx)) = pipe.take() {
+            drop(permit_tx);
+            while done_rx.recv().is_ok() {}
         }
-    }
+        Ok(())
+    })?;
     save_note(&note)?;
     progress(total, total, "");
 
@@ -469,7 +637,7 @@ pub fn fill(
     }
     let data = match layout {
         Layout::Old => write_old(&entries),
-        Layout::New => write_new(&entries),
+        Layout::New => write_new_with_raw(&entries, &read_raw_rths(&plan.existing_sd)),
     };
     let sd = itunes.join("iTunesSD");
     if sd.is_file() && !itunes.join("iTunesSD.before-eSync").exists() {
@@ -531,7 +699,7 @@ mod tests {
         let p = dir.join(name);
         std::fs::write(&p, vec![7u8; bytes]).unwrap();
         let m = std::fs::metadata(&p).unwrap();
-        Want { rel: name.into(), title: name.into(), artist: "A".into(), album: "B".into(), track: 1, duration_ms: 1000, size: m.len(), mtime: crate::scan::mtime_secs(&m) }
+        Want { rel: name.into(), title: name.into(), artist: "A".into(), album: "B".into(), track: 1, duration_ms: 1000, size: m.len(), mtime: crate::scan::mtime_secs(&m), codec: String::new(), sample_rate: 44_100, bits: 16 }
     }
 
     #[test]
@@ -562,5 +730,36 @@ mod tests {
         // FLAC needs ffmpeg.
         let f = want(lib.path(), "c.flac", 10);
         assert!(fill(ipod.path(), Layout::New, lib.path(), &[f], None, cache.path(), &mut |_, _, _| {}, &|| false).is_err());
+    }
+
+    #[test]
+    fn checks_alac_hires_wav_safe_paths_and_preserves_rths() {
+        let lib = tempfile::tempdir().unwrap();
+        let mut alac = want(lib.path(), "a.m4a", 100);
+        alac.codec = "ALAC".into();
+        assert!(!playable_want(&alac));
+        let mut aac = want(lib.path(), "b.m4a", 100);
+        aac.codec = "AAC".into();
+        assert!(playable_want(&aac));
+        let mut wav24 = want(lib.path(), "c.wav", 100);
+        wav24.bits = 24;
+        assert!(!playable_want(&wav24));
+        let mut wav96 = want(lib.path(), "d.wav", 100);
+        wav96.sample_rate = 96_000;
+        assert!(!playable_want(&wav96));
+
+        let ipod = tempfile::tempdir().unwrap();
+        assert!(safe_device_file(ipod.path(), "/../escape.mp3").is_none());
+        assert!(safe_device_file(ipod.path(), "/iPod_Control/Music/F00/ES000001.mp3").is_some());
+
+        let orig = Entry { path: "/iPod_Control/Music/F01/KEEP.mp3".into(), title: "Keep".into(), artist: "Art".into(), album: "Alb".into(), track: 2, duration_ms: 215_000 };
+        let existing_sd = write_new(&[orig]);
+        let raw = read_raw_rths(&existing_sd);
+        assert_eq!(raw.len(), 1);
+        let new_song = Entry { path: "/iPod_Control/Music/F00/NEW.mp3".into(), title: "New".into(), artist: "Art2".into(), album: "Alb2".into(), track: 1, duration_ms: 100_000 };
+        let placeholder_other = Entry { path: "/iPod_Control/Music/F01/KEEP.mp3".into(), title: "KEEP.mp3".into(), artist: String::new(), album: String::new(), track: 0, duration_ms: 0 };
+        let merged = write_new_with_raw(&[new_song, placeholder_other], &raw);
+        let merged_raw = read_raw_rths(&merged);
+        assert_eq!(merged_raw["/ipod_control/music/f01/keep.mp3"], raw["/ipod_control/music/f01/keep.mp3"]);
     }
 }

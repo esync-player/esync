@@ -15,6 +15,48 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The default studio voice description.
+pub const DEFAULT_STUDIO_DESCRIPTION: &str =
+    "Male voice in his 40s with a thick British accent. Deep pitch, warm husky timbre, energetic late-night radio DJ delivery, clear diction.";
+
+/// Performance tags the studio voice understands instead of reading aloud.
+pub const STUDIO_TAGS: &[&str] = &["laugh", "laugh_harder", "chuckle", "giggle", "sigh", "gasp", "whisper", "exhale", "cry", "scream", "angry", "excited", "sarcastic", "curious", "sing", "snort", "groan"];
+
+/// Keep only the performance tags the studio voice knows; drop any other `<...>`.
+pub fn tidy_tags(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(a) = rest.find('<') {
+        out.push_str(&rest[..a]);
+        let Some(b) = rest[a..].find('>') else {
+            rest = &rest[a + 1..];
+            continue;
+        };
+        let tag = rest[a + 1..a + b].trim().to_lowercase();
+        if STUDIO_TAGS.contains(&tag.as_str()) {
+            out.push_str(&format!("<{tag}>"));
+        }
+        rest = &rest[a + b + 1..];
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Remove every `<...>` tag (for voices that would read them out).
+pub fn strip_tags(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(a) = rest.find('<') {
+        out.push_str(&rest[..a]);
+        match rest[a..].find('>') {
+            Some(b) => rest = &rest[a + b + 1..],
+            None => rest = "",
+        }
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ").replace(" .", ".").replace(" ,", ",")
+}
+
 /// A download the voice needs.
 #[derive(Debug, Clone, Copy)]
 pub struct Part {
@@ -413,7 +455,7 @@ pub fn accent_voices(kokoro: &Path, sid: u32, female: bool, strength: f32) -> Re
         return Ok(out);
     }
     let bytes = std::fs::read(&src)?;
-    let mut v: Vec<f32> = bytes.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+    let mut v: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|&c| f32::from_le_bytes(c)).collect();
     let n_voices = v.len() / VOICE_FLOATS;
     let (brit, amer): (Vec<usize>, Vec<usize>) = if female { ((20..=23).collect(), (0..=10).collect()) } else { ((24..=27).collect(), (11..=18).collect()) };
     if (sid as usize) >= n_voices || brit.iter().chain(&amer).any(|&i| i >= n_voices) {
@@ -934,8 +976,8 @@ pub fn level_wav_at(bytes: &[u8], target_db: f64, lead: f64, tail: f64, factor: 
     let rate = u32::from_le_bytes(fmt[4..8].try_into().unwrap());
     let bits = u16::from_le_bytes([fmt[14], fmt[15]]);
     let samples: Vec<f64> = match (format, bits) {
-        (1, 16) => data.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f64 / 32768.0).collect(),
-        (3, 32) | (0xFFFE, 32) => data.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64).collect(),
+        (1, 16) => data.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]]) as f64 / 32768.0).collect(),
+        (3, 32) | (0xFFFE, 32) => data.as_chunks::<4>().0.iter().map(|&c| f32::from_le_bytes(c) as f64).collect(),
         _ => return Err(Error::Other(format!("unsupported WAV format {format}/{bits}"))),
     };
     let rms = (samples.iter().map(|x| x * x).sum::<f64>() / samples.len().max(1) as f64).sqrt();
@@ -1071,11 +1113,11 @@ mod tests {
             w.extend_from_slice(&s.to_le_bytes());
         }
         let out = level_wav(&w, -18.0, 0.5, 0.5).unwrap();
-        let data: Vec<i16> = out[44..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        let data: Vec<i16> = out[44..].as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
         // Mono in, stereo out: both sides the same.
         assert_eq!(u16::from_le_bytes([out[22], out[23]]), 2);
         assert_eq!(data.len(), 2 * (2400 + 24_000));
-        assert!(data.chunks_exact(2).all(|f| f[0] == f[1]));
+        assert!(data.as_chunks::<2>().0.iter().all(|f| f[0] == f[1]));
         let peak = data.iter().map(|s| s.unsigned_abs()).max().unwrap();
         assert!(peak > 1000 && peak < 32767, "{peak}");
         assert!(data[..24_000].iter().all(|&s| s == 0));
@@ -1118,7 +1160,7 @@ mod tests {
         }
         std::fs::write(d.path().join("voices.bin"), &b).unwrap();
         let p = accent_voices(d.path(), 25, false, 0.5).unwrap();
-        let v: Vec<f32> = std::fs::read(&p).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        let v: Vec<f32> = std::fs::read(&p).unwrap().as_chunks::<4>().0.iter().map(|&c| f32::from_le_bytes(c)).collect();
         // American males 11-18 average 14.5; British 100; so +0.5 x 85.5.
         assert!((v[25 * VOICE_FLOATS] - (100.0 + 42.75)).abs() < 1e-3);
         assert_eq!(v[24 * VOICE_FLOATS], 100.0);

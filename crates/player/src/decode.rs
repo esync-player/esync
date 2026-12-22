@@ -117,10 +117,7 @@ impl symphonia::core::codecs::Decoder for OpusCodec {
         }
 
         // Opus always decodes at 48 kHz unless one of its internal rates was requested.
-        let rate = match params.sample_rate {
-            Some(r @ (8000 | 12000 | 16000 | 24000 | 48000)) => r,
-            _ => 48_000,
-        };
+        let rate = params.sample_rate.unwrap_or(48_000);
 
         let head_skip = if has_head { u16::from_le_bytes([extra[10], extra[11]]) as usize } else { 0 };
         let extra_skip = head_skip * rate as usize / 48_000;
@@ -190,12 +187,12 @@ impl symphonia::core::codecs::Decoder for OpusCodec {
             2 => {
                 let (l, r) = self.buf.chan_pair_mut(0, 1);
                 if gain == 1.0 {
-                    for (i, pair) in self.pcm[..frames * 2].chunks_exact(2).enumerate() {
+                    for (i, pair) in self.pcm[..frames * 2].as_chunks::<2>().0.iter().enumerate() {
                         l[i] = pair[0];
                         r[i] = pair[1];
                     }
                 } else {
-                    for (i, pair) in self.pcm[..frames * 2].chunks_exact(2).enumerate() {
+                    for (i, pair) in self.pcm[..frames * 2].as_chunks::<2>().0.iter().enumerate() {
                         l[i] = pair[0] * gain;
                         r[i] = pair[1] * gain;
                     }
@@ -597,15 +594,13 @@ pub(crate) mod tests {
 
         let n_packets = (padded.len() / ch) / FRAME;
         let mut pkt = [0u8; 1276];
-        let mut seq = 2u32;
         let mut encoded_frames = 0u64;
-        for (idx, chunk) in padded.chunks_exact(FRAME * ch).enumerate() {
+        for (seq, (idx, chunk)) in (2u32..).zip(padded.chunks_exact(FRAME * ch).enumerate()) {
             let len = enc.encode(chunk, FRAME, &mut pkt).unwrap();
             encoded_frames += FRAME as u64;
             let last = idx + 1 == n_packets;
             let granule = if last { wanted_granule } else { encoded_frames };
             push_ogg_page(&mut ogg, if last { 0x04 } else { 0x00 }, granule, seq, &pkt[..len]);
-            seq += 1;
         }
         std::fs::write(path, ogg).unwrap();
     }

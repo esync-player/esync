@@ -20,7 +20,7 @@ pub(crate) const IMPORTED: &str = "winamp_imported";
 /// The app's playlist folder, set in Settings or the app's own.
 fn playlist_dir(app: &AppHandle, s: &mut Settings) -> CmdResult<PathBuf> {
     if s.extra_playlist_dir.trim().is_empty() {
-        let dir = crate::dirs::data(&app).map_err(err)?.join("Playlists");
+        let dir = crate::dirs::data(app).map_err(err)?.join("Playlists");
         std::fs::create_dir_all(&dir).map_err(err)?;
         s.extra_playlist_dir = dir.display().to_string();
         std::fs::write(settings_path(app)?, serde_json::to_string_pretty(s).map_err(err)?).map_err(err)?;
@@ -92,7 +92,7 @@ pub(crate) fn export_if_wanted(app: &AppHandle) {
     let Some(ml) = winamp_ml_dir(&s) else { return };
     let Ok(db) = library_db(app) else { return };
     let (Ok(ratings), Ok(plays)) = (db.ratings(), db.plays()) else { return };
-    let Ok(backup) = crate::dirs::data(&app).map(|d| d.join("winamp-backup")) else { return };
+    let Ok(backup) = crate::dirs::data(app).map(|d| d.join("winamp-backup")) else { return };
     if let Err(e) = winamp_import::export(&ml, &s.library_root, &ratings, &plays, &backup) {
         eprintln!("Couldn't update Winamp: {e}");
     }

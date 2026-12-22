@@ -67,20 +67,20 @@ impl DjSettings {
 
 impl Default for DjSettings {
     fn default() -> Self {
-        DjSettings { sync_stations: true, station_length: 100, sync_show: true, show_minutes: 90, ipod_shows: 3, voice_enabled: true, voice: "am_fenrir".into(), ai_intros: true, voice_depth: 1, voice_accent: 1.5, names: Vec::new(), news_enabled: true, analyze_enabled: true, studio_description: rbsync_maya::DEFAULT_DESCRIPTION.into(), star_sign: String::new() }
+        DjSettings { sync_stations: true, station_length: 100, sync_show: true, show_minutes: 90, ipod_shows: 3, voice_enabled: true, voice: "am_fenrir".into(), ai_intros: true, voice_depth: 1, voice_accent: 1.5, names: Vec::new(), news_enabled: true, analyze_enabled: true, studio_description: rbsync_core::dj_voice::DEFAULT_STUDIO_DESCRIPTION.into(), star_sign: String::new() }
     }
 }
 
 fn settings_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(crate::dirs::config(&app).map_err(err)?.join("dj.json"))
+    Ok(crate::dirs::config(app).map_err(err)?.join("dj.json"))
 }
 
 fn on_ipod_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(crate::dirs::config(&app).map_err(err)?.join("dj-on-ipod.json"))
+    Ok(crate::dirs::config(app).map_err(err)?.join("dj-on-ipod.json"))
 }
 
 fn history_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(crate::dirs::config(&app).map_err(err)?.join("dj-history.json"))
+    Ok(crate::dirs::config(app).map_err(err)?.join("dj-history.json"))
 }
 
 /// The shows the DJ played lately (empty if none or unreadable).

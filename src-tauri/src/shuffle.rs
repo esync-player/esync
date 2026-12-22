@@ -39,6 +39,9 @@ fn wants(st: &PlayerState, rels: &[String]) -> Vec<Want> {
             duration_ms: t.duration_ms,
             size: t.size,
             mtime: t.mtime,
+            codec: t.codec.clone(),
+            sample_rate: t.sample_rate,
+            bits: t.bits,
         })
         .collect()
 }
@@ -62,7 +65,7 @@ struct Progress {
 pub async fn shuffle_fill(app: AppHandle, st: State<'_, PlayerState>, state: State<'_, AppState>, rels: Vec<String>) -> CmdResult<Preview> {
     let (root, layout) = shuffle_root(&app)?;
     let want = wants(&st, &rels);
-    if want.iter().any(|w| !shuffle::playable(&w.rel)) && transcode::find_ffmpeg().is_none() {
+    if want.iter().any(|w| !shuffle::playable_want(w)) && transcode::find_ffmpeg().is_none() {
         transcode::install_ffmpeg().map_err(|e| format!("Converting songs to MP3 for the shuffle needs ffmpeg, and installing it automatically failed: {e}"))?;
     }
     let s = load_settings(&app);

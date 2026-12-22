@@ -117,7 +117,7 @@ export interface PhoneNav {
   jump: { seq: number; view: View; filter: Filter } | null;
 }
 
-export default function LibraryPage({ settings, notify, phoneNav }: { settings: Settings; notify: Notify; phoneNav?: PhoneNav }) {
+export default function LibraryPage({ settings, notify, phoneNav, active = true }: { settings: Settings; notify: Notify; phoneNav?: PhoneNav; active?: boolean }) {
   const player = usePlayer();
   const { tracks, tracksVersion, setTracks, patchTracks, status } = player;
   const [query, setQuery] = useState("");
@@ -549,23 +549,27 @@ export default function LibraryPage({ settings, notify, phoneNav }: { settings: 
   };
 
   // Ctrl+A selects every song in the list; Ctrl+I edits the selection.
+  const keyState = useRef({ view, editing, visible, selected, editRels });
+  keyState.current = { view, editing, visible, selected, editRels };
   useEffect(() => {
+    if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       const typing = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-      if (!(e.ctrlKey || e.metaKey) || typing || view !== "songs" || editing) return;
+      const { view: curView, editing: curEditing, visible: curVisible, selected: curSelected, editRels: curEdit } = keyState.current;
+      if (!(e.ctrlKey || e.metaKey) || typing || curView !== "songs" || curEditing || document.querySelector('[role="dialog"]')) return;
       const k = e.key.toLowerCase();
       if (k === "a") {
         e.preventDefault();
-        setSelected(new Set(visible.map((t) => t.rel)));
-      } else if (k === "i" && selected.size) {
+        setSelected(new Set(curVisible.map((t) => t.rel)));
+      } else if (k === "i" && curSelected.size) {
         e.preventDefault();
-        editRels([...selected]);
+        curEdit([...curSelected]);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, [active]);
 
   const header = (key: SortKey) =>
     setSort((s) => (s.key !== key ? { key, desc: false } : s.desc ? { key: "default", desc: false } : { key, desc: true }));

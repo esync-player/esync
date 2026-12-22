@@ -146,9 +146,9 @@ export default function SyncPage({ settings, preview, setPreview, notify }: { se
 
   return (
     // Fills the window: the list of changes takes the room that's left and is the
-    // only thing that scrolls (the page itself only scrolls on a very short window).
-    <Stack spacing={3} sx={{ maxWidth: 1000, height: "100%", minHeight: 0, overflowY: "auto" }}>
-      <Stack direction="row" alignItems="center" justifyContent="space-between">
+    // only thing that scrolls.
+    <Stack spacing={3} sx={{ maxWidth: 1000, height: "100%", minHeight: 0, overflow: "hidden" }}>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ flexShrink: 0 }}>
         <Typography variant="h4">Sync</Typography>
         <Stack direction="row" spacing={1}>
           <Button variant="outlined" startIcon={<SearchIcon />} onClick={doPreview} disabled={loading || !!running}>Preview changes</Button>
@@ -160,13 +160,13 @@ export default function SyncPage({ settings, preview, setPreview, notify }: { se
         </Stack>
       </Stack>
 
-      {!settings.library_root && <Alert severity="info">Set your music library folder in Settings to get started.</Alert>}
+      {!settings.library_root && <Alert severity="info" sx={{ flexShrink: 0 }}>Set your music library folder in Settings to get started.</Alert>}
       {settings.library_root && settings.device_root && <IpodCard key={settings.device_root} notify={notify} disabled={loading || !!running} onChanged={() => { setPreview(null); doPreview(); }} />}
-      {loading && <Box><LinearProgress /><Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Scanning your library and iPod… (if a conversion format is on and ffmpeg is missing, it's installed first)</Typography></Box>}
+      {loading && <Box sx={{ flexShrink: 0 }}><LinearProgress /><Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Scanning your library and iPod… (if a conversion format is on and ffmpeg is missing, it's installed first)</Typography></Box>}
 
       {running && <Progress r={running} />}
       {justSynced && !running && (
-        <Alert severity="success" action={
+        <Alert severity="success" sx={{ flexShrink: 0 }} action={
           <Button color="inherit" startIcon={<EjectIcon />} onClick={async () => {
             try {
               await api.ejectDevice();
@@ -181,15 +181,15 @@ export default function SyncPage({ settings, preview, setPreview, notify }: { se
 
       {preview && s && !running && (
         <>
-          <Box sx={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 2 }}>
+          <Box sx={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 2, flexShrink: 0 }}>
             <Stat label="To copy" value={formatBytes(preview.plan.bytes_to_write)} />
             <Stat label="To free" value={formatBytes(preview.plan.bytes_to_free)} />
             <Stat label="Free on iPod" value={formatBytes(preview.free_bytes)} />
             <Stat label="Up to date" value={s.unchanged.toLocaleString()} />
           </Box>
-          {tooBig && <Alert severity="error">There isn't enough free space on the iPod for this sync. It needs {formatBytes(preview.needed_bytes)} free while it runs.</Alert>}
+          {tooBig && <Alert severity="error" sx={{ flexShrink: 0 }}>There isn't enough free space on the iPod for this sync. It needs {formatBytes(preview.needed_bytes)} free while it runs.</Alert>}
           {confirmDeletes !== null && (
-            <Alert severity="warning">
+            <Alert severity="warning" sx={{ flexShrink: 0 }}>
               This sync would remove {confirmDeletes.toLocaleString()} songs from your iPod, which is more than usual. If your music drive was asleep or a folder
               was renamed or moved, check it and preview again. Otherwise, confirm to go ahead (the list is under "Removed").
               <Box>
@@ -197,22 +197,22 @@ export default function SyncPage({ settings, preview, setPreview, notify }: { se
               </Box>
             </Alert>
           )}
-          {nothing && <Alert severity="success">Everything is already in sync.</Alert>}
+          {nothing && <Alert severity="success" sx={{ flexShrink: 0 }}>Everything is already in sync.</Alert>}
           {preview.plan.warnings.length > 0 && (
-            <Alert severity="warning">
+            <Alert severity="warning" sx={{ flexShrink: 0 }}>
               {preview.plan.warnings.length} file(s) will be skipped: {preview.plan.warnings.slice(0, 3).map((w) => w.src).join(", ")}
               {preview.plan.warnings.some((w) => w.kind === "too_large") && ". Files over 4 GB can't be stored on a FAT32 iPod."}
             </Alert>
           )}
-          {s.unmanaged > 0 && <Alert severity="info">{s.unmanaged} file(s) in the iPod's Music folder aren't from your library. They'll be left alone.</Alert>}
+          {s.unmanaged > 0 && <Alert severity="info" sx={{ flexShrink: 0 }}>{s.unmanaged} file(s) in the iPod's Music folder aren't from your library. They'll be left alone.</Alert>}
 
-          <Card sx={{ bgcolor: "background.paper", flex: "0 1 auto", minHeight: 160, display: "flex", flexDirection: "column" }}>
+          <Card sx={{ bgcolor: "background.paper", flex: "1 1 0", minHeight: 0, display: "flex", flexDirection: "column" }}>
             <Tabs sx={{ flexShrink: 0 }} value={tab} onChange={(_, v) => setTab(v)} variant="scrollable">
               {(Object.keys(LABELS) as Kind[]).map((k) => (
                 <Tab key={k} value={k} label={<Stack direction="row" spacing={1} alignItems="center"><span>{LABELS[k]}</span><Chip size="small" label={preview.plan.actions.filter((a) => a.kind === k).length} /></Stack>} />
               ))}
             </Tabs>
-            <CardContent sx={{ flex: "1 1 auto", minHeight: 0, overflow: "auto" }}>
+            <CardContent sx={{ flex: "1 1 0", minHeight: 0, overflowY: "auto" }}>
               <List dense>
                 {preview.plan.actions.filter((a) => a.kind === tab).slice(0, 500).map((a, i) => (
                   <ListItem key={i} disableGutters><ListItemText {...describe(a)} /></ListItem>

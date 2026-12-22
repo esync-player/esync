@@ -105,7 +105,7 @@ fn pass(src: &mut dyn SectorSource, first: i64, count: u32, disc_end: i64, which
         match src.read(lba, n) {
             Ok(bytes) if bytes.len() == n as usize * SECTOR_BYTES => {
                 r.data.extend_from_slice(&bytes);
-                r.ok.extend(std::iter::repeat(true).take(n as usize));
+                r.ok.extend(std::iter::repeat_n(true, n as usize));
             }
             _ => {
                 // One sector at a time, so one bad spot doesn't spoil the rest.
@@ -116,7 +116,7 @@ fn pass(src: &mut dyn SectorSource, first: i64, count: u32, disc_end: i64, which
                             r.ok.push(true);
                         }
                         _ => {
-                            r.data.extend(std::iter::repeat(0).take(SECTOR_BYTES));
+                            r.data.extend(std::iter::repeat_n(0, SECTOR_BYTES));
                             // Lead-in and lead-out: silence is what's there.
                             r.ok.push(l < 0 || l >= disc_end);
                         }
@@ -396,7 +396,7 @@ mod tests {
             .map(|k| {
                 let byte = from_sample * 4 + k as i64;
                 let (lba, i) = (byte.div_euclid(2352), byte.rem_euclid(2352) as usize);
-                if lba < 0 || lba >= 400 { 0 } else { byte_at(lba, i) }
+                if !(0..400).contains(&lba) { 0 } else { byte_at(lba, i) }
             })
             .collect()
     }

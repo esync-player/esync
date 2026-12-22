@@ -220,7 +220,7 @@ fn offsets_from_logs(root: &Path) -> Vec<(String, i32)> {
         .filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("log")))
         .filter_map(|e| Some((rbsync_core::scan::mtime_secs(&e.metadata().ok()?), e.into_path())))
         .collect();
-    logs.sort_by(|a, b| b.0.cmp(&a.0));
+    logs.sort_by_key(|a| std::cmp::Reverse(a.0));
     logs.iter()
         .take(40)
         .filter_map(|(_, p)| riplog::drive_offset(&riplog::decode(&std::fs::read(p).ok()?)))

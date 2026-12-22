@@ -385,6 +385,41 @@ impl LibraryDb {
         Ok(n)
     }
 
+    /// Copy listening history from `from` onto `to` without deleting `from`'s
+    /// rows (used when setting a duplicate aside so Undo still finds them).
+    pub fn copy_history(&mut self, pairs: &[(String, String)]) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let mut n = 0;
+        for (from, to) in pairs {
+            if from.to_lowercase() == to.to_lowercase() {
+                continue;
+            }
+            n += tx.execute(
+                "INSERT OR IGNORE INTO ratings (rel, stars, updated) SELECT ?2, stars, updated FROM ratings WHERE rel = ?1",
+                params![from, to],
+            )?;
+            n += tx.execute(
+                "INSERT INTO plays (rel, count, last) SELECT ?2, count, last FROM plays WHERE rel = ?1
+                 ON CONFLICT(rel) DO UPDATE SET count = max(count, excluded.count), last = max(last, excluded.last)",
+                params![from, to],
+            )?;
+            n += tx.execute(
+                "INSERT OR IGNORE INTO listens (rel, at, source, skipped) SELECT ?2, at, source, skipped FROM listens WHERE rel = ?1",
+                params![from, to],
+            )?;
+            n += tx.execute(
+                "INSERT OR IGNORE INTO dj_bans (rel, at) SELECT ?2, at FROM dj_bans WHERE rel = ?1",
+                params![from, to],
+            )?;
+            n += tx.execute(
+                "INSERT OR IGNORE INTO sounds (rel, version, json) SELECT ?2, version, json FROM sounds WHERE rel = ?1",
+                params![from, to],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
     /// Drop songs from the index (they were moved out of the library).
     pub fn forget(&mut self, rels: &[String]) -> Result<()> {
         let tx = self.conn.transaction()?;
@@ -463,6 +498,12 @@ impl LibraryDb {
     /// the newer rating wins, play counts keep the higher number, history
     /// and bans are joined. Returns how many ratings changed.
     pub fn merge_from(&mut self, other: &LibraryDb) -> Result<usize> {
+        Ok(self.merge_from_changed(other)?.len())
+    }
+
+    /// Same as [`merge_from`](Self::merge_from), returning `(rel, stars)` for
+    /// each rating that changed so the open UI can refresh immediately.
+    pub fn merge_from_changed(&mut self, other: &LibraryDb) -> Result<Vec<(String, u8)>> {
         // Paths match whatever their capitalization (the two sides may spell
         // a folder differently).
         let mine: HashMap<String, (u8, i64)> = self.ratings_and_clears()?.into_iter().map(|(r, v)| (r.to_lowercase(), v)).collect();
@@ -475,7 +516,7 @@ impl LibraryDb {
             })
             .map(|(rel, (stars, at))| (rel, stars, at))
             .collect();
-        let changed = newer.len();
+        let changed: Vec<(String, u8)> = newer.iter().map(|(rel, stars, _)| (rel.clone(), *stars)).collect();
         self.set_ratings(&newer)?;
         let my_plays: HashMap<String, (u32, i64)> = self.plays()?.into_iter().map(|(r, v)| (r.to_lowercase(), v)).collect();
         let plays: Vec<(String, u32, i64)> = other
@@ -483,8 +524,8 @@ impl LibraryDb {
             .into_iter()
             .filter(|(rel, (n, last))| my_plays.get(&rel.to_lowercase()).is_none_or(|&(m, l)| *n > m || *last > l))
             .map(|(rel, (n, last))| {
-                let m = my_plays.get(&rel.to_lowercase()).map_or(0, |p| p.0);
-                (rel, n.max(m), last)
+                let (m, l) = my_plays.get(&rel.to_lowercase()).copied().unwrap_or((0, 0));
+                (rel, n.max(m), last.max(l))
             })
             .collect();
         self.set_play_counts(&plays)?;
@@ -505,7 +546,11 @@ impl LibraryDb {
                 ins.execute(params![rel, at])?;
             }
             let mut st = other.conn.prepare("SELECT rel, version, json FROM sounds")?;
-            let mut ins = tx.prepare("INSERT OR IGNORE INTO sounds (rel, version, json) VALUES (?1, ?2, ?3)")?;
+            let mut ins = tx.prepare(
+                "INSERT INTO sounds (rel, version, json) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(rel) DO UPDATE SET version = excluded.version, json = excluded.json
+                 WHERE excluded.version > sounds.version",
+            )?;
             let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;
             for r in rows {
                 let (rel, v, json) = r?;
@@ -576,8 +621,11 @@ impl LibraryDb {
                 if let Some((stored_rel, ..)) = known.get(&key) {
                     report.updated += 1;
                     if stored_rel != &t.rel {
+                        // SQLite COLLATE NOCASE only folds ASCII; explicitly drop the old
+                        // spelling so non-ASCII case changes (e.g. É -> é) don't duplicate.
+                        tx.execute("DELETE FROM tracks WHERE rel = ?1", [stored_rel])?;
                         for table in ["plays", "ratings", "listens", "dj_bans", "sounds"] {
-                            tx.execute(&format!("UPDATE {table} SET rel = ?2 WHERE rel = ?1"), params![stored_rel, t.rel])?;
+                            tx.execute(&format!("UPDATE OR REPLACE {table} SET rel = ?2 WHERE rel = ?1"), params![stored_rel, t.rel])?;
                         }
                     }
                 } else {
@@ -600,7 +648,7 @@ impl LibraryDb {
         Ok((self.load()?, report))
     }
 
-    /// Ratings, play counts, listens and DJ bans are kept by file path, so a
+    /// Ratings, play counts, listens, DJ bans and sound analysis are kept by file path, so a
     /// song renamed outside the app (a script, Explorer, a tag editor) loses
     /// them. Find each such song again: same folder, same title (from its
     /// tags or its file name, ignoring the track number), and only one song
@@ -611,7 +659,7 @@ impl LibraryDb {
         let mut orphans: Vec<String> = Vec::new();
         {
             let mut seen = HashSet::new();
-            for table in ["ratings", "plays", "listens", "dj_bans"] {
+            for table in ["ratings", "plays", "listens", "dj_bans", "sounds"] {
                 let mut st = self.conn.prepare(&format!("SELECT DISTINCT rel FROM {table}"))?;
                 for rel in st.query_map([], |r| r.get::<_, String>(0))? {
                     let rel = rel?;
@@ -660,7 +708,7 @@ impl LibraryDb {
         let tx = self.conn.transaction()?;
         for (from, to) in &pairs {
             // Never over anything the new name already has.
-            for table in ["ratings", "plays", "listens", "dj_bans"] {
+            for table in ["ratings", "plays", "listens", "dj_bans", "sounds"] {
                 tx.execute(&format!("UPDATE OR IGNORE {table} SET rel = ?2 WHERE rel = ?1"), params![from, to])?;
             }
         }
@@ -858,7 +906,7 @@ fn migrate_nocase(conn: &mut Connection) -> Result<()> {
     tx.execute_batch(SCHEMA)?;
     {
         let mut st = tx.prepare("INSERT INTO tracks (rel, size, mtime, added, data) VALUES (?1, ?2, ?3, ?4, ?5)")?;
-        for (_, (rel, size, mtime, added, data)) in &tracks_merged {
+        for (rel, size, mtime, added, data) in tracks_merged.values() {
             st.execute(params![rel, size, mtime, added, data])?;
         }
     }
@@ -1273,5 +1321,49 @@ mod tests {
         assert_eq!(changed[0].rel, "Artist/Album/02 Two.flac");
         assert_eq!(changed[0].size, 16);
         assert_eq!(db.load().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn merge_from_and_copy_history_and_unicode_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = LibraryDb::open(&dir.path().join("a.db")).unwrap();
+        let mut b = LibraryDb::open(&dir.path().join("b.db")).unwrap();
+
+        a.set_ratings(&[("Artist/Album/01.flac".into(), 4, 100)]).unwrap();
+        a.set_play_counts(&[("Artist/Album/01.flac".into(), 2, 500)]).unwrap();
+        a.set_sound("Artist/Album/01.flac", 1, "{\"v\":1}").unwrap();
+
+        b.set_ratings(&[("artist/album/01.flac".into(), 5, 200)]).unwrap();
+        // Higher play count, older timestamp: must keep newer timestamp (500).
+        b.set_play_counts(&[("artist/album/01.flac".into(), 5, 300)]).unwrap();
+        b.set_sound("artist/album/01.flac", 2, "{\"v\":2}").unwrap();
+
+        let changed = a.merge_from_changed(&b).unwrap();
+        assert_eq!(changed, vec![("artist/album/01.flac".into(), 5)]);
+        assert_eq!(a.plays().unwrap()["Artist/Album/01.flac"], (5, 500));
+        assert_eq!(a.sounds().unwrap()["artist/album/01.flac"], (2, "{\"v\":2}".into()));
+
+        // copy_history copies to kept duplicate while leaving the source intact for Undo.
+        a.set_ratings(&[("Dup/01.flac".into(), 3, 50)]).unwrap();
+        a.set_play_counts(&[("Dup/01.flac".into(), 4, 90)]).unwrap();
+        a.copy_history(&[("Dup/01.flac".into(), "Keep/01.flac".into())]).unwrap();
+        assert_eq!(a.ratings().unwrap().get("Keep/01.flac"), Some(&(3, 50)));
+        assert_eq!(a.ratings().unwrap().get("Dup/01.flac"), Some(&(3, 50)));
+        assert_eq!(a.plays().unwrap().get("Keep/01.flac"), Some(&(4, 90)));
+
+        // Non-ASCII folder capitalization change does not leave duplicate tracks rows.
+        let lib = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(lib.path().join("É artist/Album")).unwrap();
+        std::fs::write(lib.path().join("É artist/Album/01.flac"), b"abc").unwrap();
+        a.refresh(lib.path(), &|_, _| {}).unwrap();
+        a.set_ratings(&[("É artist/Album/01.flac".into(), 4, 123)]).unwrap();
+        let renamed_lib = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(renamed_lib.path().join("é artist/Album")).unwrap();
+        std::fs::write(renamed_lib.path().join("é artist/Album/01.flac"), b"abc").unwrap();
+        let (tracks, _) = a.refresh(renamed_lib.path(), &|_, _| {}).unwrap();
+        let matching: Vec<_> = tracks.iter().filter(|t| t.rel.to_lowercase().starts_with("é artist/")).collect();
+        assert_eq!(matching.len(), 1, "{matching:?}");
+        assert_eq!(matching[0].rel, "é artist/Album/01.flac");
+        assert_eq!(a.ratings().unwrap().get("é artist/Album/01.flac"), Some(&(4, 123)));
     }
 }

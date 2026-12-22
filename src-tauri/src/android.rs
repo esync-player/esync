@@ -153,29 +153,63 @@ fn send(app: &AppHandle, cmd: &str, arg: i64) {
     st.player().send(c);
 }
 
-/// The cover of the song playing, as base64 JPEG, for the notification and
-/// the lock screen. Empty when there's none.
-fn art_b64(app: &AppHandle, rel: &str) -> String {
+type ArtCache = std::sync::Mutex<Option<std::collections::VecDeque<(String, Vec<u8>)>>>;
+static ART_CACHE: ArtCache = std::sync::Mutex::new(None);
+
+fn cache_art_get(rel: &str) -> Option<Vec<u8>> {
+    let mut g = ART_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let items = g.as_mut()?;
+    let i = items.iter().position(|(k, _)| k == rel)?;
+    let entry = items.remove(i)?;
+    let bytes = entry.1.clone();
+    items.push_front(entry);
+    Some(bytes)
+}
+
+fn cache_art_put(rel: String, bytes: Vec<u8>) {
+    let mut g = ART_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let items = g.get_or_insert_with(std::collections::VecDeque::new);
+    items.retain(|(k, _)| k != &rel);
+    items.push_front((rel, bytes));
+    items.truncate(32);
+}
+
+/// The cover of the song playing as JPEG bytes, with a 32-entry LRU cache
+/// (only hits are cached, never missing cloud art).
+fn art_bytes(app: &AppHandle, rel: &str) -> Option<Vec<u8>> {
+    if rel.is_empty() {
+        return None;
+    }
+    if let Some(cached) = cache_art_get(rel) {
+        return Some(cached);
+    }
     if let Some(rest) = rel.strip_prefix("podcast:") {
         let show = rest.split('/').next().unwrap_or("");
         if !rbsync_core::pathmap::is_safe_rel(show) {
-            return String::new();
+            return None;
         }
-        return crate::podcasts::cover_jpeg(app, show).map(|j| base64::engine::general_purpose::STANDARD.encode(j)).unwrap_or_default();
+        let jpg = crate::podcasts::cover_jpeg(app, show)?;
+        cache_art_put(rel.to_string(), jpg.clone());
+        return Some(jpg);
     }
     // Asked for by other apps too (the cover provider): only songs inside
     // the library.
     if !rbsync_core::pathmap::is_safe_rel(rel) {
-        return String::new();
+        return None;
     }
-    let Ok(root) = library_root(app) else { return String::new() };
+    crate::drive::ensure_art(app, rel);
+    let root = library_root(app).ok()?;
     let path = abs(&root, rel);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let opts = ArtOptions { max_size: 512, ..Default::default() };
-    art::find_source(&dir, std::slice::from_ref(&path))
-        .and_then(|src| art::render(&src, opts).ok())
-        .map(|j| base64::engine::general_purpose::STANDARD.encode(j))
-        .unwrap_or_default()
+    let jpg = art::find_source(&dir, std::slice::from_ref(&path)).and_then(|src| art::render(&src, opts).ok())?;
+    cache_art_put(rel.to_string(), jpg.clone());
+    Some(jpg)
+}
+
+/// The cover of the song playing, as base64 JPEG (kept for backwards compatibility).
+fn art_b64(app: &AppHandle, rel: &str) -> String {
+    art_bytes(app, rel).map(|j| base64::engine::general_purpose::STANDARD.encode(j)).unwrap_or_default()
 }
 
 fn jstr(env: &JNIEnv, s: String) -> jstring {
@@ -184,50 +218,71 @@ fn jstr(env: &JNIEnv, s: String) -> jstring {
 
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeStatus<'l>(env: JNIEnv<'l>, _: JClass<'l>) -> jstring {
-    let json = APP.get().map(status_json).unwrap_or_else(|| "{}".into());
-    jstr(&env, json)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let json = APP.get().map(status_json).unwrap_or_else(|| "{}".into());
+        jstr(&env, json)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
-/// Returns what the player's state was before and after, for the log.
+/// Returns what the player's state was before sending the command, for the log.
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeCommand<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, cmd: JString<'l>, arg: jlong) -> jstring {
-    let Ok(cmd) = env.get_string(&cmd).map(String::from) else { return jstr(&env, "bad command".into()) };
-    let r = match APP.get() {
-        Some(app) => {
-            let before = app.state::<PlayerState>().player().status().state;
-            send(app, &cmd, arg);
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            let after = app.state::<PlayerState>().player().status().state;
-            format!("{cmd}: {before:?} -> {after:?}")
-        }
-        None => format!("{cmd}: player not started"),
-    };
-    jstr(&env, r)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(cmd) = env.get_string(&cmd).map(String::from) else { return jstr(&env, "bad command".into()) };
+        let r = match APP.get() {
+            Some(app) => {
+                let before = app.state::<PlayerState>().player().status().state;
+                send(app, &cmd, arg);
+                format!("{cmd}: sent from {before:?}")
+            }
+            None => format!("{cmd}: player not started"),
+        };
+        jstr(&env, r)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeArt<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, rel: JString<'l>) -> jstring {
-    let rel: String = env.get_string(&rel).map(String::from).unwrap_or_default();
-    let b64 = APP.get().map(|a| art_b64(a, &rel)).unwrap_or_default();
-    jstr(&env, b64)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let rel: String = env.get_string(&rel).map(String::from).unwrap_or_default();
+        let b64 = APP.get().map(|a| art_b64(a, &rel)).unwrap_or_default();
+        jstr(&env, b64)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeArtBytes<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, rel: JString<'l>) -> jni::sys::jbyteArray {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let rel: String = env.get_string(&rel).map(String::from).unwrap_or_default();
+        let Some(bytes) = APP.get().and_then(|a| art_bytes(a, &rel)) else { return std::ptr::null_mut() };
+        env.byte_array_from_slice(&bytes).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// The phone hands over a fresh Google Drive access token (from Google's
 /// sign-in on the Kotlin side) and how many seconds it stays valid.
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeSetDriveToken<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, token: JString<'l>, secs: jlong) {
-    let token: String = env.get_string(&token).map(String::from).unwrap_or_default();
-    crate::drive::set_token(token, secs.max(0) as u64);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let token: String = env.get_string(&token).map(String::from).unwrap_or_default();
+        crate::drive::set_token(token, secs.max(0) as u64);
+    }));
 }
 
 /// The browser came back from Dropbox's or OneDrive's sign-in page with
 /// its answer (dev.rbsync.app://oauth?code=...).
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeOauthRedirect<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, url: JString<'l>) {
-    let url: String = env.get_string(&url).map(String::from).unwrap_or_default();
-    if let Some(app) = APP.get() {
-        crate::remote::oauth::answer(app, &url);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let url: String = env.get_string(&url).map(String::from).unwrap_or_default();
+        if let Some(app) = APP.get() {
+            crate::remote::oauth::answer(app, &url);
+        }
+    }));
 }
 
 fn jin(env: &mut JNIEnv, s: &JString) -> String {
@@ -246,12 +301,15 @@ fn result_json(r: crate::CmdResult<()>) -> String {
 /// nothing happens instead of asking every second.
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeWaitChange<'l>(_: JNIEnv<'l>, _: JClass<'l>, seen: jlong, timeout_ms: jlong) -> jlong {
-    let Some(app) = APP.get() else {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        return seen;
-    };
-    let t = (timeout_ms > 0).then(|| std::time::Duration::from_millis(timeout_ms as u64));
-    app.state::<PlayerState>().player().wait_change(seen.max(0) as u64, t) as jlong
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(app) = APP.get() else {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            return seen;
+        };
+        let t = (timeout_ms > 0).then(|| std::time::Duration::from_millis(timeout_ms as u64));
+        app.state::<PlayerState>().player().wait_change(seen.max(0) as u64, t) as jlong
+    }))
+    .unwrap_or(seen)
 }
 
 /// "Up next" for the lock screen and the car: the song playing and up to 40
@@ -283,56 +341,75 @@ fn queue_json(app: &AppHandle) -> String {
 
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeQueue<'l>(env: JNIEnv<'l>, _: JClass<'l>) -> jstring {
-    let json = APP.get().map(queue_json).unwrap_or_else(|| "[]".into());
-    jstr(&env, json)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let json = APP.get().map(queue_json).unwrap_or_else(|| "[]".into());
+        jstr(&env, json)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// The media browser (Android Auto, lock screen): the children of a folder, as JSON.
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeBrowse<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, parent: JString<'l>) -> jstring {
-    let parent = jin(&mut env, &parent);
-    let json = APP.get().map(|a| serde_json::to_string(&crate::car::browse(a, &parent)).unwrap_or_default()).unwrap_or_else(|| "[]".into());
-    jstr(&env, json)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let parent = jin(&mut env, &parent);
+        let json = APP.get().map(|a| serde_json::to_string(&crate::car::browse(a, &parent)).unwrap_or_default()).unwrap_or_else(|| "[]".into());
+        jstr(&env, json)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Search results for the car's search screen, as JSON.
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeSearch<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, query: JString<'l>) -> jstring {
-    let q = jin(&mut env, &query);
-    let json = APP.get().map(|a| serde_json::to_string(&crate::car::search(a, &q)).unwrap_or_default()).unwrap_or_else(|| "[]".into());
-    jstr(&env, json)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let q = jin(&mut env, &query);
+        let json = APP.get().map(|a| serde_json::to_string(&crate::car::search(a, &q)).unwrap_or_default()).unwrap_or_else(|| "[]".into());
+        jstr(&env, json)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Play a browser item by id. Returns "" or what went wrong.
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativePlayItem<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, id: JString<'l>) -> jstring {
-    let id = jin(&mut env, &id);
-    let r = APP.get().map(|a| result_json(crate::car::play(a, &id))).unwrap_or_else(|| "Open eSync on your phone first.".into());
-    jstr(&env, r)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let id = jin(&mut env, &id);
+        let r = APP.get().map(|a| result_json(crate::car::play(a, &id))).unwrap_or_else(|| "Open eSync on your phone first.".into());
+        jstr(&env, r)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// "Play …" by voice. Returns "" or what went wrong.
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativePlaySearch<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, query: JString<'l>) -> jstring {
-    let q = jin(&mut env, &query);
-    let r = APP.get().map(|a| result_json(crate::car::play_search(a, &q))).unwrap_or_else(|| "Open eSync on your phone first.".into());
-    jstr(&env, r)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let q = jin(&mut env, &query);
+        let r = APP.get().map(|a| result_json(crate::car::play_search(a, &q))).unwrap_or_else(|| "Open eSync on your phone first.".into());
+        jstr(&env, r)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Stars for one song by its library path (the lock-screen rating card,
 /// which may still be open after the next song started).
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeRateSong<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, rel: JString<'l>, stars: jlong) {
-    let rel = jin(&mut env, &rel);
-    if let Some(a) = APP.get() {
-        let _ = crate::car::rate_song(a, &rel, stars.clamp(0, 5) as u8);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let rel = jin(&mut env, &rel);
+        if let Some(a) = APP.get() {
+            let _ = crate::car::rate_song(a, &rel, stars.clamp(0, 5) as u8);
+        }
+    }));
 }
 
 /// Stars for the song playing now (lock screen, notification, car).
 #[no_mangle]
 pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeRate<'l>(_: JNIEnv<'l>, _: JClass<'l>, stars: jlong) {
-    if let Some(a) = APP.get() {
-        let _ = crate::car::rate_current(a, stars.clamp(0, 5) as u8);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Some(a) = APP.get() {
+            let _ = crate::car::rate_current(a, stars.clamp(0, 5) as u8);
+        }
+    }));
 }

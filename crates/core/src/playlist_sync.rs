@@ -201,14 +201,29 @@ pub fn sync_pair(cfg: &PlaylistConfig, pair: &PlaylistPair, pm: &PathMap, manife
         .collect();
 
     let base = manifest.playlist_base(&pair.name)?;
-    let r = merge(base.as_deref(), &pc_keys, &dev_keys, cfg.policy);
+    let effective_base: Option<Vec<String>> = base.as_ref().map(|b| {
+        b.iter()
+            .filter(|k| match k.strip_prefix(LIB) {
+                Some(src) => pm.dev_for(src).is_some(),
+                None => true,
+            })
+            .cloned()
+            .collect()
+    });
+    let r = merge(effective_base.as_deref(), &pc_keys, &dev_keys, cfg.policy);
     let strip = |v: &[String]| v.iter().map(|k| k.split_once(':').map_or(k.as_str(), |(_, r)| r).to_string()).collect::<Vec<_>>();
 
     let mut report = PlaylistReport {
         name: pair.name.clone(),
         added_to_pc: strip(&r.added_to_pc.iter().filter(|k| k.starts_with(LIB)).cloned().collect::<Vec<_>>()),
         removed_from_pc: strip(&r.removed_from_pc),
-        added_to_device: strip(&r.added_to_device.iter().filter(|k| !k.starts_with(EXT)).cloned().collect::<Vec<_>>()),
+        added_to_device: strip(
+            &r.added_to_device
+                .iter()
+                .filter(|k| !k.starts_with(EXT) && k.strip_prefix(LIB).is_none_or(|src| pm.dev_for(src).is_some()))
+                .cloned()
+                .collect::<Vec<_>>(),
+        ),
         removed_from_device: strip(&r.removed_from_device),
         ..Default::default()
     };
@@ -384,6 +399,32 @@ mod tests {
 
         // Nothing changed: a third sync is a no-op.
         let r = sync_pair(&f.cfg, &pairs[0], &f.pm, &mut f.manifest, true).unwrap();
+        assert!(!r.pc_written && !r.device_written);
+    }
+
+    #[test]
+    fn partial_ipod_does_not_report_or_delete_unticked_songs() {
+        let mut f = fixture();
+        f.cfg.policy.device_removals_apply_to_pc = true;
+        // Only A/1.flac is on this partial iPod; A/2.flac is unticked.
+        let mut partial_pm = PathMap::default();
+        partial_pm.allocate("A/1.flac", None);
+        let wd = f.cfg.winamp_dir.clone().unwrap();
+        let entry = winamp::add_playlist(&wd, "Mix").unwrap();
+        std::fs::write(entry.path(&wd), "#EXTM3U\r\nD:\\Music\\A\\1.flac\r\nD:\\Music\\A\\2.flac\r\n").unwrap();
+
+        let pairs = discover(&f.cfg).unwrap();
+        let r = sync_pair(&f.cfg, &pairs[0], &partial_pm, &mut f.manifest, false).unwrap();
+        assert_eq!(r.added_to_device, vec!["A/1.flac"]);
+        assert_eq!(r.missing_on_device, vec!["A/2.flac"]);
+        assert_eq!(std::fs::read_to_string(&pairs[0].device).unwrap(), "/Music/A/1.flac\n");
+
+        // Second preview/sync: unticked A/2.flac must not look newly added or get removed from PC.
+        let pairs = discover(&f.cfg).unwrap();
+        let r = sync_pair(&f.cfg, &pairs[0], &partial_pm, &mut f.manifest, true).unwrap();
+        assert!(r.added_to_device.is_empty(), "{:?}", r.added_to_device);
+        assert!(r.removed_from_pc.is_empty(), "{:?}", r.removed_from_pc);
+        assert_eq!(r.missing_on_device, vec!["A/2.flac"]);
         assert!(!r.pc_written && !r.device_written);
     }
 }

@@ -169,6 +169,9 @@ impl Backend for Google {
         if old.folders.is_empty() {
             return Ok(None);
         }
+        if old.covers.is_empty() && !old.songs.is_empty() {
+            return Ok(None);
+        }
         let mut idx = old.clone();
         let by_id: HashMap<String, String> = idx.songs.iter().map(|(rel, e)| (e.id.clone(), rel.clone())).collect();
         let fields = "nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,parents,size,modifiedTime,trashed))";
@@ -194,6 +197,7 @@ impl Backend for Google {
                 if let Some(rel) = by_id.get(id) {
                     idx.songs.remove(rel);
                 }
+                idx.covers.retain(|_, (_, e)| e.id != id);
                 idx.share_files.retain(|_, e| e.id != id);
                 if gone {
                     continue;
@@ -221,7 +225,8 @@ impl Backend for Google {
     }
 
     fn open(&self, id: &str, from: Option<u64>) -> Result<Stream, String> {
-        Ok(Box::new(call("GET", &format!("{API}/files/{}?alt=media&supportsAllDrives=true", enc(id)), None, 0, from)?.into_reader()))
+        let r = call("GET", &format!("{API}/files/{}?alt=media&supportsAllDrives=true", enc(id)), None, 0, from)?;
+        super::reader_from(r, from)
     }
 
     fn upload(&self, folder: &str, name: &str, existing: Option<&str>, bytes: &[u8]) -> Result<(), String> {
@@ -277,7 +282,7 @@ impl Backend for Google {
             let subfolders = list(&format!("'{}' in parents and mimeType = '{FOLDER}' and trashed = false", q(&f.id))).map(|v| v.len()).unwrap_or(0);
             out.push(FolderChoice { id: f.id, name: f.name, place: if place.is_empty() { "My Drive".into() } else { place.join(" › ") }, subfolders });
         }
-        out.sort_by(|a, b| b.subfolders.cmp(&a.subfolders));
+        out.sort_by_key(|a| std::cmp::Reverse(a.subfolders));
         Ok(out)
     }
 }

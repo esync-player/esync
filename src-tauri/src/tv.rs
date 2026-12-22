@@ -84,7 +84,7 @@ pub struct TvSettingsView {
 }
 
 fn settings_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(crate::dirs::config(&app).map_err(err)?.join("tv.json"))
+    Ok(crate::dirs::config(app).map_err(err)?.join("tv.json"))
 }
 
 fn load(app: &AppHandle) -> TvSettings {

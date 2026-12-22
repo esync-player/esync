@@ -1074,10 +1074,8 @@ mod tests {
                         std::thread::sleep(std::time::Duration::from_millis(60));
                         self.writing.store(false, std::sync::atomic::Ordering::SeqCst);
                     }
-                    ProgressEvent::Encoding { .. } => {
-                        if self.writing.load(std::sync::atomic::Ordering::SeqCst) {
-                            self.overlapped.store(true, std::sync::atomic::Ordering::SeqCst);
-                        }
+                    ProgressEvent::Encoding { .. } if self.writing.load(std::sync::atomic::Ordering::SeqCst) => {
+                        self.overlapped.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                     _ => {}
                 }

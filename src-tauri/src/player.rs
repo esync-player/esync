@@ -63,7 +63,7 @@ impl PlayerState {
 }
 
 fn config_dir(app: &AppHandle) -> CmdResult<PathBuf> {
-    crate::dirs::config(&app).map_err(err)
+    crate::dirs::config(app).map_err(err)
 }
 
 fn player_settings_path(app: &AppHandle) -> CmdResult<PathBuf> {
@@ -126,12 +126,18 @@ fn marks_for(app: &AppHandle, paths: &[PathBuf]) -> Vec<Mark> {
     }
     let filler: std::collections::HashSet<String> = {
         let tracks = st.tracks.lock().unwrap();
-        tracks
-            .iter()
-            .map(|t| (t.rel.to_lowercase(), t))
-            .filter(|(r, t)| wanted.contains(r.as_str()) && rbsync_core::filler::is_filler(t))
-            .map(|(r, _)| r)
-            .collect()
+        let mut set = std::collections::HashSet::new();
+        let wanted_lens: std::collections::HashSet<usize> = wanted.iter().map(|s| s.len()).collect();
+        for t in tracks.iter() {
+            if !wanted_lens.contains(&t.rel.len()) && t.rel.is_ascii() {
+                continue;
+            }
+            let lower = t.rel.to_lowercase();
+            if wanted.contains(lower.as_str()) && rbsync_core::filler::is_filler(t) {
+                set.insert(lower);
+            }
+        }
+        set
     };
     let ratings = st.ratings.lock().unwrap();
     rels.iter()
@@ -207,7 +213,7 @@ pub(crate) fn merge_tracks(st: &PlayerState, changed: &[Track]) -> Vec<TrackView
 }
 
 pub(crate) fn library_db(app: &AppHandle) -> CmdResult<LibraryDb> {
-    LibraryDb::open(&crate::dirs::data(&app).map_err(err)?.join("library.db")).map_err(err)
+    LibraryDb::open(&crate::dirs::data(app).map_err(err)?.join("library.db")).map_err(err)
 }
 
 /// Read the app's ratings into memory (after anything changed them).
@@ -264,15 +270,22 @@ pub async fn library_refresh(app: AppHandle, st: State<'_, PlayerState>) -> CmdR
         let total = st.tracks.lock().unwrap().len();
         return Ok(RefreshResult { tracks: views(&app, &root, &st), report: rbsync_core::library::RefreshReport { total, ..Default::default() } });
     }
-    let mut db = library_db(&app)?;
     let app2 = app.clone();
-    let (tracks, report) = db
-        .refresh(&root, &move |done, total| {
-            let _ = app2.emit("library-progress", ScanProgress { done, total });
-        })
-        .map_err(err)?;
-    // Songs renamed outside the app: their iPod copies follow them too.
-    crate::manage::follow_in_sync_records(&app, &root, &report.renames);
+    let root2 = root.clone();
+    let (tracks, report) = tauri::async_runtime::spawn_blocking(move || -> CmdResult<_> {
+        let mut db = library_db(&app2)?;
+        let app3 = app2.clone();
+        let res = db
+            .refresh(&root2, &move |done, total| {
+                let _ = app3.emit("library-progress", ScanProgress { done, total });
+            })
+            .map_err(err)?;
+        // Songs renamed outside the app: their iPod copies follow them too.
+        crate::manage::follow_in_sync_records(&app2, &root2, &res.1.renames);
+        Ok(res)
+    })
+    .await
+    .map_err(err)??;
     *st.tracks.lock().unwrap() = tracks;
     load_ratings(&app, &st);
     Ok(RefreshResult { tracks: views(&app, &root, &st), report })
@@ -570,11 +583,11 @@ pub struct HomeFeed {
 pub fn home_feed(app: AppHandle) -> CmdResult<HomeFeed> {
     let db = library_db(&app)?;
     let mut recent: Vec<(String, i64)> = db.plays().map_err(err)?.into_iter().map(|(rel, (_, last))| (rel, last)).collect();
-    recent.sort_by(|a, b| b.1.cmp(&a.1));
+    recent.sort_by_key(|a| std::cmp::Reverse(a.1));
     recent.truncate(300);
     let mut rated: Vec<(String, u8, i64)> =
         db.ratings().map_err(err)?.into_iter().filter(|(_, (stars, _))| *stars >= 4).map(|(rel, (stars, at))| (rel, stars, at)).collect();
-    rated.sort_by(|a, b| b.2.cmp(&a.2));
+    rated.sort_by_key(|a| std::cmp::Reverse(a.2));
     rated.truncate(40);
     Ok(HomeFeed { recent, rated })
 }
@@ -596,18 +609,31 @@ pub fn dj_end(app: AppHandle, st: State<'_, PlayerState>) {
 /// folder's cover image), or null.
 #[tauri::command]
 pub async fn track_art(app: AppHandle, st: State<'_, PlayerState>, rel: String, size: Option<u32>) -> CmdResult<Option<String>> {
+    if !rbsync_core::pathmap::is_safe_rel(&rel) {
+        return Ok(None);
+    }
     let size = size.unwrap_or(512).clamp(64, 1024);
     let cache_key = format!("{size}:{rel}");
     if let Some(v) = st.art_cache.lock().unwrap().get(&cache_key) {
         return Ok(v);
     }
     let root = library_root(&app)?;
-    let path = abs(&root, &rel);
-    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let opts = ArtOptions { max_size: size, ..Default::default() };
-    let jpeg = art::find_source(&dir, std::slice::from_ref(&path)).and_then(|src| art::render(&src, opts).ok());
-    let url = jpeg.map(|j| format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(j)));
-    st.art_cache.lock().unwrap().put(cache_key, url.clone());
+    let url = tauri::async_runtime::spawn_blocking(move || -> Option<String> {
+        crate::drive::ensure_art(&app, &rel);
+        let path = abs(&root, &rel);
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let opts = ArtOptions { max_size: size, ..Default::default() };
+        let jpeg = art::find_source(&dir, std::slice::from_ref(&path)).and_then(|src| art::render(&src, opts).ok());
+        let url = jpeg.map(|j| format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(j)));
+        let can_cache_none = !crate::drive::enabled(&app) || path.is_file();
+        if url.is_some() || can_cache_none {
+            let st = app.state::<PlayerState>();
+            st.art_cache.lock().unwrap().put(cache_key, url.clone());
+        }
+        url
+    })
+    .await
+    .map_err(err)?;
     Ok(url)
 }
 
@@ -666,7 +692,7 @@ pub async fn vis_window(app: AppHandle, open: bool, monitor: Option<usize>, full
     #[cfg(mobile)]
     {
         let _ = (monitor, fullscreen);
-        return Err("The pop-out visualizer needs a computer.".into());
+        Err("The pop-out visualizer needs a computer.".into())
     }
     #[cfg(desktop)]
     {

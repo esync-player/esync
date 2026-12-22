@@ -89,10 +89,21 @@ fn rel_under(root_lower: &str, path_lower: &str, path_display: &str) -> Option<S
         return Some(String::new());
     }
     rest.strip_prefix('/')?;
-    // Same length as the lower-case path for nearly every name; fall back
-    // to the lower-case path when it isn't.
-    let shown = path_display.get(path_display.len() - rest.len() + 1..).filter(|s| s.to_lowercase() == rest[1..]);
-    Some(shown.map_or_else(|| rest[1..].to_string(), str::to_string))
+    // Match by '/'-separated segment count instead of byte lengths so Unicode
+    // case-folding length changes (e.g. İ -> i̇) never underflow or mis-slice.
+    let root_segs = if root_lower.is_empty() {
+        0
+    } else {
+        root_lower.trim_matches('/').split('/').filter(|s| !s.is_empty()).count()
+    };
+    let disp_segs: Vec<&str> = path_display.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    if disp_segs.len() > root_segs {
+        let candidate = disp_segs[root_segs..].join("/");
+        if candidate.to_lowercase() == rest[1..] {
+            return Some(candidate);
+        }
+    }
+    Some(rest[1..].to_string())
 }
 
 impl Dropbox {
@@ -112,8 +123,12 @@ impl Dropbox {
                 }
                 let gone = rel.to_lowercase();
                 idx.songs.retain(|r, _| r.to_lowercase() != gone);
+                idx.covers.retain(|dir, (name, _)| {
+                    let full = if dir.is_empty() { name.to_lowercase() } else { format!("{dir}/{name}").to_lowercase() };
+                    full != gone
+                });
                 if in_share {
-                    idx.share_files.retain(|n, _| !gone.ends_with(&n.to_lowercase()));
+                    idx.share_files.retain(|n, _| gone != format!("{share_prefix}{}", n.to_lowercase()));
                 }
             }
             Some("folder") => {
@@ -168,7 +183,7 @@ impl Backend for Dropbox {
         let cursor = self.pages(first, &mut |e| {
             self.file(&mut idx, &root_lower, e, false);
             n += 1;
-            if n % 2000 == 0 {
+            if n.is_multiple_of(2000) {
                 progress(idx.songs.len());
             }
         })?;
@@ -178,6 +193,9 @@ impl Backend for Dropbox {
     }
 
     fn changes(&self, old: &Index) -> Result<Option<Index>, String> {
+        if old.covers.is_empty() && !old.songs.is_empty() {
+            return Ok(None);
+        }
         let Some(cursor) = old.page_token.clone() else { return Ok(None) };
         let Some(root) = old.folders.iter().find(|(_, rel)| rel.is_empty()).map(|(id, _)| id.to_lowercase()) else { return Ok(None) };
         let mut idx = old.clone();
@@ -205,7 +223,7 @@ impl Backend for Dropbox {
         // Header values must be plain ASCII: escape everything else.
         let arg = ascii_json(&arg);
         let r = send(LABEL, &Req { method: "POST", url: &url, headers: &[("Dropbox-API-Arg", &arg)], body: Some(("", &[])), secs: 0, from }, &|f| self.auth(f))?;
-        Ok(Box::new(r.into_reader()))
+        super::reader_from(r, from)
     }
 
     fn upload(&self, folder: &str, name: &str, _existing: Option<&str>, bytes: &[u8]) -> Result<(), String> {
@@ -252,6 +270,8 @@ mod tests {
         assert_eq!(rel_under("/music", "/music", "/Music").as_deref(), Some(""));
         assert_eq!(rel_under("/music", "/musical/x", "/Musical/x"), None);
         assert_eq!(rel_under("", "/a/b", "/A/B").as_deref(), Some("A/B"));
+        assert_eq!(rel_under("/music", "/music/i\u{307}stanbul/a.flac", "/Music/İstanbul/a.flac").as_deref(), Some("İstanbul/a.flac"));
+        assert_eq!(rel_under("/music", "/music/a/i\u{307}b.flac", "/Music/A/İb.flac").as_deref(), Some("A/İb.flac"));
         assert_eq!(ascii_json("é"), "\\u00e9");
     }
 }

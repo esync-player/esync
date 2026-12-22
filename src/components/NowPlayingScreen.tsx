@@ -13,13 +13,14 @@ import QueueMusicIcon from "@mui/icons-material/QueueMusicRounded";
 import BedtimeIcon from "@mui/icons-material/BedtimeOutlined";
 import MusicNoteIcon from "@mui/icons-material/MusicNoteRounded";
 import { api, formatQuality, formatTime, SleepView } from "../api";
-import { usePlayer } from "../player/PlayerContext";
+import { usePlayer, usePlayerClock } from "../player/PlayerContext";
 import StarSlider from "./StarSlider";
 
 const SLEEP_MINUTES = [15, 30, 45, 60, 90];
 
 export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boolean; onClose: () => void; onQueue: () => void }) {
   const player = usePlayer();
+  const clock = usePlayerClock();
   const { status } = player;
   const [seek, setSeek] = useState<number | null>(null);
   const [art, setArt] = useState<string | null>(null);
@@ -51,8 +52,8 @@ export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boo
   if (!status) return null;
   const s = status.settings;
   const stopped = status.state === "stopped" && !status.path;
-  const dur = status.duration_ms ?? track?.duration_ms ?? 0;
-  const pos = seek ?? status.position_ms;
+  const dur = clock.duration_ms ?? track?.duration_ms ?? 0;
+  const pos = seek ?? clock.position_ms;
   const title = track?.title ?? status.podcast?.title ?? status.path?.split(/[\\/]/).pop() ?? "";
   const fmt = status.format;
   const quality = fmt ? formatQuality(status.codec, fmt.bits, fmt.rate) : "";

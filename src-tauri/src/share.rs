@@ -11,7 +11,7 @@ use rbsync_core::library::LibraryDb;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 const SHARE_DIR: &str = ".esync";
 const PC_DB: &str = "pc-library.db";
@@ -26,7 +26,7 @@ struct Seen {
 }
 
 fn seen_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(crate::dirs::data(&app).map_err(err)?.join("phone-share.json"))
+    Ok(crate::dirs::data(app).map_err(err)?.join("phone-share.json"))
 }
 
 fn mtime(p: &Path) -> Option<i64> {
@@ -52,17 +52,24 @@ pub fn share_now(app: &AppHandle) -> CmdResult<()> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         if t != seen.phone_mtime && now - t > 60 {
             // Work on a copy so a half-synced file never locks Drive out.
-            let tmp = crate::dirs::data(&app).map_err(err)?.join("phone-library.tmp.db");
+            let tmp = crate::dirs::data(app).map_err(err)?.join("phone-library.tmp.db");
             std::fs::copy(&phone, &tmp).map_err(err)?;
-            let merged = LibraryDb::open(&tmp).map_err(err).and_then(|p| db.merge_from(&p).map_err(err));
+            let merged = LibraryDb::open(&tmp).map_err(err).and_then(|p| db.merge_from_changed(&p).map_err(err));
             for ext in ["", "-wal", "-shm"] {
                 let _ = std::fs::remove_file(format!("{}{ext}", tmp.display()));
             }
-            let n = merged?;
+            let changed = merged?;
             seen.phone_mtime = t;
-            if n > 0 {
-                eprintln!("[share] brought in {n} changes from the phone");
+            if !changed.is_empty() {
+                eprintln!("[share] brought in {} changes from the phone", changed.len());
                 load_ratings(app, &app.state::<PlayerState>());
+                let mut by_stars: std::collections::HashMap<u8, Vec<String>> = std::collections::HashMap::new();
+                for (rel, stars) in changed {
+                    by_stars.entry(stars).or_default().push(rel);
+                }
+                for (stars, rels) in by_stars {
+                    let _ = app.emit("ratings-changed", serde_json::json!({ "rels": rels, "stars": stars }));
+                }
                 crate::winamp_link::export_if_wanted(app);
             }
         }
@@ -71,11 +78,21 @@ pub fn share_now(app: &AppHandle) -> CmdResult<()> {
     let fp = db.fingerprint().map_err(err)?;
     let out = dir.join(PC_DB);
     if fp != seen.fingerprint || !out.exists() {
-        // Written beside it and then swapped in, so Drive never uploads half a file.
-        let tmp = dir.join(format!("{PC_DB}.new"));
-        let _ = std::fs::remove_file(&tmp);
-        db.snapshot_to(&tmp).map_err(err)?;
-        std::fs::rename(&tmp, &out).map_err(err)?;
+        // Snapshot outside the cloud-watched folder first, then stage and swap in
+        // so cloud clients never upload or lock a half-written SQLite snapshot.
+        let local_tmp = crate::dirs::data(app).map_err(err)?.join("pc-library.out.tmp.db");
+        let _ = std::fs::remove_file(&local_tmp);
+        db.snapshot_to(&local_tmp).map_err(err)?;
+        let staged = dir.join(format!("{PC_DB}.new"));
+        let _ = std::fs::remove_file(&staged);
+        let copy_res = std::fs::copy(&local_tmp, &staged).map_err(err);
+        let _ = std::fs::remove_file(&local_tmp);
+        copy_res?;
+        if let Err(e) = std::fs::rename(&staged, &out) {
+            // Transient Windows file lock by a sync client: fall back to copy.
+            std::fs::copy(&staged, &out).map_err(|_| err(e))?;
+            let _ = std::fs::remove_file(&staged);
+        }
         seen.fingerprint = fp;
     }
     std::fs::write(&sp, serde_json::to_vec(&seen).map_err(err)?).map_err(err)

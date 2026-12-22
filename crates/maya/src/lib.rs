@@ -102,7 +102,7 @@ pub fn frames(tokens: &[i64]) -> Option<Vec<[u32; 7]>> {
         return None;
     }
     let mut out = Vec::with_capacity(n);
-    for f in codes.chunks_exact(7) {
+    for f in codes.as_chunks::<7>().0 {
         let mut fr = [0u32; 7];
         for (k, &c) in f.iter().enumerate() {
             let v = c - k as i64 * CODEBOOK;

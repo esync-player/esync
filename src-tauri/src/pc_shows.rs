@@ -115,7 +115,7 @@ fn list(dir: &Path) -> Vec<(i64, PathBuf)> {
         .flatten()
         .filter_map(|e| made_of(&e.file_name().to_string_lossy()).map(|m| (m, e.path())))
         .collect();
-    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.sort_by_key(|a| std::cmp::Reverse(a.0));
     v
 }
 
@@ -199,7 +199,7 @@ pub fn clip_for(app: &AppHandle, text: &str) -> Option<PathBuf> {
 /// fetch; removes local files no longer wanted.
 pub fn wanted<'a>(app: &AppHandle, remote: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut shows: Vec<(i64, &str)> = remote.filter_map(|n| made_of(n).map(|m| (m, n))).filter(|(m, _)| now() - m <= MAX_AGE_SECS).collect();
-    shows.sort_by(|a, b| b.0.cmp(&a.0));
+    shows.sort_by_key(|a| std::cmp::Reverse(a.0));
     shows.truncate(KEEP);
     let names: Vec<String> = shows.into_iter().map(|(_, n)| n.to_string()).collect();
     if let Ok(dir) = local_dir(app) {

@@ -59,6 +59,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
   private var resumedAt = 0L
   private var foreground = false
   private var started = false
+  @Volatile private var commandAt = 0L
   @Volatile private var alive = true
 
   private val noisy = object : BroadcastReceiver() {
@@ -127,10 +128,12 @@ class PlaybackService : MediaBrowserServiceCompat() {
         override fun onSkipToQueueItem(id: Long) = EsyncNative.send("jumpid", id)
         override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
           val id = mediaId ?: return
-          background { report(EsyncNative.playItem(id)) }
+          commandAt = System.currentTimeMillis()
+          background { if (ensureReady()) report(EsyncNative.playItem(id)) else report("eSync is still starting up. Try again in a moment.") }
         }
         override fun onPlayFromSearch(query: String?, extras: Bundle?) {
-          background { report(EsyncNative.playSearch(query ?: "")) }
+          commandAt = System.currentTimeMillis()
+          background { if (ensureReady()) report(EsyncNative.playSearch(query ?: "")) else report("eSync is still starting up. Try again in a moment.") }
         }
         override fun onSetRating(rating: RatingCompat?) {
           val r = rating ?: return
@@ -199,8 +202,10 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
   /** Play/next/prev may need the service in the foreground first (car, Bluetooth). */
   private fun command(cmd: String) {
+    commandAt = System.currentTimeMillis()
     ensureStarted()
-    EsyncNative.send(cmd)
+    if (EsyncNative.ready()) EsyncNative.send(cmd)
+    else background { if (ensureReady()) EsyncNative.send(cmd) }
   }
 
   private fun report(error: String) {
@@ -219,6 +224,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     started = true
+    commandAt = System.currentTimeMillis()
     if (intent?.action == ACTION_STAR) {
       val stars = if (lastRating >= 5) 0 else 5
       background { EsyncNative.rate(stars) }
@@ -244,6 +250,25 @@ class PlaybackService : MediaBrowserServiceCompat() {
     } catch (e: Exception) { }
   }
 
+  /** Ask MainActivity to warm up the Rust engine headlessly if Android Auto or a media button woke this process cold. */
+  private fun ensureReady(waitMs: Long = 5000L): Boolean {
+    if (EsyncNative.ready()) return true
+    try {
+      startActivity(
+        Intent(this, MainActivity::class.java)
+          .setAction(MainActivity.ACTION_WARM_ENGINE)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+      )
+    } catch (e: Exception) {
+      return false
+    }
+    val deadline = System.currentTimeMillis() + waitMs
+    while (!EsyncNative.ready() && System.currentTimeMillis() < deadline) {
+      try { Thread.sleep(100) } catch (_: InterruptedException) { break }
+    }
+    return EsyncNative.ready()
+  }
+
   // ------------------------------------------------------------ media browser
 
   override fun onGetRoot(clientPackageName: String, clientUid: Int, rootHints: Bundle?): BrowserRoot {
@@ -258,14 +283,14 @@ class PlaybackService : MediaBrowserServiceCompat() {
   override fun onLoadChildren(parentId: String, result: Result<MutableList<MediaBrowserCompat.MediaItem>>) {
     result.detach()
     background {
-      val items = if (!EsyncNative.ready()) notRunning() else toItems(EsyncNative.browse(parentId))
+      val items = if (!ensureReady()) notRunning() else toItems(EsyncNative.browse(parentId))
       result.sendResult(items)
     }
   }
 
   override fun onSearch(query: String, extras: Bundle?, result: Result<MutableList<MediaBrowserCompat.MediaItem>>) {
     result.detach()
-    background { result.sendResult(if (!EsyncNative.ready()) notRunning() else toItems(EsyncNative.search(query))) }
+    background { result.sendResult(if (!ensureReady()) notRunning() else toItems(EsyncNative.search(query))) }
   }
 
   private fun notRunning(): MutableList<MediaBrowserCompat.MediaItem> = mutableListOf(
@@ -373,7 +398,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
     // Nothing playing for 10 minutes (or nothing at all): get out of the way.
     // (Android Auto keeps the browser part going while it's connected.)
     // A long call still gets the music back afterwards.
-    if (started && !playing && !force && !resumeAfterFocus && (state == "stopped" || System.currentTimeMillis() - pausedSince > 10 * 60 * 1000)) {
+    if (started && !playing && !force && !resumeAfterFocus && System.currentTimeMillis() - commandAt > 15_000 && (state == "stopped" || System.currentTimeMillis() - pausedSince > 10 * 60 * 1000)) {
       leaveForeground()
     }
   }

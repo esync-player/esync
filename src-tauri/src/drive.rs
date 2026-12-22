@@ -59,11 +59,11 @@ impl Default for DriveSettings {
 }
 
 fn data_dir(app: &AppHandle) -> CmdResult<PathBuf> {
-    crate::dirs::data(&app).map_err(err)
+    crate::dirs::data(app).map_err(err)
 }
 
 fn settings_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(crate::dirs::config(&app).map_err(err)?.join("drive.json"))
+    Ok(crate::dirs::config(app).map_err(err)?.join("drive.json"))
 }
 
 pub fn load(app: &AppHandle) -> DriveSettings {
@@ -179,24 +179,40 @@ fn start_download(b: Arc<dyn Backend>, path: &Path, e: &Entry) -> std::io::Resul
             let mut buf = vec![0u8; 256 * 1024];
             let mut got = 0u64;
             let mut retries = 0;
+            let reconnect = |got: u64, retries: &mut u64| -> Result<remote::Stream, String> {
+                loop {
+                    if *retries >= 5 {
+                        return Err("Couldn't resume the download after 5 tries.".into());
+                    }
+                    *retries += 1;
+                    std::thread::sleep(Duration::from_secs(*retries));
+                    match b.open(&id, Some(got)) {
+                        Ok(r) => return Ok(r),
+                        Err(e) => dlog(&format!("drive: {name} couldn't pick up again (try {retries}/5): {e}")),
+                    }
+                }
+            };
             loop {
                 let n = match body.read(&mut buf) {
                     Ok(n) => n,
                     // The connection went quiet or dropped (the phone slept,
                     // Wi-Fi changed): carry on from where it got to.
-                    Err(e) if retries < 5 && got < d2.total => {
-                        retries += 1;
+                    Err(e) if retries < 5 && (d2.total == 0 || got < d2.total) => {
                         dlog(&format!("drive: {name} stalled at {} KB ({e}), picking up again", got / 1024));
-                        std::thread::sleep(Duration::from_secs(retries));
-                        match b.open(&id, Some(got)) {
-                            Ok(r) => body = r,
-                            Err(e) => dlog(&format!("drive: {name} couldn't pick up again: {e}")),
-                        }
+                        body = reconnect(got, &mut retries)?;
                         continue;
                     }
                     Err(e) => return Err(format!("The download stopped: {e}")),
                 };
                 if n == 0 {
+                    if d2.total > 0 && got < d2.total {
+                        if retries < 5 {
+                            dlog(&format!("drive: {name} ended early at {} / {} KB, picking up again", got / 1024, d2.total / 1024));
+                            body = reconnect(got, &mut retries)?;
+                            continue;
+                        }
+                        return Err("The download ended before the whole song arrived.".into());
+                    }
                     break;
                 }
                 file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
@@ -204,6 +220,9 @@ fn start_download(b: Arc<dyn Backend>, path: &Path, e: &Entry) -> std::io::Resul
                 let mut st = d2.state.lock().unwrap();
                 st.0 += n as u64;
                 d2.cv.notify_all();
+            }
+            if d2.total > 0 && got != d2.total {
+                return Err("The download ended before the whole song arrived.".into());
             }
             file.flush().map_err(|e| e.to_string())?;
             drop(file);
@@ -400,14 +419,30 @@ pub fn local_rels(app: &AppHandle) -> HashSet<String> {
 }
 
 /// Keep streamed songs within the cache size: the least recently played go first.
+/// Never evicts pinned songs, active downloads, or anything currently playing/queued.
 fn trim_cache(app: &AppHandle) {
     let (Ok(root), s) = (mirror_root(app), load(app)) else { return };
-    let keep = pins(app);
+    let mut keep = pins(app);
+    if let Some(st) = app.try_state::<PlayerState>() {
+        if let Some(p) = st.player().status().path.as_deref() {
+            if let Some(rel) = rel_of(&root, p) {
+                keep.insert(rel);
+            }
+        }
+        for e in st.player().queue().0 {
+            if let Some(rel) = rel_of(&root, &e.path) {
+                keep.insert(rel);
+            }
+        }
+    }
+    let active_paths: HashSet<String> = ACTIVE.lock().unwrap().as_ref().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+    let keep_lower: HashSet<String> = keep.iter().map(|r| r.to_lowercase()).collect();
     let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = walkdir::WalkDir::new(&root)
         .into_iter()
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file())
-        .filter(|e| rel_of(&root, &e.path().to_string_lossy()).is_some_and(|r| !keep.contains(&r) && rbsync_core::scan::is_audio(&r)))
+        .filter(|e| !active_paths.contains(e.path().to_string_lossy().as_ref()))
+        .filter(|e| rel_of(&root, &e.path().to_string_lossy()).is_some_and(|r| !keep_lower.contains(&r.to_lowercase()) && rbsync_core::scan::is_audio(&r)))
         .filter_map(|e| e.metadata().ok().map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path().to_path_buf())))
         .collect();
     let limit = s.cache_gb as u64 * 1_000_000_000;
@@ -421,6 +456,39 @@ fn trim_cache(app: &AppHandle) {
             used = used.saturating_sub(len);
         }
     }
+}
+
+/// Download a cloud folder's cover image into the local mirror cache if present
+/// in the cloud index and not yet on disk. Best-effort and never panics.
+pub fn ensure_art(app: &AppHandle, rel: &str) {
+    if !enabled(app) || !rbsync_core::pathmap::is_safe_rel(rel) {
+        return;
+    }
+    let Ok(root) = mirror_root(app) else { return };
+    let folder = rel.rsplit_once('/').map_or("", |(d, _)| d);
+    let idx = index(app);
+    let candidate = idx.covers.get(folder).map(|(name, e)| (folder, name, e)).or_else(|| {
+        if rbsync_core::art::is_disc_folder_name(folder) {
+            let parent = folder.rsplit_once('/').map_or("", |(d, _)| d);
+            idx.covers.get(parent).map(|(name, e)| (parent, name, e))
+        } else {
+            None
+        }
+    });
+    let Some((cover_dir, name, entry)) = candidate else { return };
+    if entry.size > 20_000_000 {
+        return;
+    }
+    let target_rel = if cover_dir.is_empty() { name.clone() } else { format!("{cover_dir}/{name}") };
+    if !rbsync_core::pathmap::is_safe_rel(&target_rel) {
+        return;
+    }
+    let dst = abs(&root, &target_rel);
+    if dst.is_file() {
+        return;
+    }
+    let b = remote::backend(app);
+    let _ = download_to(&*b, &entry.id, &dst);
 }
 
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
@@ -441,8 +509,7 @@ fn download_pinned(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let mut last_err = None;
-        loop {
-            let (Ok(root), idx, want) = (mirror_root(&app), index(&app), pins(&app)) else { break };
+        while let (Ok(root), idx, want) = (mirror_root(&app), index(&app), pins(&app)) {
             let todo: Vec<String> = want.iter().filter(|r| !abs(&root, r).is_file() && idx.songs.contains_key(*r)).cloned().collect();
             let total = want.len();
             let _ = app.emit("drive-progress", DownloadProgress { done: total - todo.len(), total, error: last_err.clone() });
@@ -613,8 +680,17 @@ fn sync_locked(app: &AppHandle) -> CmdResult<()> {
         let tmp = tmp_file(app, PC_DB)?;
         download_to(&*b, &e.id, &tmp)?;
         let pc = LibraryDb::open(&tmp).map_err(err)?;
-        db.merge_from(&pc).map_err(err)?;
+        let changed = db.merge_from_changed(&pc).map_err(err)?;
         pc_tracks.extend(pc.load().map_err(err)?.into_iter().map(|t| (t.rel.to_lowercase(), t)));
+        if !changed.is_empty() {
+            let mut by_stars: HashMap<u8, Vec<String>> = HashMap::new();
+            for (rel, stars) in changed {
+                by_stars.entry(stars).or_default().push(rel);
+            }
+            for (stars, rels) in by_stars {
+                let _ = app.emit("ratings-changed", serde_json::json!({ "rels": rels, "stars": stars }));
+            }
+        }
         drop(pc);
         for ext in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(PathBuf::from(format!("{}{ext}", tmp.display())));

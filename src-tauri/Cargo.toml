@@ -15,7 +15,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 rbsync_core = { path = "../crates/core" }
 rbsync_player = { path = "../crates/player" }
-rbsync_maya = { path = "../crates/maya" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
@@ -49,6 +48,7 @@ keyring = { version = "3", features = ["apple-native"] }
 
 # OS-wide media keys and Now Playing (Windows SMTC, macOS Now Playing, Linux MPRIS).
 [target.'cfg(not(target_os = "android"))'.dependencies]
+rbsync_maya = { path = "../crates/maya" }
 # Reading audio CDs (Windows, Mac, Linux; not on the phone).
 cd-da-reader = "1"
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }

@@ -150,25 +150,119 @@ fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// Ensure every parent folder segment of `to` has the exact capitalization
+/// requested when renaming a file in-place on a case-insensitive filesystem.
+fn ensure_parent_case(root: &Path, from: &str, to: &str) -> Result<()> {
+    let fc: Vec<&str> = from.split('/').collect();
+    let tc: Vec<&str> = to.split('/').collect();
+    let mut dir = root.to_path_buf();
+    for (i, want) in tc.iter().enumerate().take(tc.len().saturating_sub(1)) {
+        let candidate = dir.join(want);
+        if dir.is_dir() {
+            let names: Vec<String> = std::fs::read_dir(&dir)?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            if names.iter().any(|n| n == want) {
+                dir.push(want);
+                continue;
+            }
+            // Only true on a case-insensitive filesystem (NTFS/APFS/FAT32) when
+            // the same directory already exists under different casing.
+            if candidate.is_dir() && fc.get(i).is_some_and(|f| f.eq_ignore_ascii_case(want) || f.to_lowercase() == want.to_lowercase()) {
+                if let Some(actual) = names.into_iter().find(|n| n.to_lowercase() == want.to_lowercase()) {
+                    let tmp = dir.join(format!(".~rbsync-dir-{actual}"));
+                    std::fs::rename(dir.join(&actual), &tmp)?;
+                    std::fs::rename(&tmp, &candidate)?;
+                    dir.push(want);
+                    continue;
+                }
+            }
+        }
+        std::fs::create_dir_all(&candidate)?;
+        dir.push(want);
+    }
+    Ok(())
+}
+
 /// Move one file, never over another. A case-only rename goes through a
 /// temporary name, which Windows needs.
 fn move_file(root: &Path, from: &str, to: &str) -> Result<()> {
+    ensure_parent_case(root, from, to)?;
     let (src, dst) = (abs(root, from), abs(root, to));
-    if let Some(p) = dst.parent() {
-        std::fs::create_dir_all(p)?;
-    }
     let case_only = from.to_lowercase() == to.to_lowercase();
     if dst.exists() && !case_only {
         return Err(Error::Other(format!("{to} already exists")));
     }
     if case_only {
-        let tmp = src.with_file_name(format!(".~rbsync-move-{}", src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-        std::fs::rename(&src, &tmp)?;
-        std::fs::rename(&tmp, &dst)?;
+        let fname = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if src != dst || fname != dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() {
+            let tmp = src.with_file_name(format!(".~rbsync-move-{fname}"));
+            std::fs::rename(&src, &tmp)?;
+            std::fs::rename(&tmp, &dst)?;
+        }
     } else {
         std::fs::rename(&src, &dst)?;
     }
     Ok(())
+}
+
+/// Execute `moves` safely by ordering chains first and breaking swap cycles
+/// through temporary sibling files. Returns `(succeeded, skipped)`.
+fn run_ordered_moves(root: &Path, moves: Vec<Move>) -> (Vec<Move>, Vec<(String, String)>) {
+    let (ordered, cycles) = crate::standard::order_moves(moves);
+    let mut moved = Vec::new();
+    let mut skipped = Vec::new();
+    for m in ordered {
+        match move_file(root, &m.from, &m.to) {
+            Ok(()) => moved.push(m),
+            Err(e) => skipped.push((m.from, e.to_string())),
+        }
+    }
+    if !cycles.is_empty() {
+        let cycle_froms: HashSet<String> = cycles.iter().map(|m| m.from.to_lowercase()).collect();
+        let blocked: Option<String> = cycles
+            .iter()
+            .find(|m| !cycle_froms.contains(&m.to.to_lowercase()) && abs(root, &m.to).exists())
+            .map(|m| m.to.clone());
+        if let Some(bad_to) = blocked {
+            for m in cycles {
+                skipped.push((m.from, format!("{bad_to} already exists")));
+            }
+        } else {
+            let mut parked: Vec<(Move, std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+            let mut park_err = None;
+            for (idx, m) in cycles.iter().enumerate() {
+                let src = abs(root, &m.from);
+                let fname = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let tmp = src.with_file_name(format!(".~rbsync-swap-{idx}-{fname}"));
+                match std::fs::rename(&src, &tmp) {
+                    Ok(()) => parked.push((m.clone(), src, tmp)),
+                    Err(e) => {
+                        park_err = Some((m.from.clone(), e.to_string()));
+                        break;
+                    }
+                }
+            }
+            if let Some((failed_from, msg)) = park_err {
+                for (_, src, tmp) in parked.into_iter().rev() {
+                    let _ = std::fs::rename(&tmp, &src);
+                }
+                for m in cycles {
+                    let why = if m.from == failed_from { msg.clone() } else { "stopped because another swap step failed".into() };
+                    skipped.push((m.from, why));
+                }
+            } else {
+                for (m, _, tmp) in parked {
+                    let dst = abs(root, &m.to);
+                    if let Err(e) = ensure_parent_case(root, &m.from, &m.to).and_then(|()| Ok(std::fs::rename(&tmp, &dst)?)) {
+                        let _ = std::fs::rename(&tmp, abs(root, &m.from));
+                        skipped.push((m.from, e.to_string()));
+                    } else {
+                        moved.push(m);
+                    }
+                }
+            }
+        }
+    }
+    (moved, skipped)
 }
 
 fn is_audio(rel: &str) -> bool {
@@ -181,21 +275,18 @@ fn is_audio(rel: &str) -> bool {
 pub fn apply(conn: &mut Connection, root: &Path, index: &[Track], moves: &[Move], label: &str) -> Result<MoveReport> {
     let by_rel: HashMap<&str, &Track> = index.iter().map(|t| (t.rel.as_str(), t)).collect();
     let mut report = MoveReport::default();
-    let mut done: Vec<Move> = Vec::new();
+    let mut valid = Vec::new();
     for m in moves {
         let ok = by_rel.get(m.from.as_str()).is_some_and(|t| stamp(&abs(root, &m.from)) == Some((t.size, t.mtime)));
         if !ok {
             report.skipped.push((m.from.clone(), "changed or moved since the last scan; rescan first".into()));
             continue;
         }
-        match move_file(root, &m.from, &m.to) {
-            Ok(()) => {
-                done.push(m.clone());
-                report.moved.push(m.clone());
-            }
-            Err(e) => report.skipped.push((m.from.clone(), e.to_string())),
-        }
+        valid.push(m.clone());
     }
+    let (mut done, skipped) = run_ordered_moves(root, valid);
+    report.moved = done.clone();
+    report.skipped.extend(skipped);
     // Folders that lost all their songs, and where those songs went.
     let mut dest_of: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     for m in &report.moved {
@@ -273,20 +364,21 @@ pub fn undo(conn: &mut Connection, root: &Path, batch: i64) -> Result<MoveReport
     let moves: Vec<Move> = st.query_map([batch], |r| Ok(Move { from: r.get(0)?, to: r.get(1)? }))?.filter_map(|r| r.ok()).collect();
     drop(st);
     let mut report = MoveReport::default();
-    let mut emptied: HashSet<String> = HashSet::new();
+    let mut reversed = Vec::new();
     for m in &moves {
         if !abs(root, &m.to).exists() {
             report.skipped.push((m.to.clone(), "isn't there any more".into()));
             continue;
         }
-        match move_file(root, &m.to, &m.from) {
-            Ok(()) => {
-                emptied.insert(parent(&m.to).to_string());
-                if is_audio(&m.from) {
-                    report.moved.push(Move { from: m.to.clone(), to: m.from.clone() });
-                }
-            }
-            Err(e) => report.skipped.push((m.to.clone(), e.to_string())),
+        reversed.push(Move { from: m.to.clone(), to: m.from.clone() });
+    }
+    let (done, skipped) = run_ordered_moves(root, reversed);
+    report.skipped.extend(skipped);
+    let mut emptied: HashSet<String> = HashSet::new();
+    for m in done {
+        emptied.insert(parent(&m.from).to_string());
+        if is_audio(&m.to) {
+            report.moved.push(m);
         }
     }
     for dir in emptied {
@@ -465,5 +557,46 @@ mod tests {
         assert_eq!(g[0].songs, ["A/Al/01 S.flac", "A/Al/01 S.mp3"]);
         assert!(g[0].same_album);
         assert_eq!(plan_set_aside(&["A/x.mp3".into()], "2026-12-01")[0].to, ".rbsync-removed/2026-12-01/A/x.mp3");
+    }
+
+    #[test]
+    fn chained_shifts_and_swaps_apply_and_undo() {
+        let lib = tempfile::tempdir().unwrap();
+        let dbd = tempfile::tempdir().unwrap();
+        let root = lib.path();
+        std::fs::create_dir_all(root.join("Artist/Album")).unwrap();
+        std::fs::write(root.join("Artist/Album/01.flac"), b"one").unwrap();
+        std::fs::write(root.join("Artist/Album/02.flac"), b"two").unwrap();
+        let mut db = LibraryDb::open(&dbd.path().join("l.db")).unwrap();
+        let (tracks, _) = db.refresh(root, &|_, _| {}).unwrap();
+
+        // Shift chain: 01 -> 02, 02 -> 03.
+        let shift = vec![
+            Move { from: "Artist/Album/01.flac".into(), to: "Artist/Album/02.flac".into() },
+            Move { from: "Artist/Album/02.flac".into(), to: "Artist/Album/03.flac".into() },
+        ];
+        let r = apply(db.conn_mut(), root, &tracks, &shift, "shift").unwrap();
+        assert_eq!(r.moved.len(), 2, "{:?}", r.skipped);
+        assert_eq!(std::fs::read(root.join("Artist/Album/02.flac")).unwrap(), b"one");
+        assert_eq!(std::fs::read(root.join("Artist/Album/03.flac")).unwrap(), b"two");
+        let u = undo(db.conn_mut(), root, r.batch.unwrap()).unwrap();
+        assert_eq!(u.moved.len(), 2, "{:?}", u.skipped);
+        assert_eq!(std::fs::read(root.join("Artist/Album/01.flac")).unwrap(), b"one");
+        assert_eq!(std::fs::read(root.join("Artist/Album/02.flac")).unwrap(), b"two");
+
+        // Swap cycle: 01 <-> 02.
+        let (tracks, _) = db.refresh(root, &|_, _| {}).unwrap();
+        let swap = vec![
+            Move { from: "Artist/Album/01.flac".into(), to: "Artist/Album/02.flac".into() },
+            Move { from: "Artist/Album/02.flac".into(), to: "Artist/Album/01.flac".into() },
+        ];
+        let r = apply(db.conn_mut(), root, &tracks, &swap, "swap").unwrap();
+        assert_eq!(r.moved.len(), 2, "{:?}", r.skipped);
+        assert_eq!(std::fs::read(root.join("Artist/Album/01.flac")).unwrap(), b"two");
+        assert_eq!(std::fs::read(root.join("Artist/Album/02.flac")).unwrap(), b"one");
+        let u = undo(db.conn_mut(), root, r.batch.unwrap()).unwrap();
+        assert_eq!(u.moved.len(), 2, "{:?}", u.skipped);
+        assert_eq!(std::fs::read(root.join("Artist/Album/01.flac")).unwrap(), b"one");
+        assert_eq!(std::fs::read(root.join("Artist/Album/02.flac")).unwrap(), b"two");
     }
 }

@@ -1156,8 +1156,8 @@ impl Builder<'_, '_> {
             Kind::AlbumRun => {
                 // An album by an artist you like, three tracks in a row.
                 let mut albums: HashMap<(String, String), Vec<usize>> = HashMap::new();
-                for i in 0..p.songs.len() {
-                    let t = p.songs[i].track;
+                for (i, s) in p.songs.iter().enumerate() {
+                    let t = s.track;
                     if t.album.trim().is_empty() || t.track.is_none() {
                         continue;
                     }
@@ -1194,8 +1194,8 @@ impl Builder<'_, '_> {
             Kind::Year | Kind::Decade => {
                 let bucket = |y: u32| if kind == Kind::Year { y } else { y / 10 * 10 };
                 let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
-                for i in 0..p.songs.len() {
-                    if let Some(y) = p.songs[i].track.year.filter(|y| (1900..=2100).contains(y)) {
+                for (i, s) in p.songs.iter().enumerate() {
+                    if let Some(y) = s.track.year.filter(|y| (1900..=2100).contains(y)) {
                         if self.open(i, false) {
                             groups.entry(bucket(y)).or_default().push(i);
                         }
@@ -1227,8 +1227,8 @@ impl Builder<'_, '_> {
             }
             Kind::Genre => {
                 let mut groups: HashMap<String, (String, Vec<usize>)> = HashMap::new();
-                for i in 0..p.songs.len() {
-                    let g = p.songs[i].track.genre.trim();
+                for (i, s) in p.songs.iter().enumerate() {
+                    let g = s.track.genre.trim();
                     let k = fold(g);
                     if k.is_empty() || ["other", "unknown", "misc", "genre"].contains(&k.as_str()) || !self.open(i, false) {
                         continue;
@@ -1374,8 +1374,8 @@ impl Builder<'_, '_> {
             Kind::Scene => {
                 // One genre within three years, by different artists.
                 let mut groups: HashMap<(String, u32), (String, Vec<usize>)> = HashMap::new();
-                for i in 0..p.songs.len() {
-                    let t = p.songs[i].track;
+                for (i, s) in p.songs.iter().enumerate() {
+                    let t = s.track;
                     let k = fold(t.genre.trim());
                     let Some(y) = t.year.filter(|y| (1900..=2100).contains(y)) else { continue };
                     if k.is_empty() || ["other", "unknown", "misc", "genre"].contains(&k.as_str()) || !self.open(i, false) {
@@ -1706,8 +1706,8 @@ impl Builder<'_, '_> {
             Kind::SameSong => {
                 // The same song title by different artists, oldest first.
                 let mut by_title: HashMap<String, (String, Vec<usize>)> = HashMap::new();
-                for i in 0..p.songs.len() {
-                    let t = p.songs[i].track;
+                for (i, s) in p.songs.iter().enumerate() {
+                    let t = s.track;
                     let key = title_key(&t.title);
                     if key.split(' ').count() < 3 || !self.open(i, true) {
                         continue;

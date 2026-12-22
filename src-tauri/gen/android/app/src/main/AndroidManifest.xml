@@ -50,6 +50,11 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="dev.rbsync.app" android:host="oauth" />
             </intent-filter>
+            <!-- Voice search ("play ... on eSync"). -->
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <!-- The star slider from the lock screen and the notification. -->

@@ -335,7 +335,7 @@ pub fn list_backups(root: &Path) -> Vec<Backup> {
                 .collect()
         })
         .unwrap_or_default();
-    out.sort_by(|a, b| b.created.cmp(&a.created));
+    out.sort_by_key(|a| std::cmp::Reverse(a.created));
     out
 }
 
@@ -379,7 +379,7 @@ pub fn installed(root: &Path) -> Result<Installed> {
             "Database \"Load to RAM\" is on. With a library this size it can crash playback (\"OOM\") and make the iPod show \"No Media\" over USB. Use Apply large-library settings to turn it off.".into()
         });
     }
-    let apple_id = build.as_ref().map_or(true, |b| b.id == "stock");
+    let apple_id = build.as_ref().is_none_or(|b| b.id == "stock");
     if apple_id && cfg.get("usb hid") != Some("off") {
         warnings.push(
             "USB HID is on and this build uses Apple's USB ID, so Windows may load Apple's driver and show no drive (Code 10). Turn off Settings › General Settings › System › USB HID on the iPod, or install your custom build."

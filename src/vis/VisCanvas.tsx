@@ -22,23 +22,41 @@ export interface VisPresetInfo {
 }
 
 let presetCache: Record<string, object> | null = null;
+let primaryPresetCache: Record<string, object> | null = null;
+let extraPresetPromise: Promise<Record<string, object>> | null = null;
+
+function extractPresets(m: unknown): Record<string, object> {
+  const pack = (m as { default?: { getPresets(): Record<string, object> } }).default ?? (m as { getPresets(): Record<string, object> });
+  return pack.getPresets();
+}
+
+async function loadPrimaryPresets(): Promise<Record<string, object>> {
+  if (primaryPresetCache) return primaryPresetCache;
+  primaryPresetCache = extractPresets(await import("butterchurn-presets"));
+  return primaryPresetCache;
+}
+
+function loadExtraPresets(): Promise<Record<string, object>> {
+  if (!extraPresetPromise) {
+    extraPresetPromise = Promise.all([
+      import("butterchurn-presets/lib/butterchurnPresetsExtra.min.js"),
+      import("butterchurn-presets/lib/butterchurnPresetsExtra2.min.js"),
+      import("butterchurn-presets/lib/butterchurnPresetsMD1.min.js"),
+    ]).then((packs) => {
+      const extra: Record<string, object> = {};
+      for (const m of packs) Object.assign(extra, extractPresets(m));
+      return extra;
+    });
+  }
+  return extraPresetPromise;
+}
 
 /** Every preset pack butterchurn ships (about 450 presets). */
 export async function loadPresets(): Promise<Record<string, object>> {
   if (presetCache) return presetCache;
-  const packs = await Promise.all([
-    import("butterchurn-presets"),
-    import("butterchurn-presets/lib/butterchurnPresetsExtra.min.js"),
-    import("butterchurn-presets/lib/butterchurnPresetsExtra2.min.js"),
-    import("butterchurn-presets/lib/butterchurnPresetsMD1.min.js"),
-  ]);
-  const all: Record<string, object> = {};
-  for (const m of packs) {
-    const pack = (m as { default?: { getPresets(): Record<string, object> } }).default ?? (m as unknown as { getPresets(): Record<string, object> });
-    Object.assign(all, pack.getPresets());
-  }
-  presetCache = all;
-  return all;
+  const [primary, extra] = await Promise.all([loadPrimaryPresets(), loadExtraPresets()]);
+  presetCache = { ...primary, ...extra };
+  return presetCache;
 }
 
 export interface VisCanvasProps {
@@ -101,9 +119,10 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
     const cleanup: (() => void)[] = [];
 
     (async () => {
-      const [{ default: butterchurn }, presets] = await Promise.all([import("butterchurn"), loadPresets()]);
+      const [{ default: butterchurn }, primary] = await Promise.all([import("butterchurn"), loadPrimaryPresets()]);
       if (!alive || !canvas.current || !box.current) return;
-      const names = Object.keys(presets).sort((a, b) => a.localeCompare(b));
+      const presets: Record<string, object> = { ...primary };
+      let names = Object.keys(presets).sort((a, b) => a.localeCompare(b));
       const el = canvas.current;
       let scale = live.current.power === "low" ? 1 : loadVisPrefs().renderScale;
       const size = () => {
@@ -119,13 +138,21 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       let { w, h } = size();
       el.width = w;
       el.height = h;
-      let viz;
+      let viz: ReturnType<typeof butterchurn.createVisualizer>;
       try {
         viz = butterchurn.createVisualizer(ctx, el, { width: w, height: h, pixelRatio: 1, textureRatio: 1 });
       } catch (e) {
         setFailed(`The visualizer couldn't start: ${e}`);
         return;
       }
+      const L = new Uint8Array(1024);
+      const R = new Uint8Array(1024);
+      const M = new Uint8Array(1024);
+      const renderStatic = () => {
+        if (!alive) return;
+        viz.render({ audioLevels: { timeByteArray: M, timeByteArrayL: L, timeByteArrayR: R } });
+        live.current.onFrame?.(el, live.current.label);
+      };
       const resize = () => {
         scale = live.current.power === "low" ? 1 : loadVisPrefs().renderScale;
         const next = size();
@@ -134,6 +161,7 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         el.width = w;
         el.height = h;
         viz.setRendererSize(w, h);
+        if (live.current.paused) renderStatic();
       };
       live.current.resize = resize;
       const ro = new ResizeObserver(resize);
@@ -179,6 +207,7 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
           setLabel(null);
           live.current.label = null;
         }, 4000);
+        if (live.current.paused) renderStatic();
         if (!following) announce();
       };
       const random = (blend: number) => {
@@ -191,6 +220,17 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       const last = loadVisPrefs().lastPreset;
       if (last && last in presets) select(last, 0, false);
       else random(0);
+
+      // Load the remaining preset packs in the background so startup stays snappy.
+      loadExtraPresets()
+        .then((extra) => {
+          if (!alive) return;
+          Object.assign(presets, extra);
+          presetCache = { ...presets };
+          names = Object.keys(presets).sort((a, b) => a.localeCompare(b));
+          if (!following) announce();
+        })
+        .catch(() => {});
 
       unlisten.push(
         listen<VisControl>("vis-control", (e) => {
@@ -227,9 +267,6 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       );
 
       // Render loop: one audio request in flight at a time.
-      const L = new Uint8Array(1024);
-      const R = new Uint8Array(1024);
-      const M = new Uint8Array(1024);
       let pending = false;
       const fetchAudio = () => {
         if (pending) return;
@@ -277,7 +314,14 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         } else raf = requestAnimationFrame(frame);
       };
       next();
-      cleanup.push(() => ro.disconnect(), () => { live.current.resize = null; });
+      cleanup.push(
+        () => ro.disconnect(),
+        () => { live.current.resize = null; },
+        () => {
+          const gl = el.getContext("webgl2") ?? el.getContext("webgl");
+          gl?.getExtension("WEBGL_lose_context")?.loseContext();
+        },
+      );
     })().catch((e) => setFailed(String(e)));
 
     return () => {

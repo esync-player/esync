@@ -187,7 +187,7 @@ pub fn bundled_firmware_dir(app: &AppHandle) -> Option<PathBuf> {
 
 /// Where firmware packages from GitHub are kept.
 pub fn firmware_dir(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(crate::dirs::data(&app).map_err(err)?.join("firmware-builds"))
+    Ok(crate::dirs::data(app).map_err(err)?.join("firmware-builds"))
 }
 
 #[derive(Deserialize)]

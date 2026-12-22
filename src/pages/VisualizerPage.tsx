@@ -121,7 +121,7 @@ export default function VisualizerPage({ notify, backdrop = false }: { notify: N
             Showing in its own window. Double-click it for fullscreen; arrow keys change presets.
           </Typography>
         ) : backdrop ? null : (
-          <VisCanvas />
+          <VisCanvas paused={player.status?.state !== "playing"} />
         )}
       </Box>
 

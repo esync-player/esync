@@ -16,6 +16,7 @@ object EsyncNative {
   @JvmStatic private external fun nativeStatus(): String
   @JvmStatic private external fun nativeCommand(cmd: String, arg: Long): String
   @JvmStatic private external fun nativeArt(rel: String): String
+  @JvmStatic private external fun nativeArtBytes(rel: String): ByteArray?
   @JvmStatic private external fun nativeSetDriveToken(token: String, secs: Long)
   @JvmStatic private external fun nativeOauthRedirect(url: String)
   @JvmStatic private external fun nativeWaitChange(seen: Long, timeoutMs: Long): Long
@@ -86,8 +87,7 @@ object EsyncNative {
   fun cover(rel: String): ByteArray? {
     if (!loaded || rel.isEmpty()) return null
     return try {
-      val b = nativeArt(rel)
-      if (b.isEmpty()) null else android.util.Base64.decode(b, android.util.Base64.DEFAULT)
+      nativeArtBytes(rel)?.takeIf { it.isNotEmpty() }
     } catch (e: Throwable) { null }
   }
 }

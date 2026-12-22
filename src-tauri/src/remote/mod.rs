@@ -81,6 +81,9 @@ pub struct Entry {
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Index {
     pub songs: BTreeMap<String, Entry>,
+    /// Folder cover images: folder relative path (`""` = top) -> `(file name, entry)`.
+    #[serde(default)]
+    pub covers: BTreeMap<String, (String, Entry)>,
     /// The `.esync` folder, and the files in it by name.
     pub share_id: Option<String>,
     pub share_files: BTreeMap<String, Entry>,
@@ -97,7 +100,7 @@ pub struct Index {
 }
 
 impl Index {
-    /// File it under its place in the library (songs, or the `.esync` files).
+    /// File it under its place in the library (songs, covers, or the `.esync` files).
     pub fn add(&mut self, parent_rel: Option<&str>, parent_is_share: bool, it: &Item) {
         let e = Entry { id: it.id.clone(), size: it.size, mtime: it.mtime };
         if parent_is_share {
@@ -107,9 +110,20 @@ impl Index {
             return;
         }
         let Some(parent) = parent_rel else { return };
-        if !it.folder && rbsync_core::scan::is_audio(&it.name) {
+        if it.folder {
+            return;
+        }
+        if rbsync_core::scan::is_audio(&it.name) {
             let rel = if parent.is_empty() { it.name.clone() } else { format!("{parent}/{}", it.name) };
             self.songs.insert(rel, e);
+        } else if let Some(pri) = rbsync_core::art::folder_art_priority(&it.name) {
+            let replace = self
+                .covers
+                .get(parent)
+                .is_none_or(|(cur_name, _)| pri < rbsync_core::art::folder_art_priority(cur_name).unwrap_or(usize::MAX));
+            if replace {
+                self.covers.insert(parent.to_string(), (it.name.clone(), e));
+            }
         }
     }
 }
@@ -401,6 +415,22 @@ pub fn send(label: &str, r: &Req, auth: &dyn Fn(bool) -> Result<Auth, String>) -
     Err(format!("{label} is too busy right now. Try again in a minute."))
 }
 
+/// Read from byte `from` of an HTTP response, skipping the prefix if the server
+/// ignored the `Range` header and answered with `200 OK`.
+pub fn reader_from(r: ureq::Response, from: Option<u64>) -> Result<Stream, String> {
+    if let Some(n) = from.filter(|&n| n > 0) {
+        if r.status() == 200 {
+            let mut rd = r.into_reader();
+            let skipped = std::io::copy(&mut std::io::Read::take(&mut rd, n), &mut std::io::sink()).map_err(|e| e.to_string())?;
+            if skipped < n {
+                return Err("The server ended the stream before the requested position.".into());
+            }
+            return Ok(Box::new(rd));
+        }
+    }
+    Ok(Box::new(r.into_reader()))
+}
+
 /// Percent-encode for a URL's query or path piece.
 pub fn enc(s: &str) -> String {
     let mut out = String::new();
@@ -436,22 +466,25 @@ pub fn now() -> i64 {
 }
 
 /// An access token from a long-lived sign-in (Dropbox, OneDrive), kept
-/// until shortly before it runs out.
+/// until shortly before it runs out. Tracks fetch time so concurrent workers
+/// hitting 401 together trigger only one refresh.
 #[derive(Default)]
-pub struct TokenCache(Mutex<Option<(String, std::time::Instant)>>);
+pub struct TokenCache(Mutex<Option<(String, std::time::Instant, std::time::Instant)>>);
 
 impl TokenCache {
     pub fn get(&self, fresh: bool, refresh: impl FnOnce() -> Result<(String, u64), String>) -> Result<String, String> {
+        let asked = std::time::Instant::now();
         let mut g = self.0.lock().unwrap();
-        if !fresh {
-            if let Some((t, until)) = g.as_ref() {
-                if *until > std::time::Instant::now() {
-                    return Ok(t.clone());
-                }
+        if let Some((t, fetched_at, until)) = g.as_ref() {
+            if *until > std::time::Instant::now()
+                && (!fresh || *fetched_at >= asked || fetched_at.elapsed() < Duration::from_secs(3))
+            {
+                return Ok(t.clone());
             }
         }
         let (t, secs) = refresh()?;
-        *g = Some((t.clone(), std::time::Instant::now() + Duration::from_secs(secs.saturating_sub(300).max(60))));
+        let now = std::time::Instant::now();
+        *g = Some((t.clone(), now, now + Duration::from_secs(secs.saturating_sub(300).max(60))));
         Ok(t)
     }
 }

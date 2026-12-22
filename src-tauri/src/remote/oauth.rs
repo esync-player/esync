@@ -136,13 +136,22 @@ fn query(url: &str) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
+/// Decode percent-encoded URI path segments without converting `+` to a space.
+pub fn percent_decode(s: &str) -> String {
+    decode_inner(s, false)
+}
+
 pub fn decode(s: &str) -> String {
+    decode_inner(s, true)
+}
+
+fn decode_inner(s: &str, plus_as_space: bool) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            b'+' => out.push(b' '),
+            b'+' if plus_as_space => out.push(b' '),
             b'%' if i + 2 < b.len() => {
                 match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
                     Ok(v) => {

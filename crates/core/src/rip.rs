@@ -2041,12 +2041,10 @@ mod tests {
             .collect();
         songs.push(tr(&format!("{O}/01 - How Do You Do.flac"), "How Do You Do", "Shakira", "Oral Fixation, Vol. 2", 1, 1000, 226));
         // Track 1 never matched the database; track 2 is fine.
-        let log = format!(
-            "eSync 1.0 CD ripper\n\neSync extraction logfile from x\n\nShakira / Oral Fixation, Vol. 2\n\n\
+        let log = "eSync 1.0 CD ripper\n\neSync extraction logfile from x\n\nShakira / Oral Fixation, Vol. 2\n\n\
              Track  1\n     Filename 1 - Shakira - How Do You Do.flac\n     Suspicious position 0:00:00 (whole track): never matched\n     Copy CRC 0000000A\n\n\
-             Track  2\n     Filename 2 - Shakira - Don't Bother.flac\n     Test CRC 0000000B\n     Copy CRC 0000000B\n\nThere were errors\n\nEnd of status report\n"
-        );
-        let v = FolderView { folder: O.into(), songs, logs: vec![("x.log".into(), riplog::parse(&log))], ..Default::default() };
+             Track  2\n     Filename 2 - Shakira - Don't Bother.flac\n     Test CRC 0000000B\n     Copy CRC 0000000B\n\nThere were errors\n\nEnd of status report\n";
+        let v = FolderView { folder: O.into(), songs, logs: vec![("x.log".into(), riplog::parse(log))], ..Default::default() };
         let p = plan(&v);
         assert!(p.blockers.is_empty(), "{:?}", p.blockers);
         let order: Vec<&str> = p.songs.iter().map(|s| s.rel.as_str()).collect();

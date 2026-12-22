@@ -108,7 +108,7 @@ impl Backend for OneDrive {
             if e.get("deleted").is_none_or(Value::is_null) {
                 let parent = e["parentReference"]["id"].as_str().unwrap_or_default().to_string();
                 all.push((parent, item(e)));
-                if all.len() % 5000 == 0 {
+                if all.len().is_multiple_of(5000) {
                     progress(all.len());
                 }
             }
@@ -192,6 +192,7 @@ impl Backend for OneDrive {
             if let Some(rel) = by_id.get(&it.id) {
                 idx.songs.remove(rel);
             }
+            idx.covers.retain(|_, (_, e)| e.id != it.id);
             idx.share_files.retain(|_, e| e.id != it.id);
             if gone {
                 return;
@@ -208,7 +209,7 @@ impl Backend for OneDrive {
             Err(e) if e.contains("(410)") => return Ok(None),
             Err(e) => return Err(e),
         };
-        if full {
+        if full || (old.covers.is_empty() && !old.songs.is_empty()) {
             return Ok(None);
         }
         idx.page_token = delta.or(Some(old.page_token.clone().unwrap_or_default()));
@@ -220,7 +221,7 @@ impl Backend for OneDrive {
         // no sign-in; the sign-in isn't sent on to it.
         let url = format!("{API}/me/drive/items/{}/content", enc(id));
         let r = send(LABEL, &Req { method: "GET", url: &url, headers: &[], body: None, secs: 0, from }, &|f| self.auth(f))?;
-        Ok(Box::new(r.into_reader()))
+        super::reader_from(r, from)
     }
 
     fn upload(&self, folder: &str, name: &str, _existing: Option<&str>, bytes: &[u8]) -> Result<(), String> {

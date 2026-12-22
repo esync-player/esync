@@ -306,6 +306,35 @@ impl Player {
         (items.into_iter().map(|i| QueueEntry { id: i.id, path: i.path.display().to_string() }).collect(), pos)
     }
 
+    /// Update queued and playing track paths after files were moved or renamed.
+    pub fn rename_paths(&self, pairs: &[(PathBuf, PathBuf)]) {
+        if pairs.is_empty() {
+            return;
+        }
+        let map: HashMap<PathBuf, PathBuf> = pairs.iter().cloned().collect();
+        let mut changed = false;
+        {
+            let mut core = self.shared.core();
+            if core.queue.rename_paths(&map) {
+                changed = true;
+            }
+            for info in core.tracks.values_mut() {
+                if let Some(to) = map.get(&info.path) {
+                    if &info.path != to {
+                        info.path = to.clone();
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                core.queue_version = core.queue_version.wrapping_add(1);
+            }
+        }
+        if changed {
+            self.shared.notify_change();
+        }
+    }
+
     /// The queue as it should be saved: at the song being heard, where it is.
     pub fn saved_queue(&self) -> Saved {
         let st = self.status();

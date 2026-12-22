@@ -76,7 +76,7 @@ mod imp {
                 // Ask it to close first, like its Quit menu; then make sure.
                 let _ = cmd("taskkill").args(["/IM", image, "/T"]).output();
             }
-            for _ in 0..20 {
+            for _ in 0..6 {
                 if !running(image) {
                     break;
                 }
@@ -96,12 +96,21 @@ mod imp {
     pub fn resume(paused: &[Paused]) {
         for p in paused {
             if let Relaunch::Exe(exe) = &p.relaunch {
-                // Through Explorer, like the Start menu: started as eSync's
-                // own child it would go down with whatever closes eSync's
-                // process group (an app update, a remote session ending).
-                let mut c = std::process::Command::new("explorer.exe");
-                c.arg(exe);
-                c.creation_flags(DETACHED_PROCESS);
+                let mut c = if p.name == "OneDrive" {
+                    // OneDrive needs /background so it stays in the tray instead of opening Explorer.
+                    let mut cmd = std::process::Command::new(exe);
+                    cmd.arg("/background");
+                    cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+                    cmd
+                } else {
+                    // Through Explorer, like the Start menu: started as eSync's
+                    // own child it would go down with whatever closes eSync's
+                    // process group (an app update, a remote session ending).
+                    let mut cmd = std::process::Command::new("explorer.exe");
+                    cmd.arg(exe);
+                    cmd.creation_flags(DETACHED_PROCESS);
+                    cmd
+                };
                 if let Err(e) = c.spawn() {
                     eprintln!("[cloud] couldn't start {} again: {e}", p.name);
                 }
@@ -147,7 +156,7 @@ mod imp {
     pub fn resume(paused: &[Paused]) {
         for p in paused {
             if let Relaunch::MacApp(app) = p.relaunch {
-                let _ = std::process::Command::new("open").args(["-g", "-a", app]).spawn();
+                let _ = std::process::Command::new("open").args(["-g", "-a", app]).status();
             }
         }
     }
@@ -162,12 +171,36 @@ mod imp {
     pub fn resume(_: &[Paused]) {}
 }
 
+/// Resumes paused cloud apps automatically when dropped (including on early return or panic).
+pub struct Guard(Vec<Paused>);
+
+impl Guard {
+    pub fn names(&self) -> Vec<String> {
+        self.0.iter().map(|p| p.name.to_string()).collect()
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            imp::resume(&self.0);
+        }
+    }
+}
+
+/// Close the cloud backup apps that are running, resuming them when the guard drops.
+pub fn pause_guarded() -> Guard {
+    Guard(imp::pause())
+}
+
 /// Close the cloud backup apps that are running. Returns the ones closed.
+#[allow(dead_code)]
 pub fn pause() -> Vec<Paused> {
     imp::pause()
 }
 
 /// Start again the apps [`pause`] closed.
+#[allow(dead_code)]
 pub fn resume(paused: &[Paused]) {
     imp::resume(paused)
 }

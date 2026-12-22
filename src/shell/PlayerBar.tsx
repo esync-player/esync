@@ -19,7 +19,7 @@ import StarIcon from "@mui/icons-material/StarRounded";
 import StarBorderIcon from "@mui/icons-material/StarBorderRounded";
 import MusicNoteIcon from "@mui/icons-material/MusicNoteRounded";
 import { api, formatQuality, formatTime, PlayerStatus } from "../api";
-import { usePlayer } from "../player/PlayerContext";
+import { usePlayer, usePlayerClock } from "../player/PlayerContext";
 import { ink, MONO } from "../phone/look";
 
 /** Too narrow for one row: a tablet held upright, or a small window. */
@@ -35,6 +35,7 @@ export default function PlayerBar({ onQueue, onSound, onExpand, touch = false }:
   touch?: boolean;
 }) {
   const player = usePlayer();
+  const clock = usePlayerClock();
   const { status } = player;
   const [seek, setSeek] = useState<number | null>(null);
   const [art, setArt] = useState<string | null>(null);
@@ -51,7 +52,7 @@ export default function PlayerBar({ onQueue, onSound, onExpand, touch = false }:
     return () => window.clearInterval(id);
   }, [playing]);
   const [at, setAt] = useState({ pos: 0, t: Date.now() });
-  useEffect(() => setAt({ pos: status?.position_ms ?? 0, t: Date.now() }), [status?.position_ms, status?.item_id]);
+  useEffect(() => setAt({ pos: clock.position_ms, t: Date.now() }), [clock.position_ms, status?.item_id]);
 
   useEffect(() => {
     let live = true;
@@ -67,7 +68,7 @@ export default function PlayerBar({ onQueue, onSound, onExpand, touch = false }:
   void tick;
   const s = status.settings;
   const stopped = status.state === "stopped" && !status.path;
-  const dur = status.duration_ms ?? track?.duration_ms ?? 0;
+  const dur = clock.duration_ms ?? track?.duration_ms ?? 0;
   const pos = seek ?? Math.min(dur || Infinity, at.pos + (playing ? Date.now() - at.t : 0));
   const title = track?.title ?? status.podcast?.title ?? status.path?.split(/[\\/]/).pop() ?? "";
   const artist = track ? [track.artist, track.album].filter(Boolean).join(" · ") : status.podcast?.show ?? "";

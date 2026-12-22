@@ -16,10 +16,13 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// How often the library folder is looked through for new rips.
+#[cfg(not(target_os = "android"))]
 const WATCH_EVERY_SECS: u64 = 90;
 /// A rip counts as finished once nothing in its folder changed for this long.
+#[cfg(not(target_os = "android"))]
 const SETTLE_SECS: i64 = 60;
 /// On first use, rips from the last two weeks are still checked.
+#[cfg(not(target_os = "android"))]
 const FIRST_LOOK_BACK_SECS: i64 = 14 * 24 * 3600;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -183,24 +186,23 @@ pub async fn rip_apply(
 /// Apply a fix, with cloud backup apps paused if the listener wants that.
 fn fix_now(app: &AppHandle, folder: &str, fingerprint: &str) -> CmdResult<HealResult> {
     // Cloud backup apps mirroring the library could upload songs halfway
-    // through being renamed, or bring old names back.
-    let paused = if load_settings(app).pause_cloud {
-        crate::cloud::pause()
-    } else {
-        Vec::new()
-    };
+    // through being renamed, or bring old names back. The guard resumes them
+    // automatically even on early return or panic.
+    let paused = load_settings(app).pause_cloud.then(crate::cloud::pause_guarded);
     let r = {
         let _turn = take_turn();
         apply(app, folder, fingerprint)
     };
-    crate::cloud::resume(&paused);
+    let names = paused.as_ref().map_or_else(Vec::new, |g| g.names());
+    drop(paused);
     r.map(|mut r| {
-        r.paused = paused.iter().map(|p| p.name.to_string()).collect();
+        r.paused = names;
         r
     })
 }
 
 /// A rip fixed without asking, for the "fixed" note in the window.
+#[cfg(not(target_os = "android"))]
 #[derive(Serialize, Clone)]
 struct AutoFixed {
     folder: String,
@@ -365,6 +367,7 @@ fn apply(app: &AppHandle, folder: &str, fingerprint: &str) -> CmdResult<HealResu
 
 /// Look through the library for finished rips that need a fix. Runs in the
 /// background; new ones arrive in the UI as `rips-pending`.
+#[cfg(not(target_os = "android"))]
 fn look(app: &AppHandle) -> CmdResult<()> {
     let s = load_settings(app);
     if !s.rip_watch || s.library_root.is_empty() {
@@ -394,16 +397,25 @@ fn look(app: &AppHandle) -> CmdResult<()> {
             }
         }
     };
+    let scan_started = now();
     let marks = rip::find_new(&root, since);
     let t = now();
     let mut changed = false;
+    let mut earliest_retry: Option<i64> = None;
+    let note_retry = |slot: &mut Option<i64>, mtime: i64| {
+        *slot = Some(slot.map_or(mtime, |cur| cur.min(mtime)));
+    };
     for m in marks {
         let done = library_db(app)?
             .meta(&done_key(&m.folder))
             .map_err(err)?
             .and_then(|v| v.parse::<i64>().ok())
             .unwrap_or(0);
-        if m.mtime <= done || t - m.mtime < SETTLE_SECS {
+        if m.mtime <= done {
+            continue;
+        }
+        if t - m.mtime < SETTLE_SECS {
+            note_retry(&mut earliest_retry, m.mtime);
             continue;
         }
         if app
@@ -427,6 +439,7 @@ fn look(app: &AppHandle) -> CmdResult<()> {
             })
             .unwrap_or(true);
         if busy {
+            note_retry(&mut earliest_retry, m.mtime);
             continue;
         }
         // One unreadable folder mustn't stop the look at the others.
@@ -438,10 +451,12 @@ fn look(app: &AppHandle) -> CmdResult<()> {
             Ok((p, _)) => p,
             Err(e) => {
                 eprintln!("[rips] {}: {e}", m.folder);
+                note_retry(&mut earliest_retry, m.mtime);
                 continue;
             }
         };
         if plan.blockers.iter().any(|b| b.contains("isn't finished")) {
+            note_retry(&mut earliest_retry, m.mtime);
             continue;
         }
         if !plan.has_work() || !plan.blockers.is_empty() {
@@ -492,6 +507,10 @@ fn look(app: &AppHandle) -> CmdResult<()> {
             });
         changed = true;
     }
+    let next_since = earliest_retry.map_or(scan_started - SETTLE_SECS, |u| u.saturating_sub(1)).max(since);
+    if next_since > since {
+        let _ = library_db(app)?.set_meta("rip_watch_since", &next_since.to_string());
+    }
     if changed {
         let pending = app.state::<HealState>().pending.lock().unwrap().clone();
         let _ = app.emit("rips-pending", pending);
@@ -500,6 +519,7 @@ fn look(app: &AppHandle) -> CmdResult<()> {
 }
 
 /// Start looking for new rips in the background.
+#[cfg(not(target_os = "android"))]
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {

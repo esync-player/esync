@@ -11,7 +11,7 @@ pub type Tags = Vec<(String, String)>;
 pub fn encode(pcm: &[u8]) -> Result<Vec<u8>> {
     use flacenc::component::BitRepr;
     use flacenc::error::Verify;
-    let samples: Vec<i32> = pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as i32).collect();
+    let samples: Vec<i32> = pcm.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]]) as i32).collect();
     let mut config = flacenc::config::Encoder::default();
     config.multithread = true;
     let config = config.into_verified().map_err(|e| Error::Other(format!("FLAC settings: {e:?}")))?;
@@ -69,7 +69,7 @@ pub fn with_tags(flac: &[u8], tags: &Tags) -> Result<Vec<u8>> {
     out.extend_from_slice(&vc);
     out.push(0x80 | 1); // PADDING, the last block
     out.extend_from_slice(&(PADDING as u32).to_be_bytes()[1..]);
-    out.extend(std::iter::repeat(0).take(PADDING));
+    out.extend(std::iter::repeat_n(0, PADDING));
     out.extend_from_slice(&flac[frames_at..]);
     Ok(out)
 }

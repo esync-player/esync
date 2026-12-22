@@ -4,8 +4,8 @@
 //! password" from its security settings). Files are named by their path on
 //! the server.
 
-use super::oauth::decode;
-use super::{days_from_civil, send, Account, Auth, Backend, Index, Item, Kind, Req, Stream};
+use super::oauth::percent_decode as decode;
+use super::{days_from_civil, reader_from, send, Account, Auth, Backend, Index, Item, Kind, Req, Stream};
 use base64::Engine;
 use quick_xml::events::Event;
 
@@ -113,10 +113,10 @@ fn name_of(href: &str) -> String {
 /// A PROPFIND answer: one entry per file or folder.
 fn parse(xml: &str) -> Result<Vec<Prop>, String> {
     let mut r = quick_xml::Reader::from_str(xml);
-    r.config_mut().trim_text(true);
     let mut out = Vec::new();
     let mut cur: Option<Prop> = None;
     let mut field = String::new();
+    let mut cur_text = String::new();
     loop {
         match r.read_event().map_err(|e| format!("The server's answer didn't make sense: {e}"))? {
             Event::Start(e) => {
@@ -131,6 +131,7 @@ fn parse(xml: &str) -> Result<Vec<Prop>, String> {
                     _ => {}
                 }
                 field = name;
+                cur_text.clear();
             }
             Event::Empty(e) => {
                 if e.local_name().as_ref().eq_ignore_ascii_case(b"collection") {
@@ -140,17 +141,28 @@ fn parse(xml: &str) -> Result<Vec<Prop>, String> {
                 }
             }
             Event::Text(t) => {
-                let Some(p) = cur.as_mut() else { continue };
-                let v = t.unescape().map(|c| c.into_owned()).unwrap_or_default();
-                match field.as_str() {
-                    "href" => p.href = v,
-                    "getcontentlength" => p.size = v.trim().parse().unwrap_or(0),
-                    "getlastmodified" => p.mtime = http_date(&v),
-                    "getetag" => p.etag = v.trim_matches('"').to_string(),
-                    _ => {}
+                if cur.is_some() {
+                    let v = t.unescape().map(|c| c.into_owned()).unwrap_or_else(|_| String::from_utf8_lossy(&t).into_owned());
+                    cur_text.push_str(&v);
+                }
+            }
+            Event::CData(t) => {
+                if cur.is_some() {
+                    cur_text.push_str(&String::from_utf8_lossy(&t));
                 }
             }
             Event::End(e) => {
+                if let Some(p) = cur.as_mut() {
+                    let v = cur_text.trim();
+                    match field.as_str() {
+                        "href" if !v.is_empty() => p.href = v.to_string(),
+                        "getcontentlength" if !v.is_empty() => p.size = v.parse().unwrap_or(0),
+                        "getlastmodified" if !v.is_empty() => p.mtime = http_date(v),
+                        "getetag" if !v.is_empty() => p.etag = v.trim_matches('"').to_string(),
+                        _ => {}
+                    }
+                }
+                cur_text.clear();
                 if e.local_name().as_ref().eq_ignore_ascii_case(b"response") {
                     if let Some(p) = cur.take() {
                         out.push(p);
@@ -228,14 +240,7 @@ impl Backend for WebDav {
     fn open(&self, id: &str, from: Option<u64>) -> Result<Stream, String> {
         let url = self.url(id);
         let r = send(LABEL, &Req { method: "GET", url: &url, headers: &[], body: None, secs: 0, from }, &|_| self.auth())?;
-        if from.is_some_and(|n| n > 0) && r.status() == 200 {
-            // The server ignored the "from here on" ask: skip to it.
-            let mut rd = r.into_reader();
-            let mut skip = std::io::Read::take(&mut rd, from.unwrap_or(0));
-            std::io::copy(&mut skip, &mut std::io::sink()).map_err(|e| e.to_string())?;
-            return Ok(Box::new(rd));
-        }
-        Ok(Box::new(r.into_reader()))
+        reader_from(r, from)
     }
 
     fn upload(&self, folder: &str, name: &str, _existing: Option<&str>, bytes: &[u8]) -> Result<(), String> {
@@ -273,9 +278,10 @@ mod tests {
  <d:response><d:href>/dav/Music/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><d:getetag>"abc"</d:getetag></d:prop></d:propstat></d:response>
  <d:response><d:href>/dav/Music/AC%2FDC%20Live/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
  <d:response><d:href>/dav/Music/01%20-%20Song.flac</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>12345</d:getcontentlength><d:getlastmodified>Tue, 15 Dec 2026 13:55:42 GMT</d:getlastmodified></d:prop></d:propstat></d:response>
+ <d:response><d:href>/dav/Music/Florence%20+%20The%20Machine%20&amp;%20Friends/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
 </d:multistatus>"#;
         let v = parse(xml).unwrap();
-        assert_eq!(v.len(), 3);
+        assert_eq!(v.len(), 4);
         assert!(v[0].folder && v[0].etag == "abc");
         assert!(v[1].folder);
         assert_eq!(name_of(&v[1].href), "AC_DC Live");
@@ -285,6 +291,8 @@ mod tests {
         assert_eq!(v[2].size, 12345);
         assert_eq!(name_of(&v[2].href), "01 - Song.flac");
         assert_eq!(v[2].mtime, http_date("Tue, 15 Dec 2026 13:55:42 GMT"));
+        assert_eq!(v[3].href, "/dav/Music/Florence%20+%20The%20Machine%20&%20Friends/");
+        assert_eq!(name_of(&v[3].href), "Florence + The Machine & Friends");
         assert!(same("/dav/Music/", "/dav/Music"));
     }
 

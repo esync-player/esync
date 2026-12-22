@@ -69,10 +69,21 @@ fn find_folder_art(dir: &Path) -> Option<PathBuf> {
     FOLDER_ART.iter().find_map(|want| entries.iter().find(|(n, _)| n == want).map(|(_, p)| p.clone()))
 }
 
+/// Priority index if `name` is a recognized folder cover image (smaller is preferred).
+pub fn folder_art_priority(name: &str) -> Option<usize> {
+    let lower = name.to_lowercase();
+    FOLDER_ART.iter().position(|want| *want == lower)
+}
+
 fn looks_like_disc_folder(dir: &Path) -> bool {
     let name = dir.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     let name = name.trim();
     ["cd", "disc", "disk"].iter().any(|p| name.starts_with(p) && name[p.len()..].trim_start_matches([' ', '_', '-']).chars().next().is_some_and(|c| c.is_ascii_digit()))
+}
+
+/// Whether a library-relative folder path names a disc subfolder (e.g. `Artist/Album/Disc 1`).
+pub fn is_disc_folder_name(dir_rel: &str) -> bool {
+    looks_like_disc_folder(Path::new(dir_rel))
 }
 
 /// Pick the art for an album folder. `tracks` are that folder's audio files.

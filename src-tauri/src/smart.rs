@@ -13,11 +13,11 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
 
 fn defs_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(crate::dirs::config(&app).map_err(err)?.join("smart-playlists.json"))
+    Ok(crate::dirs::config(app).map_err(err)?.join("smart-playlists.json"))
 }
 
 fn on_ipod_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(crate::dirs::config(&app).map_err(err)?.join("smart-on-ipod.json"))
+    Ok(crate::dirs::config(app).map_err(err)?.join("smart-on-ipod.json"))
 }
 
 fn now() -> i64 {
@@ -49,7 +49,7 @@ pub(crate) fn plays(app: &AppHandle) -> HashMap<String, (u32, Option<i64>)> {
     // iPod play counts, as saved at each sync. (Rockbox records play order,
     // not dates, so the iPod adds counts only.)
     let mut bases: HashMap<String, u32> = HashMap::new();
-    if let Ok(dir) = crate::dirs::data(&app).map(|d| d.join("manifests")) {
+    if let Ok(dir) = crate::dirs::data(app).map(|d| d.join("manifests")) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             if entry.path().extension().and_then(|e| e.to_str()) != Some("db") {
                 continue;

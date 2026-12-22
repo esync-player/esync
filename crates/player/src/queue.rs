@@ -165,6 +165,21 @@ impl Queue {
         }
     }
 
+    /// Update queued file paths after library files were moved or renamed.
+    /// Returns true if any queued entry changed.
+    pub fn rename_paths(&mut self, map: &std::collections::HashMap<PathBuf, PathBuf>) -> bool {
+        let mut changed = false;
+        for i in &mut self.items {
+            if let Some(to) = map.get(&i.path) {
+                if &i.path != to {
+                    i.path = to.clone();
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     /// The queue to save, with `position_ms` into the current song.
     pub fn save(&self, position_ms: u64) -> Saved {
         Saved {

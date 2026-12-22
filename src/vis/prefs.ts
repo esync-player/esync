@@ -24,6 +24,7 @@ export interface VisPrefs {
 }
 
 const KEY = "rbsync.vis";
+const PREFS_EVENT = "esync-vis-prefs";
 const DEFAULTS: VisPrefs = {
   autoSeconds: 30,
   blendSeconds: 2.7,
@@ -49,6 +50,7 @@ export function loadVisPrefs(): VisPrefs {
 export function saveVisPrefs(p: VisPrefs) {
   try {
     localStorage.setItem(KEY, JSON.stringify(p));
+    window.dispatchEvent(new Event(PREFS_EVENT));
   } catch {
     // not persisted
   }
@@ -57,11 +59,16 @@ export function saveVisPrefs(p: VisPrefs) {
 export function useVisPrefs(): [VisPrefs, (patch: Partial<VisPrefs>) => void] {
   const [prefs, setPrefs] = useState<VisPrefs>(loadVisPrefs);
   useEffect(() => {
-    const on = (e: StorageEvent) => {
+    const onStorage = (e: StorageEvent) => {
       if (e.key === KEY) setPrefs(loadVisPrefs());
     };
-    window.addEventListener("storage", on);
-    return () => window.removeEventListener("storage", on);
+    const onLocal = () => setPrefs(loadVisPrefs());
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(PREFS_EVENT, onLocal);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(PREFS_EVENT, onLocal);
+    };
   }, []);
   const update = (patch: Partial<VisPrefs>) => {
     const next = { ...loadVisPrefs(), ...patch };

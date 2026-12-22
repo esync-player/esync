@@ -11,7 +11,85 @@ use std::path::PathBuf;
 use tauri::{AppHandle, State};
 
 pub(crate) fn ops_path(app: &AppHandle) -> CmdResult<PathBuf> {
-    Ok(crate::dirs::config(&app).map_err(err)?.join("playlist-ops.json"))
+    Ok(crate::dirs::config(app).map_err(err)?.join("playlist-ops.json"))
+}
+
+const OPS_KV_KEY: &str = "pending_playlist_ops";
+
+fn load_ops_kv(m: &rbsync_core::manifest::Manifest) -> PendingOps {
+    m.get_kv(OPS_KV_KEY).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save_ops_kv(m: &rbsync_core::manifest::Manifest, ops: &PendingOps) -> CmdResult<()> {
+    let json = serde_json::to_string(ops).map_err(err)?;
+    m.set_kv(OPS_KV_KEY, &json).map_err(err)
+}
+
+/// One-time migration: copy any legacy global `playlist-ops.json` into every
+/// known iPod manifest so each iPod tracks its own pending renames/deletes.
+fn migrate_global_ops(app: &AppHandle) {
+    let Ok(ops_file) = ops_path(app) else { return };
+    if !ops_file.is_file() {
+        return;
+    }
+    let legacy = PendingOps::load(&ops_file);
+    if !legacy.is_empty() {
+        if let Ok(dir) = crate::dirs::data(app).map(|d| d.join("manifests")) {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.extension().and_then(|x| x.to_str()) != Some("db") {
+                        continue;
+                    }
+                    if let Ok(m) = rbsync_core::manifest::Manifest::open(&p) {
+                        let mut cur = load_ops_kv(&m);
+                        cur.renames.extend(legacy.renames.clone());
+                        for d in &legacy.deletes {
+                            if !cur.deletes.iter().any(|x| x.eq_ignore_ascii_case(d)) {
+                                cur.deletes.push(d.clone());
+                            }
+                        }
+                        let _ = save_ops_kv(&m, &cur);
+                    }
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&ops_file);
+}
+
+pub(crate) fn load_manifest_ops(app: &AppHandle, m: &rbsync_core::manifest::Manifest) -> PendingOps {
+    migrate_global_ops(app);
+    load_ops_kv(m)
+}
+
+pub(crate) fn clear_manifest_ops(m: &rbsync_core::manifest::Manifest) {
+    let _ = m.set_kv(OPS_KV_KEY, "");
+}
+
+fn record_op_for_manifests(app: &AppHandle, ops: &PendingOps) {
+    if ops.is_empty() {
+        return;
+    }
+    migrate_global_ops(app);
+    let Ok(dir) = crate::dirs::data(app).map(|d| d.join("manifests")) else { return };
+    let Ok(rd) = std::fs::read_dir(&dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("db") {
+            continue;
+        }
+        if let Ok(m) = rbsync_core::manifest::Manifest::open(&p) {
+            let mut cur = load_ops_kv(&m);
+            cur.renames.extend(ops.renames.clone());
+            for d in &ops.deletes {
+                if !cur.deletes.iter().any(|x| x.eq_ignore_ascii_case(d)) {
+                    cur.deletes.push(d.clone());
+                }
+            }
+            let _ = save_ops_kv(&m, &cur);
+        }
+    }
 }
 
 pub(crate) fn config(s: &Settings) -> Config {
@@ -98,11 +176,10 @@ pub async fn playlist_create(app: AppHandle, st: State<'_, PlayerState>, name: S
 pub async fn playlist_rename(app: AppHandle, id: String, name: String) -> CmdResult<String> {
     let s = load_settings(&app);
     let cfg = config(&s);
-    let ops_file = ops_path(&app)?;
     run_write(&s, || {
-        let mut ops = PendingOps::load(&ops_file);
+        let mut ops = PendingOps::default();
         let new_id = pc_playlists::rename(&cfg, &id, &name, &mut ops).map_err(err)?;
-        ops.save(&ops_file).map_err(err)?;
+        record_op_for_manifests(&app, &ops);
         Ok(new_id)
     })
 }
@@ -111,10 +188,10 @@ pub async fn playlist_rename(app: AppHandle, id: String, name: String) -> CmdRes
 pub async fn playlist_delete(app: AppHandle, id: String) -> CmdResult<()> {
     let s = load_settings(&app);
     let cfg = config(&s);
-    let ops_file = ops_path(&app)?;
     run_write(&s, || {
-        let mut ops = PendingOps::load(&ops_file);
+        let mut ops = PendingOps::default();
         pc_playlists::delete(&cfg, &id, &mut ops).map_err(err)?;
-        ops.save(&ops_file).map_err(err)
+        record_op_for_manifests(&app, &ops);
+        Ok(())
     })
 }

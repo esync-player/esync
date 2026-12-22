@@ -231,13 +231,13 @@ export default function App() {
             {/* The library stays loaded (Home and Search read it from here). */}
             {settings && (
               <Box sx={{ display: page === "library" && musicView ? "flex" : "none", flexDirection: "column", height: "100%" }}>
-                <LibraryPage key={settings.library_root} settings={settings} notify={notify}
+                <LibraryPage key={settings.library_root} settings={settings} notify={notify} active={page === "library" && musicView}
                   phoneNav={{ view: musicView ? (section as View) : "songs", setView: (v) => setSection(v), jump }} />
               </Box>
             )}
             {settings && seenPlaylists && (
               <Box sx={{ display: page === "library" && section === "playlists" ? "flex" : "none", flexDirection: "column", height: "100%" }}>
-                <PlaylistsPage settings={settings} preview={preview} goToSync={() => setPage("sync")} notify={notify} />
+                <PlaylistsPage settings={settings} preview={preview} goToSync={() => setPage("sync")} notify={notify} active={page === "library" && section === "playlists"} />
               </Box>
             )}
             {page === "library" && section === "dj" && <DjPage notify={notify} />}

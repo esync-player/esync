@@ -4,8 +4,9 @@
 // the middle) and the visualizer goes to full quality. Leaving the page
 // brings the veil back. It stops drawing when nothing plays or the window is
 // hidden.
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Box, useTheme } from "@mui/material";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import VisCanvas from "./VisCanvas";
 import { useVisPrefs } from "./prefs";
 
@@ -18,10 +19,27 @@ export default function DesktopBackdrop({ full, playing, poppedOut }: {
 }) {
   const [prefs] = useVisPrefs();
   const theme = useTheme();
+  const [minimized, setMinimized] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    const check = () => {
+      getCurrentWindow().isMinimized().then((m) => { if (alive) setMinimized(m); }).catch(() => {});
+    };
+    check();
+    window.addEventListener("resize", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      alive = false;
+      window.removeEventListener("resize", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, []);
+
   return (
     <Box aria-hidden sx={{ position: "fixed", inset: 0, zIndex: 0, bgcolor: poppedOut ? "background.default" : "#000", pointerEvents: "none" }}>
       {/* While it's popped out, that window draws it (two would fight over presets). */}
-      {!poppedOut && <VisCanvas showName={full} power={full ? "full" : "low"} fps={prefs.backgroundFps} paused={!playing && !full} />}
+      {!poppedOut && <VisCanvas showName={full} power={full ? "full" : "low"} fps={prefs.backgroundFps} paused={!playing || minimized} />}
       {!poppedOut && <DissolveVeil key={theme.palette.mode} cleared={full} />}
     </Box>
   );
