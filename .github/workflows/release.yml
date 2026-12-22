@@ -369,7 +369,17 @@ jobs:
           npx tauri ios init --ci
 
       - name: Build the app
-        run: npx tauri ios build --no-sign --target aarch64 --ci
+        run: |
+          # Logs need a GitHub sign-in to read; annotations don't. So a failed
+          # build also posts its error lines as annotations.
+          set -o pipefail
+          npx tauri ios build --no-sign --target aarch64 --ci 2>&1 | tee build.log || {
+            # One annotation, lines joined by %0A (GitHub keeps only ten per step).
+            msg=$(grep -E -i -B2 -A6 'error|failed|\*\* BUILD' build.log | tail -80 |
+              sed -e 's/%/%25/g' -e 's/\r//g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=iOS build::${msg}"
+            exit 1
+          }
 
       - name: Collect the app
         run: |
@@ -456,6 +466,46 @@ jobs:
           fi
           cat latest.json
 
+      - name: Create the release
+        run: |
+          # Release copies go in their own folder: out/ becomes the app-updates branch.
+          mkdir -p rel
+          cp out/rockbox-sync-setup.exe "rel/eSync-${VERSION}-setup.exe"
+          files=("rel/eSync-${VERSION}-setup.exe")
+          if [ "${{ needs.mac.result }}" = "success" ] && [ -f out/rockbox-sync-mac.dmg ]; then
+            cp out/rockbox-sync-mac.dmg "rel/eSync-${VERSION}-mac.dmg"
+            files+=("rel/eSync-${VERSION}-mac.dmg")
+          fi
+          if [ -s apk/esync-android.apk ]; then
+            cp apk/esync-android.apk "rel/eSync-${VERSION}.apk"
+            files+=("rel/eSync-${VERSION}.apk")
+          fi
+          if [ -s ipa/esync-ios.ipa ]; then
+            cp ipa/esync-ios.ipa "rel/eSync-${VERSION}.ipa"
+            files+=("rel/eSync-${VERSION}.ipa")
+          fi
+          # A re-run (e.g. after the Mac job waited for a machine) adds its
+          # files to the release the first run made.
+          if gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "v${VERSION}" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            notes="Built from ${GITHUB_SHA::10} on main. The installed app updates itself; this download is for a fresh install."
+            # GitHub's token may not tag an older commit once main has newer
+            # workflow files (HTTP 403). Then tag main's tip instead: the
+            # files are this run's either way.
+            gh release create "v${VERSION}" "${files[@]}" \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "eSync ${VERSION}" --notes "$notes" ||
+            gh release create "v${VERSION}" "${files[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "eSync ${VERSION}" --notes "$notes"
+          fi
+          # The feed points phones at these files, so check they are there
+          # before the next step announces the update.
+          for f in "${files[@]}"; do
+            gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx "$(basename "$f")"
+          done
+
       - name: Push to the app-updates branch
         run: |
           # A re-run of an older build must not replace a newer update.
@@ -476,29 +526,3 @@ jobs:
           git add -A
           git commit -q -m "eSync ${VERSION}"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" app-updates
-
-      - name: Create the release
-        run: |
-          cp out/rockbox-sync-setup.exe "out/eSync-${VERSION}-setup.exe"
-          files=("out/eSync-${VERSION}-setup.exe")
-          if [ "${{ needs.mac.result }}" = "success" ] && [ -f out/rockbox-sync-mac.dmg ]; then
-            cp out/rockbox-sync-mac.dmg "out/eSync-${VERSION}-mac.dmg"
-            files+=("out/eSync-${VERSION}-mac.dmg")
-          fi
-          if [ -s apk/esync-android.apk ]; then
-            cp apk/esync-android.apk "out/eSync-${VERSION}.apk"
-            files+=("out/eSync-${VERSION}.apk")
-          fi
-          if [ -s ipa/esync-ios.ipa ]; then
-            cp ipa/esync-ios.ipa "out/eSync-${VERSION}.ipa"
-            files+=("out/eSync-${VERSION}.ipa")
-          fi
-          # A re-run (e.g. after the Mac job waited for a machine) adds its
-          # files to the release the first run made.
-          if gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "v${VERSION}" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "v${VERSION}" "${files[@]}" \
-              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "eSync ${VERSION}" --notes "Built from ${GITHUB_SHA::10} on main. The installed app updates itself; this download is for a fresh install."
-          fi
