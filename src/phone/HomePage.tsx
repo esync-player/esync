@@ -6,7 +6,7 @@ import { Box, Button, ButtonBase, CircularProgress, Stack, Typography, useMediaQ
 import PlayArrowIcon from "@mui/icons-material/PlayArrowRounded";
 import StarIcon from "@mui/icons-material/StarRounded";
 import { api, formatTime, PodcastsView, Track } from "../api";
-import { usePlayer } from "../player/PlayerContext";
+import { usePlayer, usePlayerClock } from "../player/PlayerContext";
 import { Cover } from "../components/Browse";
 import { albumKey, artistOf } from "../pages/LibraryPage";
 import type { Notify } from "../App";
@@ -140,8 +140,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
           <Typography component="h2" sx={sectionTitle}>Continue listening</Typography>
           <Box sx={{ bgcolor: "background.paper" }}>
             {paused && (cur || status?.podcast) && (
-              <ContinueRow rel={cur?.rel} title={cur?.title ?? status?.podcast?.title ?? ""} sub={cur ? `${cur.artist} · paused at ${formatTime(status!.position_ms)}` : `${status?.podcast?.show ?? ""} · paused`}
-                pct={status?.duration_ms ? status.position_ms / status.duration_ms : 0} onPlay={() => player.command("play")} />
+              <PausedRow rel={cur?.rel} title={cur?.title ?? status?.podcast?.title ?? ""} artist={cur?.artist} show={status?.podcast?.show} onPlay={() => player.command("play")} />
             )}
             {halfHeard.map(({ show, ep }) => (
               <ContinueRow key={show.id + ep.guid} title={ep.title} sub={`${show.title} · ${formatTime(Math.max(0, ep.dur_ms - ep.pos_ms))} left`}
@@ -213,6 +212,14 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
       )}
     </Box>
   );
+}
+
+/** The paused song, with where it stopped (read from the player's clock,
+ * which moves on its own, so this row alone redraws when it does). */
+function PausedRow({ rel, title, artist, show, onPlay }: { rel?: string; title: string; artist?: string; show?: string; onPlay: () => void }) {
+  const clock = usePlayerClock();
+  const sub = rel ? `${artist ?? ""} · paused at ${formatTime(clock.position_ms)}` : `${show ?? ""} · paused`;
+  return <ContinueRow rel={rel} title={title} sub={sub} pct={clock.duration_ms ? clock.position_ms / clock.duration_ms : 0} onPlay={onPlay} />;
 }
 
 function ContinueRow({ rel, title, sub, pct, onPlay }: { rel?: string; title: string; sub: string; pct: number; onPlay: () => void }) {

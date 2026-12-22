@@ -450,12 +450,9 @@ async fn preview_sync(app: AppHandle, state: State<'_, AppState>) -> CmdResult<P
     }
     let pcfg = playlist_config(&s, opts.separate);
     // Renames and deletes made in the app reach the iPod at the next sync;
-    // preview as if they already had (never for someone else's iPod).
-    let ops = if opts.separate {
-        rbsync_core::pc_playlists::PendingOps::default()
-    } else {
-        playlists::load_manifest_ops(&app, &manifest)
-    };
+    // preview as if they already had (on every iPod, so a renamed playlist
+    // doesn't leave its old copy behind on someone else's iPod either).
+    let ops = playlists::load_manifest_ops(&app, &manifest);
     let reserved = smart::reserved_names(&app);
     let liked = like::liked_playlist(&dev_root);
     let pairs: Vec<_> = ops
@@ -634,13 +631,12 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
             let separate = ipod_options(&manifest).separate;
             let pcfg = playlist_config(&s, separate);
             // Playlists renamed or deleted in the app: apply to this iPod
-            // first (never to someone else's iPod), then clear only this
-            // iPod's pending queue so other personal iPods still receive them.
+            // first (someone else's iPod too: it gets the app's playlists one
+            // way, so an old name would stay behind), then clear only this
+            // iPod's pending queue so other iPods still receive them.
             let ops = playlists::load_manifest_ops(&app, &manifest);
             if !ops.is_empty() {
-                if !separate {
-                    ops.apply(&dev_root, &mut manifest).map_err(err)?;
-                }
+                ops.apply(&dev_root, &mut manifest).map_err(err)?;
                 playlists::clear_manifest_ops(&manifest);
             }
             // Smart playlists are written separately, one way.
@@ -657,8 +653,15 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(err)?;
             emit(JobEvent::Playlists { reports });
-            if !separate {
-                smart::sync_to_device(&app, &app.state::<player::PlayerState>(), &dev_root, &pm)?;
+            // Smart playlists go on every iPod.
+            smart::sync_to_device(&app, &app.state::<player::PlayerState>(), &dev_root, &pm)?;
+            if separate {
+                // The DJ is built from the library owner's own taste, so
+                // someone else's iPod gets none (and loses any written before).
+                if let Err(e) = dj::remove_from_device(&app, &dev_root) {
+                    eprintln!("DJ: couldn't take the DJ playlists off this iPod: {e}");
+                }
+            } else {
                 // The DJ: skips and plays from the iPod's log first, so the new
                 // picks already know about them. A problem here doesn't stop the sync.
                 if let Err(e) = dj::import_ipod_listens(&app, &dev_root, &pm) {

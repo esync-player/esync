@@ -557,6 +557,13 @@ pub fn fill(
                         Err(_) => break,
                     }
                 }
+                // Hand the worker its slot back as soon as this result is
+                // taken, whether it worked or not: a failed conversion that
+                // kept its slot would, after a few, leave every worker
+                // waiting and the sync stuck for good.
+                if let Some((permit_tx, _)) = &pipe {
+                    let _ = permit_tx.try_send(());
+                }
                 if cancelled() {
                     break;
                 }
@@ -578,11 +585,6 @@ pub fn fill(
                     }
                 }
             };
-            if !playable_want(w) {
-                if let Some((permit_tx, _)) = &pipe {
-                    let _ = permit_tx.try_send(());
-                }
-            }
             let ext = from.extension().and_then(|e| e.to_str()).unwrap_or("mp3").to_ascii_lowercase();
             let id = note.next_id;
             note.next_id += 1;
@@ -730,6 +732,24 @@ mod tests {
         // FLAC needs ffmpeg.
         let f = want(lib.path(), "c.flac", 10);
         assert!(fill(ipod.path(), Layout::New, lib.path(), &[f], None, cache.path(), &mut |_, _, _| {}, &|| false).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn many_failed_conversions_do_not_hang() {
+        // `false` stands in for an ffmpeg that fails on every song.
+        let lib = tempfile::tempdir().unwrap();
+        let ipod = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let songs: Vec<Want> = (0..20).map(|i| want(lib.path(), &format!("s{i}.flac"), 100)).collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ipod_p, lib_p, cache_p) = (ipod.path().to_path_buf(), lib.path().to_path_buf(), cache.path().to_path_buf());
+        std::thread::spawn(move || {
+            let r = fill(&ipod_p, Layout::New, &lib_p, &songs, Some(Path::new("false")), &cache_p, &mut |_, _, _| {}, &|| false);
+            let _ = tx.send(r.map(|p| p.songs));
+        });
+        let r = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("the fill got stuck");
+        assert_eq!(r.unwrap(), 0);
     }
 
     #[test]

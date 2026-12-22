@@ -385,6 +385,19 @@ pub(crate) fn later_show(app: &AppHandle, st: &PlayerState) -> CmdResult<dj::Sho
     Ok(show)
 }
 
+/// Take every DJ playlist and spoken intro off an iPod (someone else's iPod:
+/// the DJ is built from the library owner's taste). Only names the DJ uses
+/// are touched; the list of what's on the owner's iPod is left as it is.
+pub(crate) fn remove_from_device(app: &AppHandle, dev_root: &Path) -> CmdResult<()> {
+    let names = reserved_names(app);
+    smart::write_to_device(dev_root, &[], &names, &PathMap::default()).map_err(err)?;
+    let clips = dev_root.join(IpodClips::DIR);
+    if clips.is_dir() {
+        std::fs::remove_dir_all(&clips).map_err(err)?;
+    }
+    Ok(())
+}
+
 /// Write the DJ playlists to the iPod (fresh picks every sync), and remove
 /// ones that were turned off. Returns how many were written.
 pub(crate) fn sync_to_device(app: &AppHandle, st: &PlayerState, dev_root: &Path, pm: &PathMap) -> CmdResult<usize> {

@@ -39,7 +39,7 @@ export default function DesktopBackdrop({ full, playing, poppedOut }: {
   return (
     <Box aria-hidden sx={{ position: "fixed", inset: 0, zIndex: 0, bgcolor: poppedOut ? "background.default" : "#000", pointerEvents: "none" }}>
       {/* While it's popped out, that window draws it (two would fight over presets). */}
-      {!poppedOut && <VisCanvas showName={full} power={full ? "full" : "low"} fps={prefs.backgroundFps} paused={!playing || minimized} />}
+      {!poppedOut && <VisCanvas showName={full} power={full ? "full" : "low"} fps={prefs.backgroundFps} paused={(!playing && !full) || minimized} />}
       {!poppedOut && <DissolveVeil key={theme.palette.mode} cleared={full} />}
     </Box>
   );

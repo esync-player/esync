@@ -15,9 +15,12 @@ export interface SongControlsProps {
   command: (cmd: PlayerCommand) => void;
   /** Bigger buttons (a phone held at arm's length, a TV across the room). */
   large?: boolean;
+  /** Where the song is, when it comes apart from `status` (the app's player
+   * keeps the position separate so its ticks don't redraw everything). */
+  clock?: { position_ms: number; duration_ms: number | null };
 }
 
-export default function SongControls({ status, track, command, large }: SongControlsProps) {
+export default function SongControls({ status, track, command, large, clock }: SongControlsProps) {
   // Position moves between status pushes; tick it along while playing.
   const [now, setNow] = useState(() => Date.now());
   const playing = status?.state === "playing";
@@ -27,13 +30,14 @@ export default function SongControls({ status, track, command, large }: SongCont
     return () => window.clearInterval(id);
   }, [playing]);
   const [at, setAt] = useState({ pos: 0, t: Date.now() });
-  useEffect(() => setAt({ pos: status?.position_ms ?? 0, t: Date.now() }), [status?.position_ms, status?.item_id]);
+  const posMs = clock ? clock.position_ms : status?.position_ms ?? 0;
+  useEffect(() => setAt({ pos: posMs, t: Date.now() }), [posMs, status?.item_id]);
 
   if (!status) return null;
   const stopped = status.state === "stopped" && !status.path;
   const title = track?.title || status.podcast?.title || status.path?.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "";
   const artist = track?.artist || status.podcast?.show || "";
-  const dur = status.duration_ms ?? track?.duration_ms ?? 0;
+  const dur = (clock ? clock.duration_ms : status.duration_ms) ?? track?.duration_ms ?? 0;
   const pos = Math.min(dur, at.pos + (playing ? now - at.t : 0));
   const icon = large ? 44 : 36;
   const btn = { color: "#fff", "&:hover": { bgcolor: "rgba(255,255,255,0.12)" } };

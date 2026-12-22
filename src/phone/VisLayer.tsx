@@ -16,8 +16,8 @@ import FullscreenIcon from "@mui/icons-material/Fullscreen";
 import CloseFullscreenIcon from "@mui/icons-material/CloseFullscreen";
 import VisCanvas, { VisControl, VisPresetInfo } from "../vis/VisCanvas";
 import { useVisPrefs } from "../vis/prefs";
-import SongControls from "../vis/SongControls";
-import { usePlayer } from "../player/PlayerContext";
+import SongControls, { SongControlsProps } from "../vis/SongControls";
+import { usePlayer, usePlayerClock } from "../player/PlayerContext";
 import { android } from "../platform";
 import { DISPLAY, MONO } from "./look";
 
@@ -104,7 +104,7 @@ export default function VisLayer({ full, playing, immersive, onImmersive, insetL
             )}
             {immersive && (
               <Box sx={{ pointerEvents: "auto", bgcolor: "rgba(0,0,0,.45)", py: 1.5, color: "#fff" }}>
-                <SongControls status={player.status} track={track} command={(c) => { player.command(c); press(); }} large />
+                <ClockedSongControls status={player.status} track={track} command={(c) => { player.command(c); press(); }} large />
               </Box>
             )}
             <Typography sx={{ fontFamily: MONO, fontSize: 11, color: "#C9CBD1", textShadow: "0 1px 3px #000" }} noWrap>{info?.name ?? "Starting…"}</Typography>
@@ -125,4 +125,11 @@ export default function VisLayer({ full, playing, immersive, onImmersive, insetL
       )}
     </>
   );
+}
+
+/** The song controls with the player's live position. Kept in its own
+ * component so position ticks only redraw the controls, not the visualizer. */
+function ClockedSongControls(props: Omit<SongControlsProps, "clock">) {
+  const clock = usePlayerClock();
+  return <SongControls {...props} clock={clock} />;
 }
