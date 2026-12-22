@@ -54,6 +54,7 @@ mod secret;
 mod share;
 mod shuffle;
 mod keyboard;
+mod keyboard_fx;
 mod tv;
 mod tv_audio;
 mod updates;
@@ -1259,8 +1260,7 @@ pub fn run() {
             player::track_art,
             player::vis_audio,
             keyboard::kb_status,
-            keyboard::kb_frame,
-            keyboard::kb_release,
+            keyboard::kb_set,
             tv::tv_settings,
             tv::tv_set_settings,
             tv::tv_status,

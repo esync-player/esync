@@ -1,24 +1,26 @@
-//! Keyboard lighting that follows the visualizer: Logitech LIGHTSYNC
-//! keyboards (G815 and friends) through Logitech G HUB.
+//! Keyboard lighting from the music: Logitech LIGHTSYNC keyboards (G815
+//! and friends) through Logitech G HUB.
 //!
-//! The visualizer page shrinks each frame to the keyboard's grid (21 x 6
-//! keys) and sends it here; the keys show the picture, the G keys and logo
-//! take its average colour. We use G HUB's own lighting library (found
-//! through the registry, nothing of Logitech's is shipped with eSync). When
-//! frames stop (nothing playing, setting off) G HUB gets the lights back.
+//! While the setting is on, a thread listens to what the player is playing
+//! (the same decoded audio the visualizer gets) and runs the light show in
+//! `keyboard_fx`, lighting every key on its own about 60 times a second.
+//! We use G HUB's own lighting library (found through the registry, nothing
+//! of Logitech's is shipped with eSync). When the music stops, G HUB gets
+//! the lights back.
 
+use crate::keyboard_fx::{Show, WIN};
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
 
-pub const W: usize = 21;
-pub const H: usize = 6;
-const KEYS: usize = W * H;
-/// No frame this long: give the lights back to G HUB.
+/// Not playing this long: give the lights back to G HUB.
 const IDLE: Duration = Duration::from_millis(1500);
-/// A frame from a busier visualizer (higher priority) wins for this long.
-const HOLD: Duration = Duration::from_millis(600);
+/// G HUB and the keyboard take about this long to show a frame, so the
+/// show listens this far ahead of what the speakers play.
+const LEAD_MS: u32 = 40;
+const FRAME: Duration = Duration::from_micros(16_667);
 
 #[derive(Default)]
 pub struct KbState {
@@ -27,14 +29,11 @@ pub struct KbState {
 
 #[derive(Default)]
 struct Inner {
-    sdk: Option<sdk::Sdk>,
+    /// The show's thread runs while this is set.
+    run: Option<Arc<AtomicBool>>,
+    active: bool,
     /// Why it isn't working (once it has been tried).
     error: Option<String>,
-    tried: Option<Instant>,
-    last: Option<Instant>,
-    prio: u8,
-    prev: Option<[f32; KEYS * 3]>,
-    watchdog: bool,
 }
 
 #[derive(Serialize)]
@@ -46,135 +45,115 @@ pub struct KbStatus {
     message: Option<String>,
 }
 
-/// RGBA pixels (row by row, 21 x 6) to the keyboard's BGRA bitmap, brighter
-/// and a little more saturated (most visualizer frames are dark, and LEDs
-/// wash colour out), blended with the last frame so keys don't flicker.
-/// Also returns the average colour (0-100 per channel) for the zones.
-pub fn to_bitmap(rgba: &[u8], prev: &mut Option<[f32; KEYS * 3]>) -> ([u8; KEYS * 4], [i32; 3]) {
-    let mut cur = [0f32; KEYS * 3];
-    for k in 0..KEYS {
-        let p = &rgba[k * 4..k * 4 + 3];
-        let (r, g, b) = (p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0);
-        let max = r.max(g).max(b);
-        if max <= 0.0 {
-            continue;
-        }
-        // Lift brightness (gamma 0.6) and push colours away from grey.
-        let lift = max.powf(0.6) / max;
-        let mean = (r + g + b) / 3.0;
-        for (c, v) in [r, g, b].into_iter().enumerate() {
-            let s = (mean + (v - mean) * 1.35).clamp(0.0, 1.0);
-            cur[k * 3 + c] = (s * lift).clamp(0.0, 1.0);
-        }
-    }
-    if let Some(p) = prev {
-        for (c, q) in cur.iter_mut().zip(p.iter()) {
-            *c = *c * 0.6 + *q * 0.4;
-        }
-    }
-    *prev = Some(cur);
-    let mut out = [0u8; KEYS * 4];
-    let mut sum = [0f32; 3];
-    for k in 0..KEYS {
-        let (r, g, b) = (cur[k * 3], cur[k * 3 + 1], cur[k * 3 + 2]);
-        out[k * 4] = (b * 255.0).round() as u8;
-        out[k * 4 + 1] = (g * 255.0).round() as u8;
-        out[k * 4 + 2] = (r * 255.0).round() as u8;
-        out[k * 4 + 3] = 255;
-        sum[0] += r;
-        sum[1] += g;
-        sum[2] += b;
-    }
-    let avg = sum.map(|s| (s / KEYS as f32 * 100.0).round() as i32);
-    (out, avg)
-}
-
 #[tauri::command]
 pub fn kb_status(st: State<'_, KbState>) -> KbStatus {
     let i = st.inner.lock().unwrap();
-    KbStatus { supported: cfg!(windows), active: i.sdk.is_some(), message: i.error.clone() }
+    KbStatus { supported: cfg!(windows), active: i.active, message: i.error.clone() }
 }
 
-/// One frame: 21 x 6 RGBA pixels, then one byte of priority (the pop-out
-/// visualizer beats the full page, which beats the dim background).
+/// Turn the keyboard light show on or off (the app sends the saved setting
+/// when it starts, and again whenever it changes).
 #[tauri::command]
-pub fn kb_frame(app: AppHandle, st: State<'_, KbState>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
-        return Err("expected bytes".into());
-    };
-    if data.len() < KEYS * 4 {
-        return Err("short frame".into());
-    }
-    let prio = data.get(KEYS * 4).copied().unwrap_or(0);
+pub fn kb_set(app: AppHandle, st: State<'_, KbState>, on: bool) {
     let mut i = st.inner.lock().unwrap();
-    let now = Instant::now();
-    if prio < i.prio && i.last.is_some_and(|t| now.duration_since(t) < HOLD) {
-        return Ok(());
+    if !cfg!(windows) {
+        return;
     }
-    if i.sdk.is_none() {
-        // Tried and failed: don't retry every frame (once a minute).
-        if i.error.is_some() && i.tried.is_some_and(|t| now.duration_since(t) < Duration::from_secs(60)) {
-            return Ok(());
+    match (on, i.run.is_some()) {
+        (true, false) => {
+            let run = Arc::new(AtomicBool::new(true));
+            i.run = Some(run.clone());
+            std::thread::spawn(move || show_loop(app, run));
         }
-        i.tried = Some(now);
-        match sdk::Sdk::open() {
-            Ok(s) => {
-                eprintln!("[keyboard] lighting started");
-                i.sdk = Some(s);
-                i.error = None;
-            }
-            Err(e) => {
-                eprintln!("[keyboard] {e}");
-                i.error = Some(e);
-                return Ok(());
+        (false, true) => {
+            if let Some(r) = i.run.take() {
+                r.store(false, Ordering::Relaxed);
             }
         }
+        _ => {}
     }
-    i.last = Some(now);
-    i.prio = prio;
-    let mut prev = i.prev.take();
-    let (bitmap, avg) = to_bitmap(&data[..KEYS * 4], &mut prev);
-    i.prev = prev;
-    if let Some(s) = &i.sdk {
-        s.show(&bitmap, avg);
-    }
-    if !i.watchdog {
-        i.watchdog = true;
-        let app = app.clone();
-        std::thread::spawn(move || watchdog(app));
-    }
-    Ok(())
 }
 
-/// Give the lights back now (the setting was turned off).
-#[tauri::command]
-pub fn kb_release(st: State<'_, KbState>) {
+fn set_state(app: &AppHandle, active: bool, error: Option<String>) {
+    let st = app.state::<KbState>();
     let mut i = st.inner.lock().unwrap();
-    release(&mut i);
+    i.active = active;
+    i.error = error;
 }
 
-fn release(i: &mut Inner) {
-    if let Some(s) = i.sdk.take() {
+fn show_loop(app: AppHandle, run: Arc<AtomicBool>) {
+    let mut sdk: Option<sdk::Sdk> = None;
+    let mut tried: Option<Instant> = None;
+    let mut show = Show::default();
+    let mut heard_at: Option<Instant> = None;
+    let mut last = Instant::now();
+    let mut mono = vec![0f32; WIN];
+    while run.load(Ordering::Relaxed) {
+        let started = Instant::now();
+        let now = {
+            let player = app.state::<crate::player::PlayerState>();
+            let p = player.player();
+            let now = p.vis_now(LEAD_MS);
+            let from = now.pos.saturating_sub(WIN as u64);
+            let pcm = if now.running { p.vis_pcm(now.gen, from, WIN) } else { None };
+            if let Some(pcm) = pcm {
+                for (k, m) in mono.iter_mut().enumerate() {
+                    *m = (pcm[2 * k] + pcm[2 * k + 1]) * 0.5;
+                }
+                heard_at = Some(started);
+            }
+            now
+        };
+        let playing = heard_at.is_some_and(|t| t.elapsed() < IDLE);
+        if !playing {
+            if let Some(s) = sdk.take() {
+                s.close();
+                eprintln!("[keyboard] lighting handed back to G HUB");
+                set_state(&app, false, None);
+            }
+            show = Show::default();
+            std::thread::sleep(Duration::from_millis(100));
+            last = Instant::now();
+            continue;
+        }
+        if sdk.is_none() {
+            // Tried and failed: don't retry every frame (once a minute).
+            if tried.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+            tried = Some(Instant::now());
+            match sdk::Sdk::open() {
+                Ok(s) => {
+                    eprintln!("[keyboard] lighting started");
+                    sdk = Some(s);
+                    set_state(&app, true, None);
+                }
+                Err(e) => {
+                    eprintln!("[keyboard] {e}");
+                    set_state(&app, false, Some(e));
+                    continue;
+                }
+            }
+        }
+        let dt = last.elapsed().as_secs_f32();
+        last = Instant::now();
+        if !now.running {
+            mono.iter_mut().for_each(|m| *m = 0.0);
+        }
+        let (frame, _) = show.step(&mono, now.rate, dt);
+        if let Some(s) = &sdk {
+            s.show(&frame.bitmap, &frame.extra);
+        }
+        if let Some(rest) = FRAME.checked_sub(started.elapsed()) {
+            std::thread::sleep(rest);
+        }
+    }
+    if let Some(s) = sdk.take() {
         s.close();
         eprintln!("[keyboard] lighting handed back to G HUB");
     }
-    i.prev = None;
-    i.prio = 0;
-}
-
-fn watchdog(app: AppHandle) {
-    loop {
-        std::thread::sleep(Duration::from_millis(500));
-        let st = app.state::<KbState>();
-        let mut i = st.inner.lock().unwrap();
-        if i.sdk.is_some() && i.last.is_none_or(|t| t.elapsed() > IDLE) {
-            release(&mut i);
-        }
-        if i.sdk.is_none() {
-            i.watchdog = false;
-            return;
-        }
-    }
+    set_state(&app, false, None);
 }
 
 #[cfg(windows)]
@@ -186,14 +165,21 @@ mod sdk {
     type FnInt = unsafe extern "C" fn(i32) -> bool;
     type FnRgb = unsafe extern "C" fn(i32, i32, i32) -> bool;
     type FnBitmap = unsafe extern "C" fn(*mut u8) -> bool;
+    type FnKey = unsafe extern "C" fn(i32, i32, i32, i32) -> bool;
     type FnVoid = unsafe extern "C" fn();
 
     const LOGI_DEVICETYPE_ALL: i32 = 7;
+    const LOGI_DEVICETYPE_RGB: i32 = 2;
+    const LOGI_DEVICETYPE_PERKEY_RGB: i32 = 4;
+    /// G1-G5 and the logo, by Logitech's key names.
+    const EXTRA_KEYS: [i32; crate::keyboard_fx::EXTRA] = [0xFFF1, 0xFFF2, 0xFFF3, 0xFFF4, 0xFFF5, 0xFFFF1];
     /// G HUB (and the older Logitech Gaming Software) register their LED
     /// library under this class id.
     const CLSID: &str = r"SOFTWARE\Classes\CLSID\{a6519e67-7632-4375-afdf-caa889744403}\ServerBinary";
 
     pub struct Sdk {
+        target: FnInt,
+        set_key: Option<FnKey>,
         set_lighting: FnRgb,
         set_bitmap: FnBitmap,
         restore: FnBool,
@@ -224,6 +210,8 @@ mod sdk {
                 let init: FnName = *lib.get::<FnName>(b"LogiLedInitWithName\0").map_err(|e| e.to_string())?;
                 let target: FnInt = *lib.get::<FnInt>(b"LogiLedSetTargetDevice\0").map_err(|e| e.to_string())?;
                 let sdk = Sdk {
+                    target,
+                    set_key: lib.get::<FnKey>(b"LogiLedSetLightingForKeyWithKeyName\0").ok().map(|f| *f),
                     set_lighting: *lib.get::<FnRgb>(b"LogiLedSetLighting\0").map_err(|e| e.to_string())?,
                     set_bitmap: *lib.get::<FnBitmap>(b"LogiLedSetLightingFromBitmap\0").map_err(|e| e.to_string())?,
                     restore: *lib.get::<FnBool>(b"LogiLedRestoreLighting\0").map_err(|e| e.to_string())?,
@@ -243,12 +231,23 @@ mod sdk {
             }
         }
 
-        pub fn show(&self, bitmap: &[u8], avg: [i32; 3]) {
+        /// Keys from the bitmap, G keys and logo one by one, and other
+        /// LIGHTSYNC gear (mice, headsets) in the logo's colour. Each kind is
+        /// targeted on its own: lighting "everything" in one colour would
+        /// also paint over the keyboard's keys.
+        pub fn show(&self, bitmap: &[u8], extra: &[[i32; 3]; crate::keyboard_fx::EXTRA]) {
             let mut b = bitmap.to_vec();
+            let logo = extra[extra.len() - 1];
             unsafe {
-                // Zones first (G keys, logo, mice, headsets), then the keys.
-                (self.set_lighting)(avg[0], avg[1], avg[2]);
+                (self.target)(LOGI_DEVICETYPE_RGB);
+                (self.set_lighting)(logo[0], logo[1], logo[2]);
+                (self.target)(LOGI_DEVICETYPE_PERKEY_RGB);
                 (self.set_bitmap)(b.as_mut_ptr());
+                if let Some(set_key) = self.set_key {
+                    for (k, c) in EXTRA_KEYS.iter().zip(extra) {
+                        set_key(*k, c[0], c[1], c[2]);
+                    }
+                }
             }
         }
 
@@ -269,34 +268,7 @@ mod sdk {
         pub fn open() -> Result<Sdk, String> {
             Err("Keyboard lighting needs Windows with Logitech G HUB.".into())
         }
-        pub fn show(&self, _bitmap: &[u8], _avg: [i32; 3]) {}
+        pub fn show(&self, _bitmap: &[u8], _extra: &[[i32; 3]; crate::keyboard_fx::EXTRA]) {}
         pub fn close(self) {}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frames_become_bright_bgra_keys() {
-        let mut rgba = vec![0u8; KEYS * 4];
-        // First key dark red, second mid grey, rest black.
-        rgba[..4].copy_from_slice(&[64, 0, 0, 255]);
-        rgba[4..8].copy_from_slice(&[128, 128, 128, 255]);
-        let mut prev = None;
-        let (b, avg) = to_bitmap(&rgba, &mut prev);
-        // BGRA order, red lifted well above its 25%.
-        assert_eq!((b[0], b[1]), (0, 0));
-        assert!(b[2] > 110, "{}", b[2]);
-        assert_eq!(b[3], 255);
-        // Grey stays grey, brighter.
-        assert!(b[4] == b[5] && b[5] == b[6] && b[6] > 160);
-        // Black stays off.
-        assert_eq!(&b[8..11], &[0, 0, 0]);
-        assert!(avg[0] >= avg[1]);
-        // The next frame blends with this one.
-        let (b2, _) = to_bitmap(&vec![0u8; KEYS * 4], &mut prev);
-        assert!(b2[2] > 0 && b2[2] < b[2]);
     }
 }

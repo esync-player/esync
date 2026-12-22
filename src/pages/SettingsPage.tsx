@@ -11,6 +11,7 @@ import { AboutSection } from "../components/Updates";
 import { android, isIOS, isPhone } from "../platform";
 import { usePlayer } from "../player/PlayerContext";
 import { useVisPrefs } from "../vis/prefs";
+import { setKeyboardLighting } from "../vis/keyboard";
 import { PhoneCheckList } from "../phone/PhoneCheck";
 
 /** The visualizer behind the menus (phone) or the window (desktop). */
@@ -35,7 +36,7 @@ function BackgroundVisSection() {
   );
 }
 
-/** Computer: Logitech keyboard lights follow the visualizer. */
+/** Computer: Logitech keyboard lights put on a show to the music. */
 function KeyboardSection() {
   const [prefs, setPrefs] = useVisPrefs();
   const [status, setStatus] = useState<{ supported: boolean; active: boolean; message: string | null } | null>(null);
@@ -48,14 +49,14 @@ function KeyboardSection() {
   if (status && !status.supported) return null;
   const toggle = (v: boolean) => {
     setPrefs({ keyboard: v });
-    if (!v) invoke("kb_release").catch(() => {});
+    setKeyboardLighting(v);
   };
   return (
     <Section title="Keyboard lighting">
-      <Toggle label="Light the keyboard with the visualizer" checked={prefs.keyboard} onChange={toggle} />
+      <Toggle label="Light up the keyboard to the music" checked={prefs.keyboard} onChange={toggle} />
       <Typography variant="body2" color="text.secondary">
-        For Logitech G keyboards with per-key lighting, like the G815 (Logitech G HUB must be running). The keys show the visualizer's picture while music plays, and
-        G HUB's own lighting comes back when it stops.
+        For Logitech G keyboards with per-key lighting, like the G815 (Logitech G HUB must be running). While music plays, every key lights on its own:
+        kicks roll waves across the keys, snares slash across, hi-hats spark single keys, and drops flash the whole board. G HUB's own lighting comes back when the music stops.
       </Typography>
       {prefs.keyboard && status?.message && <Alert severity="info">{status.message}</Alert>}
       {prefs.keyboard && status?.active && <Typography variant="body2" color="success.main">Lighting the keyboard now.</Typography>}

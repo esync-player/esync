@@ -5,6 +5,7 @@ import "@fontsource/space-grotesk/latin-600.css";
 import "@fontsource/space-grotesk/latin-700.css";
 import App from "./App";
 import { isIOS } from "./platform";
+import { startKeyboardLighting } from "./vis/keyboard";
 
 // iPhone and iPad: the app fills the screen, so keep it clear of the notch,
 // the status bar and the home bar. #root becomes the frame that everything
@@ -24,6 +25,9 @@ if (isIOS) {
 // The visualizer (Butterchurn and its presets, a few MB) loads only when it's opened.
 const VisWindow = lazy(() => import("./vis/VisWindow"));
 const TvWindow = lazy(() => import("./vis/TvWindow"));
+
+// The main window tells the app whether to light the keyboard.
+if (!window.location.hash.startsWith("#vis") && window.location.hash !== "#tv") startKeyboardLighting();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
