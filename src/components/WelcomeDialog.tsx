@@ -4,7 +4,7 @@ import { Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlL
 import FolderField from "./FolderField";
 import BrandMark, { Wordmark } from "./BrandMark";
 import { Settings } from "../api";
-import { android, isPhone } from "../platform";
+import { android, isIOS, isPhone } from "../platform";
 
 export default function WelcomeDialog({ settings, onDone }: { settings: Settings; onDone: (s: Settings, goToDj: boolean) => void }) {
   const [library, setLibrary] = useState(settings.library_root);
@@ -30,8 +30,12 @@ export default function WelcomeDialog({ settings, onDone }: { settings: Settings
               ? "eSync plays the music files on this phone, with your ratings and playlists. Everything stays on your phone."
               : "eSync plays and organizes the music files on your computer, and its DJ builds shows from your own songs. Everything stays on your computer."}
           </Typography>
-          <FolderField label="Where is your music?" value={library} onChange={setLibrary}
-            helperText="The folder that holds your songs (subfolders included). You can change it later in Settings." />
+          {isIOS ? (
+            <Typography variant="body2">{"In the Files app: On My iPhone (or iPad) › eSync › Music. Copy your songs there from a computer (Finder, or the Apple Devices app on Windows), or save them there from any app."} Or sign in to Google Drive in Settings to stream your library.</Typography>
+          ) : (
+            <FolderField label="Where is your music?" value={library} onChange={setLibrary}
+              helperText="The folder that holds your songs (subfolders included). You can change it later in Settings." />
+          )}
           {/* Same place and size either way, so nothing jumps under a finger. */}
           {isPhone && android && (access
             ? <Button variant="outlined" color="success" disabled sx={{ "&.Mui-disabled": { color: "success.main", borderColor: "success.main" } }}>✓ eSync can see your music</Button>

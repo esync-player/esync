@@ -358,6 +358,17 @@ impl Player {
         lock(&self.shared.vis).bytes(n, lead_ms)
     }
 
+    /// Where the visualizer audio is, `lead_ms` after what is heard now.
+    pub fn vis_now(&self, lead_ms: u32) -> crate::vis::VisNow {
+        lock(&self.shared.vis).now(lead_ms)
+    }
+
+    /// Decoded audio (before volume) from stream frame `from`, for the TV
+    /// stream; None once a seek or new queue started another generation.
+    pub fn vis_pcm(&self, gen: u64, from: u64, n: usize) -> Option<Vec<f32>> {
+        lock(&self.shared.vis).pcm(gen, from, n)
+    }
+
     /// Decode `ms` further ahead than usual, so [`Player::vis_bytes`] can
     /// look that far ahead (0 when nothing needs it).
     pub fn set_vis_lookahead(&self, ms: u32) {

@@ -32,6 +32,13 @@ pub struct Provider {
     pub token_extra: &'static [(&'static str, &'static str)],
     /// Who signed in, from a fresh access token (to show in Settings).
     pub who: fn(&str) -> Option<String>,
+    /// Where the sign-in page sends the answer, when it isn't [`REDIRECT`]
+    /// (Google on an iPhone: an address made from eSync's client id).
+    pub redirect: Option<fn() -> String>,
+}
+
+fn redirect_of(p: &Provider) -> String {
+    p.redirect.map_or_else(|| REDIRECT.to_string(), |f| f())
 }
 
 struct Pending {
@@ -64,12 +71,12 @@ pub fn begin(app: &AppHandle, p: &'static Provider) -> Result<String, String> {
         "{}?client_id={}&response_type=code&redirect_uri={}&code_challenge={challenge}&code_challenge_method=S256&state={state}{}",
         p.authorize,
         super::enc(p.client_id),
-        super::enc(REDIRECT),
+        super::enc(&redirect_of(p)),
         p.extra
     );
     *PENDING.lock().unwrap() = Some(Pending { provider: p, state, verifier, started: Instant::now() });
     *RESULT.lock().unwrap() = None;
-    if !cfg!(target_os = "android") {
+    if !cfg!(target_os = "android") && p.redirect.is_none() {
         listen(app)?;
     }
     Ok(url)
@@ -226,7 +233,8 @@ fn handle(app: &AppHandle, req: tiny_http::Request) -> bool {
 
 fn exchange(app: &AppHandle, p: &Pending, code: &str) -> Result<(), String> {
     let pr = p.provider;
-    let mut form: Vec<(&str, &str)> = vec![("grant_type", "authorization_code"), ("code", code), ("client_id", pr.client_id), ("redirect_uri", REDIRECT), ("code_verifier", &p.verifier)];
+    let redirect = redirect_of(pr);
+    let mut form: Vec<(&str, &str)> = vec![("grant_type", "authorization_code"), ("code", code), ("client_id", pr.client_id), ("redirect_uri", &redirect), ("code_verifier", &p.verifier)];
     form.extend_from_slice(pr.token_extra);
     let v = token_call(pr, &form)?;
     let refresh = v["refresh_token"].as_str().unwrap_or_default().to_string();

@@ -88,8 +88,9 @@ pub fn app_version(app: AppHandle) -> AppVersion {
     AppVersion { version: app.package_info().version.to_string(), installed: is_installed_build(&app) }
 }
 
-/// Phones: `latest.json` names the newest APK under `android`. Android
-/// installs it from the browser's download after the listener taps it.
+/// Phones: `latest.json` names the newest APK under `android` (and the
+/// iPhone/iPad app under `ios`). Android installs it from the browser's
+/// download after the listener taps it; an iPhone shows where to get it.
 #[cfg(mobile)]
 #[tauri::command]
 pub async fn check_for_update(app: AppHandle) -> CmdResult<Option<UpdateInfo>> {
@@ -101,7 +102,9 @@ pub async fn check_for_update(app: AppHandle) -> CmdResult<Option<UpdateInfo>> {
     })
     .await
     .map_err(err)??;
-    let Some(a) = feed.get("android") else { return Ok(None) };
+    // iPhones and iPads get theirs as an .ipa (installed with Sideloadly).
+    let key = if cfg!(target_os = "ios") { "ios" } else { "android" };
+    let Some(a) = feed.get(key) else { return Ok(None) };
     let (Some(v), Some(url)) = (a["version"].as_str(), a["url"].as_str()) else { return Ok(None) };
     let newer = semver::Version::parse(v)
         .map(|v| v > app.package_info().version)

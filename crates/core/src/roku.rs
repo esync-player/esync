@@ -151,6 +151,12 @@ pub fn keypress(ip: &str, key: &str) -> Result<()> {
 /// Wake the TV (if it's asleep) and open our channel, telling it where the
 /// stream is.
 pub fn wake_and_launch(ip: &str, server: &str) -> Result<()> {
+    wake(ip)?;
+    launch(ip, server)
+}
+
+/// Turn the TV on if it's asleep, and wait until it can open apps.
+pub fn wake(ip: &str) -> Result<()> {
     let info = device_info(ip)?;
     if info.is_tv && info.power != "PowerOn" {
         keypress(ip, "PowerOn")?;
@@ -164,6 +170,11 @@ pub fn wake_and_launch(ip: &str, server: &str) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(1500));
     }
+    Ok(())
+}
+
+/// Open our channel, telling it where the stream is.
+pub fn launch(ip: &str, server: &str) -> Result<()> {
     let path = format!("/launch/dev?server={}", url_encode(server));
     let r = http(
         ip,
@@ -181,6 +192,17 @@ pub fn wake_and_launch(ip: &str, server: &str) -> Result<()> {
         )),
         404 => Err(Error::Other("The visualizer app isn't installed on the TV yet.".into())),
         s => Err(Error::Other(format!("The TV answered {s} when opening the app"))),
+    }
+}
+
+/// Send a message to the channel that is open on the TV (ECP "input"):
+/// it arrives there as an roInputEvent with these fields.
+pub fn input(ip: &str, fields: &[(&str, &str)]) -> Result<()> {
+    let q: Vec<String> = fields.iter().map(|(k, v)| format!("{}={}", url_encode(k), url_encode(v))).collect();
+    let r = http(ip, ECP_PORT, "POST", &format!("/input?{}", q.join("&")), &[], &[], Duration::from_secs(2))?;
+    match r.status {
+        200..=299 => Ok(()),
+        s => Err(Error::Other(format!("The TV answered {s} to a message for the app"))),
     }
 }
 

@@ -1,4 +1,4 @@
-# Builds eSync for Windows, Mac and Android and publishes it as an update
+# Builds eSync for Windows, Mac, Android and iPhone/iPad and publishes it as an update
 # that installed copies pick up by themselves.
 #
 # Builds run ONLY in the public project (esync-player/esync), where GitHub
@@ -308,10 +308,87 @@ jobs:
       signed: ${{ steps.key.outputs.signed }}
       version: ${{ steps.ver.outputs.version }}
 
+  # iPhone and iPad: one app for both (64-bit ARM, A-chip and M-chip). Not
+  # signed (that needs a paid Apple Developer account): Sideloadly signs it
+  # with your own Apple ID when it puts it on the phone, and that signature
+  # lasts 7 days. Optional, like the Mac build.
+  #
+  # Google Drive sign-in on the iPhone needs the "iOS" OAuth client id of
+  # the eSync Google Cloud project in the GOOGLE_IOS_CLIENT_ID repository
+  # variable (not secret). Without it the app still plays its own folder and
+  # WebDAV, and says Google Drive isn't set up.
+  ios:
+    if: github.repository == 'esync-player/esync'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ios
+
+      - name: Set the version
+        id: ver
+        run: |
+          v="1.0.${{ github.run_number }}"
+          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$v';fs.writeFileSync(f,JSON.stringify(c,null,2))"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci --no-fund --no-audit
+
+      - name: Google Drive sign-in
+        env:
+          GID: ${{ vars.GOOGLE_IOS_CLIENT_ID }}
+        run: |
+          if [ -z "$GID" ]; then
+            echo "::warning::No GOOGLE_IOS_CLIENT_ID variable: this iPhone app can't sign in to Google Drive."
+            exit 0
+          fi
+          echo "ESYNC_GOOGLE_IOS_CLIENT_ID=$GID" >> "$GITHUB_ENV"
+          # Google sends its answer to com.googleusercontent.apps.<id>:/...
+          scheme="com.googleusercontent.apps.${GID%.apps.googleusercontent.com}"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" \
+            -c "Add :CFBundleURLTypes:0 dict" \
+            -c "Add :CFBundleURLTypes:0:CFBundleURLName string google" \
+            -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" \
+            -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string $scheme" \
+            src-tauri/Info.ios.plist
+
+      - name: Make the Xcode project
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          npx tauri ios init --ci
+
+      - name: Build the app
+        run: npx tauri ios build --no-sign --target aarch64 --ci
+
+      - name: Collect the app
+        run: |
+          mkdir out
+          ipa=$(find src-tauri/gen/apple/build -name '*.ipa' | head -1)
+          test -n "$ipa"
+          cp "$ipa" out/esync-ios.ipa
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esync-ios-${{ steps.ver.outputs.version }}
+          path: out/
+          retention-days: 30
+
   # Only main reaches the installed app. A Mac or Android build is optional:
   # if one fails, Windows still publishes.
   publish:
-    needs: [build, mac, android]
+    needs: [build, mac, android, ios]
     if: always() && needs.build.result == 'success' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
@@ -339,6 +416,12 @@ jobs:
           name: esync-android-${{ needs.build.outputs.version }}
           path: apk
 
+      - uses: actions/download-artifact@v4
+        if: needs.ios.result == 'success'
+        with:
+          name: esync-ios-${{ needs.build.outputs.version }}
+          path: ipa
+
       - name: Write the update feed
         run: |
           cd out
@@ -364,6 +447,12 @@ jobs:
             jq --arg v "$VERSION" \
                --arg url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/eSync-${VERSION}.apk" \
                '.android = {version: $v, url: $url}' latest.json > l && mv l latest.json
+          fi
+          # iPhones and iPads: the app shows that a new .ipa is out.
+          if [ -s ../ipa/esync-ios.ipa ]; then
+            jq --arg v "$VERSION" \
+               --arg url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/eSync-${VERSION}.ipa" \
+               '.ios = {version: $v, url: $url}' latest.json > l && mv l latest.json
           fi
           cat latest.json
 
@@ -399,6 +488,10 @@ jobs:
           if [ -s apk/esync-android.apk ]; then
             cp apk/esync-android.apk "out/eSync-${VERSION}.apk"
             files+=("out/eSync-${VERSION}.apk")
+          fi
+          if [ -s ipa/esync-ios.ipa ]; then
+            cp ipa/esync-ios.ipa "out/eSync-${VERSION}.ipa"
+            files+=("out/eSync-${VERSION}.ipa")
           fi
           # A re-run (e.g. after the Mac job waited for a machine) adds its
           # files to the release the first run made.

@@ -5,6 +5,10 @@
 //! GPU). The chunks come here, ffmpeg cuts them into a live HLS stream, and
 //! a small web server hands that to our Roku channel. The TV's remote talks
 //! back through `/control`.
+//!
+//! Several TVs can watch the same stream (one per room). With "Sound on the
+//! TVs" the stream carries the music too (see `tv_audio`), and each TV is
+//! held back just enough that every room plays the same beat as this PC.
 
 use crate::{err, CmdResult};
 use rbsync_core::roku::{self, RokuDevice};
@@ -27,11 +31,33 @@ const PORTS: std::ops::Range<u16> = 47810..47820;
 /// Credential Manager name for the TV's developer password.
 const PASSWORD_KEY: &str = "roku-developer-password";
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+struct TvEntry {
+    ip: String,
+    name: String,
+    /// "Send to TV" includes this one.
+    on: bool,
+    /// Version of our app last installed on it (see [`CHANNEL_VERSION`]).
+    channel: u32,
+}
+
+/// Bumped when the TV app changes in a way the PC relies on: "Send to TV"
+/// reinstalls it on TVs that have an older one. 2: sound, pause, hold.
+const CHANNEL_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct TvSettings {
+    /// The TVs (one per room). Older versions had a single `ip`/`name`,
+    /// moved in here by [`load`].
+    tvs: Vec<TvEntry>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     ip: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     name: String,
+    /// The stream carries the music as well as the picture.
+    sound: bool,
     /// Developer-mode password. Older versions kept it here in plain text;
     /// it now lives in Windows Credential Manager and this is always empty
     /// once [`load`] has moved it.
@@ -62,8 +88,10 @@ pub struct StreamParams {
 impl Default for TvSettings {
     fn default() -> Self {
         Self {
+            tvs: Vec::new(),
             ip: String::new(),
             name: String::new(),
+            sound: true,
             password: String::new(),
             token: String::new(),
             delay_ms: 4000,
@@ -76,10 +104,17 @@ impl Default for TvSettings {
 }
 
 #[derive(Serialize)]
-pub struct TvSettingsView {
+pub struct TvView {
     ip: String,
     name: String,
+    on: bool,
     has_password: bool,
+}
+
+#[derive(Serialize)]
+pub struct TvSettingsView {
+    tvs: Vec<TvView>,
+    sound: bool,
     delay_ms: u32,
 }
 
@@ -94,6 +129,15 @@ fn load(app: &AppHandle) -> TvSettings {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
     let mut changed = false;
+    // One TV from an older version: it becomes the first in the list.
+    if !s.ip.is_empty() {
+        if !s.tvs.iter().any(|t| t.ip == s.ip) {
+            s.tvs.insert(0, TvEntry { ip: std::mem::take(&mut s.ip), name: std::mem::take(&mut s.name), on: true, channel: 1 });
+        }
+        s.ip.clear();
+        s.name.clear();
+        changed = true;
+    }
     // Move a password saved by an older version into Credential Manager.
     if !s.password.is_empty() && crate::secret::set(PASSWORD_KEY, &s.password).is_ok() {
         s.password.clear();
@@ -109,8 +153,16 @@ fn load(app: &AppHandle) -> TvSettings {
     s
 }
 
-fn password(s: &TvSettings) -> String {
-    crate::secret::get(PASSWORD_KEY).unwrap_or_else(|| s.password.clone())
+/// The developer password of the TV at `ip`; TVs without their own use the
+/// first one saved (most people pick the same password for each).
+fn password(s: &TvSettings, ip: &str) -> String {
+    crate::secret::get(&format!("{PASSWORD_KEY}-{ip}"))
+        .or_else(|| crate::secret::get(PASSWORD_KEY))
+        .unwrap_or_else(|| s.password.clone())
+}
+
+fn on_tvs(s: &TvSettings) -> Vec<TvEntry> {
+    s.tvs.iter().filter(|t| t.on && !t.ip.is_empty()).cloned().collect()
 }
 
 /// 128 random bits as hex, from the OS-seeded hasher keys.
@@ -135,6 +187,22 @@ fn save(app: &AppHandle, s: &TvSettings) -> CmdResult<()> {
 struct Encoder {
     child: Child,
     tx: SyncSender<Vec<u8>>,
+    _audio: Option<crate::tv_audio::Pump>,
+}
+
+/// Send a message to the eSync app on every TV the stream went to.
+pub(crate) fn tell_tvs(app: &AppHandle, fields: &[(&str, &str)]) {
+    let ips = app.state::<TvState>().live.lock().unwrap().clone();
+    let fields: Vec<(String, String)> = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    for ip in ips {
+        let f = fields.clone();
+        std::thread::spawn(move || {
+            let f: Vec<(&str, &str)> = f.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            if let Err(e) = roku::input(&ip, &f) {
+                eprintln!("[tv] {ip}: {e}");
+            }
+        });
+    }
 }
 
 #[derive(Default)]
@@ -147,13 +215,17 @@ pub struct TvState {
     status: Mutex<TvStatus>,
     chunks: std::sync::atomic::AtomicU64,
     /// Wall-clock time (unix ms) the first streamed frame was drawn.
-    t0_ms: Mutex<Option<f64>>,
+    pub(crate) t0_ms: Mutex<Option<f64>>,
     /// Segment number -> when the TV first asked for it (unix ms).
     seg_requests: Mutex<Vec<(u64, f64)>>,
     /// Segment length of the running stream (ms).
     seg_ms: std::sync::atomic::AtomicU64,
     /// Bumped per Send to TV so an older lag-measuring thread stops.
     measure_run: std::sync::atomic::AtomicU64,
+    /// How far ahead the picture (and sound) is drawn, ms.
+    pub(crate) lead_ms: std::sync::atomic::AtomicU32,
+    /// The TVs the stream was sent to.
+    live: Mutex<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -338,9 +410,26 @@ fn has_nvenc(ffmpeg: &std::path::Path) -> bool {
 
 /// Start ffmpeg. `input`: "h264" (already encoded: just cut into segments)
 /// or "webm" (MediaRecorder output: re-encode, on the GPU if possible).
-fn start_encoder(app: &AppHandle, input: &str, fps: u32, seg_ms: u32, list_size: u32) -> CmdResult<()> {
+fn start_encoder(app: &AppHandle, input: &str, fps: u32, seg_ms: u32, list_size: u32, sound: bool) -> CmdResult<()> {
     let st = app.state::<TvState>();
     stop_encoder(&st);
+    // The music comes in over a local socket (a second pipe isn't portable).
+    let audio = if sound { Some(crate::tv_audio::listen().map_err(err)?) } else { None };
+    let audio_in: Vec<String> = match &audio {
+        Some((_, port)) => [
+            "-thread_queue_size", "1024",
+            "-f", "s16le", "-ar", &crate::tv_audio::OUT_RATE.to_string(), "-ac", "2",
+            "-i", &format!("tcp://127.0.0.1:{port}"),
+        ]
+        .map(String::from)
+        .to_vec(),
+        None => Vec::new(),
+    };
+    let audio_out: Vec<String> = if sound {
+        ["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "256k", "-ar", "48000"].map(String::from).to_vec()
+    } else {
+        Vec::new()
+    };
     let ffmpeg = rbsync_core::transcode::find_ffmpeg()
         .ok_or("ffmpeg is needed for the TV stream. Install it from the Settings page.")?;
     let dir = hls_dir();
@@ -359,12 +448,21 @@ fn start_encoder(app: &AppHandle, input: &str, fps: u32, seg_ms: u32, list_size:
         "h264" => {
             args.extend(
                 [
+                    "-thread_queue_size",
+                    "1024",
                     "-f",
                     "h264",
                     "-framerate",
                     &fps_s,
                     "-i",
                     "pipe:0",
+                ]
+                .map(String::from),
+            );
+            args.extend(audio_in.iter().cloned());
+            args.extend(audio_out.iter().cloned());
+            args.extend(
+                [
                     "-c:v",
                     "copy",
                     // Raw H.264 carries no timestamps: number the frames.
@@ -375,12 +473,10 @@ fn start_encoder(app: &AppHandle, input: &str, fps: u32, seg_ms: u32, list_size:
             );
         }
         _ => {
-            args.extend(
-                [
-                    "-f", "webm", "-i", "pipe:0", "-r", &fps_s, "-pix_fmt", "yuv420p",
-                ]
-                .map(String::from),
-            );
+            args.extend(["-thread_queue_size", "1024", "-f", "webm", "-i", "pipe:0"].map(String::from));
+            args.extend(audio_in.iter().cloned());
+            args.extend(audio_out.iter().cloned());
+            args.extend(["-r", &fps_s, "-pix_fmt", "yuv420p"].map(String::from));
             if has_nvenc(&ffmpeg) {
                 args.extend(
                     [
@@ -506,7 +602,8 @@ fn start_encoder(app: &AppHandle, input: &str, fps: u32, seg_ms: u32, list_size:
             }
         }
     });
-    *st.encoder.lock().unwrap() = Some(Encoder { child, tx });
+    let pump = audio.map(|(l, _)| crate::tv_audio::start(app.clone(), l));
+    *st.encoder.lock().unwrap() = Some(Encoder { child, tx, _audio: pump });
     Ok(())
 }
 
@@ -528,38 +625,69 @@ fn delay_ms(app: &AppHandle) -> u32 {
     load(app).delay_ms
 }
 
-// ---- Commands ----
-
-#[tauri::command]
-pub fn tv_settings(app: AppHandle) -> TvSettingsView {
-    let s = load(&app);
-    let has_password = !password(&s).is_empty();
+fn view(s: &TvSettings) -> TvSettingsView {
     TvSettingsView {
-        has_password,
-        ip: s.ip,
-        name: s.name,
+        tvs: s
+            .tvs
+            .iter()
+            .map(|t| TvView { ip: t.ip.clone(), name: t.name.clone(), on: t.on, has_password: !password(s, &t.ip).is_empty() })
+            .collect(),
+        sound: s.sound,
         delay_ms: s.delay_ms,
     }
 }
 
+// ---- Commands ----
+
 #[tauri::command]
+pub fn tv_settings(app: AppHandle) -> TvSettingsView {
+    view(&load(&app))
+}
+
+/// Change settings. With `ip`: add that TV (sending to it) or change it:
+/// `name`, `on` (include it in "Send to TV"), `password`, `remove`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn tv_set_settings(
     app: AppHandle,
     ip: Option<String>,
     name: Option<String>,
     password: Option<String>,
     delay_ms: Option<u32>,
+    on: Option<bool>,
+    remove: Option<bool>,
+    sound: Option<bool>,
 ) -> CmdResult<()> {
     let mut s = load(&app);
-    if let Some(v) = ip {
-        s.ip = v.trim().to_string();
-    }
-    if let Some(v) = name {
-        s.name = v;
+    let ip = ip.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    if let Some(ip) = &ip {
+        if remove == Some(true) {
+            s.tvs.retain(|t| &t.ip != ip);
+        } else {
+            if !s.tvs.iter().any(|t| &t.ip == ip) {
+                s.tvs.push(TvEntry { ip: ip.clone(), name: String::new(), on: true, channel: 0 });
+            }
+            let t = s.tvs.iter_mut().find(|t| &t.ip == ip).expect("just added");
+            if let Some(v) = name {
+                t.name = v;
+            }
+            if let Some(v) = on {
+                t.on = v;
+            }
+        }
     }
     if let Some(v) = password {
-        crate::secret::set(PASSWORD_KEY, &v)?;
+        // The first password saved is every TV's fallback.
+        if crate::secret::get(PASSWORD_KEY).is_none() || ip.is_none() {
+            crate::secret::set(PASSWORD_KEY, &v)?;
+        }
+        if let Some(ip) = &ip {
+            crate::secret::set(&format!("{PASSWORD_KEY}-{ip}"), &v)?;
+        }
         s.password.clear();
+    }
+    if let Some(v) = sound {
+        s.sound = v;
     }
     save(&app, &s)?;
     if let Some(v) = delay_ms {
@@ -573,6 +701,7 @@ fn set_delay(app: &AppHandle, ms: u32) {
     let mut s = load(app);
     s.delay_ms = ms.clamp(0, 12_000);
     let _ = save(app, &s);
+    app.state::<TvState>().lead_ms.store(s.delay_ms, std::sync::atomic::Ordering::Relaxed);
     if app.state::<TvState>().status.lock().unwrap().active {
         app.state::<crate::player::PlayerState>().player().set_vis_lookahead(s.delay_ms + 1000);
     }
@@ -591,36 +720,58 @@ pub async fn tv_discover() -> Vec<RokuDevice> {
         .unwrap_or_default()
 }
 
-/// Put the visualizer app on the TV (developer mode).
+/// Put the eSync app on a TV (developer mode): the one at `ip`, else every
+/// TV that is ticked.
 #[tauri::command]
-pub async fn tv_install(app: AppHandle) -> CmdResult<String> {
+pub async fn tv_install(app: AppHandle, ip: Option<String>) -> CmdResult<String> {
     let mut s = load(&app);
-    if s.ip.is_empty() {
+    let targets: Vec<TvEntry> = match ip {
+        Some(ip) => s.tvs.iter().filter(|t| t.ip == ip).cloned().collect(),
+        None => on_tvs(&s),
+    };
+    if targets.is_empty() {
         return Err("Pick your TV first.".into());
     }
-    if password(&s).is_empty() {
-        return Err("Enter the TV's developer password first.".into());
-    }
-    let server = server_url(&app, &s.ip)?;
     s.build += 1;
-    let zip = roku::channel_zip(&server, s.build).map_err(err)?;
-    let (ip, pass) = (s.ip.clone(), password(&s));
-    let msg = tauri::async_runtime::spawn_blocking(move || roku::install(&ip, &pass, &zip))
-        .await
-        .map_err(err)?
-        .map_err(err)?;
     save(&app, &s)?;
-    Ok(msg)
+    let mut msgs = Vec::new();
+    for t in &targets {
+        let label = if t.name.is_empty() { t.ip.clone() } else { t.name.clone() };
+        let pass = password(&s, &t.ip);
+        if pass.is_empty() {
+            msgs.push(format!("{label}: enter the TV's developer password first."));
+            continue;
+        }
+        let server = server_url(&app, &t.ip)?;
+        let zip = roku::channel_zip(&server, s.build).map_err(err)?;
+        let ip = t.ip.clone();
+        let r = tauri::async_runtime::spawn_blocking(move || roku::install(&ip, &pass, &zip)).await.map_err(err)?;
+        if r.is_ok() {
+            let mut cur = load(&app);
+            if let Some(e) = cur.tvs.iter_mut().find(|e| e.ip == t.ip) {
+                e.channel = CHANNEL_VERSION;
+            }
+            save(&app, &cur)?;
+        }
+        match r {
+            Ok(m) if targets.len() == 1 => return Ok(m),
+            Ok(m) => msgs.push(format!("{label}: {m}")),
+            Err(e) if targets.len() == 1 => return Err(e.to_string()),
+            Err(e) => msgs.push(format!("{label}: {e}")),
+        }
+    }
+    Ok(msgs.join(" "))
 }
 
-/// Start drawing for the TV, then wake the TV and open the app on it.
+/// Start drawing for the TVs, then wake each ticked TV and open the app.
 #[tauri::command]
 pub async fn tv_send(app: AppHandle) -> CmdResult<()> {
     let s = load(&app);
-    if s.ip.is_empty() {
+    let tvs = on_tvs(&s);
+    if tvs.is_empty() {
         return Err("Pick your TV first.".into());
     }
-    let server = server_url(&app, &s.ip)?;
+    let server = server_url(&app, &tvs[0].ip)?;
     if app.get_webview_window("tv").is_none() {
         // Segments left from an earlier run would make the TV start on a
         // stream that's about to vanish (seconds of buffering, extra lag).
@@ -628,38 +779,60 @@ pub async fn tv_send(app: AppHandle) -> CmdResult<()> {
         app.state::<TvState>().seg_requests.lock().unwrap().clear();
     }
     open_window(&app)?;
+    let many = tvs.len() > 1;
     set_status(&app, |st| {
-        st.message = Some("Waking the TV...".into());
+        st.message = Some(if many { "Waking the TVs...".into() } else { "Waking the TV...".into() });
         st.error = None;
     });
-    let ip = s.ip.clone();
-    let srv = server.clone();
-    let r = tauri::async_runtime::spawn_blocking(move || roku::wake_and_launch(&ip, &srv))
-        .await
-        .map_err(err)?;
-    match r {
-        Ok(()) => {
-            set_status(&app, |st| st.message = Some("On the TV".into()));
-            let (app2, ip) = (app.clone(), s.ip.clone());
-            let run = app.state::<TvState>().measure_run.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            std::thread::spawn(move || measure_lag(&app2, &ip, run));
-            Ok(())
-        }
-        Err(e) if e.to_string().contains("isn't installed") && !password(&s).is_empty() => {
-            set_status(&app, |st| {
-                st.message = Some("Installing the app on the TV...".into())
-            });
-            // Installing opens it too.
-            tv_install(app.clone()).await?;
-            set_status(&app, |st| st.message = Some("On the TV".into()));
-            Ok(())
-        }
-        Err(e) => {
-            let msg = e.to_string();
-            set_status(&app, |st| st.error = Some(msg.clone()));
-            Err(msg)
+    // All at once: a TV that is slow to wake doesn't hold up the others.
+    let jobs: Vec<_> = tvs
+        .iter()
+        .map(|t| {
+            let (ip, srv) = (t.ip.clone(), server.clone());
+            // An older app on the TV: wake it, then put the new one on below.
+            let update = t.channel < CHANNEL_VERSION && !password(&s, &t.ip).is_empty();
+            tauri::async_runtime::spawn_blocking(move || {
+                if update {
+                    let _ = roku::wake(&ip);
+                    return Err(rbsync_core::Error::Other("isn't installed (older version)".into()));
+                }
+                roku::wake_and_launch(&ip, &srv)
+            })
+        })
+        .collect();
+    let mut ok = Vec::new();
+    let mut errors = Vec::new();
+    for (t, job) in tvs.iter().zip(jobs) {
+        let label = if t.name.is_empty() { t.ip.clone() } else { t.name.clone() };
+        let r = job.await.map_err(err)?;
+        match r {
+            Ok(()) => ok.push(t.ip.clone()),
+            Err(e) if e.to_string().contains("isn't installed") && !password(&s, &t.ip).is_empty() => {
+                set_status(&app, |st| st.message = Some(format!("Installing the app on {label}...")));
+                // Installing opens it too.
+                match tv_install(app.clone(), Some(t.ip.clone())).await {
+                    Ok(_) => ok.push(t.ip.clone()),
+                    Err(e) => errors.push(if many { format!("{label}: {e}") } else { e }),
+                }
+            }
+            Err(e) => errors.push(if many { format!("{label}: {e}") } else { e.to_string() }),
         }
     }
+    *app.state::<TvState>().live.lock().unwrap() = ok.clone();
+    if ok.is_empty() {
+        let msg = errors.join(" ");
+        set_status(&app, |st| st.error = Some(msg.clone()));
+        return Err(msg);
+    }
+    let names: Vec<String> = tvs.iter().filter(|t| ok.contains(&t.ip)).map(|t| if t.name.is_empty() { t.ip.clone() } else { t.name.clone() }).collect();
+    set_status(&app, |st| {
+        st.message = Some(if many { format!("On {}", names.join(", ")) } else { "On the TV".into() });
+        st.error = (!errors.is_empty()).then(|| errors.join(" "));
+    });
+    let app2 = app.clone();
+    let run = app.state::<TvState>().measure_run.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    std::thread::spawn(move || measure_lag(&app2, &ok, run));
+    Ok(())
 }
 
 #[tauri::command]
@@ -674,6 +847,7 @@ pub fn tv_stop(app: AppHandle) -> CmdResult<()> {
 /// The TV window went away (closed or stopped).
 pub fn stopped(app: &AppHandle) {
     stop_encoder(&app.state::<TvState>());
+    app.state::<TvState>().live.lock().unwrap().clear();
     app.state::<crate::player::PlayerState>()
         .player()
         .set_vis_lookahead(0);
@@ -698,8 +872,9 @@ pub fn tv_stream_start(app: AppHandle, input: String, fps: u32) -> CmdResult<Str
         st.seg_requests.lock().unwrap().clear();
         st.seg_ms.store(seg_ms as u64, std::sync::atomic::Ordering::Relaxed);
     }
-    start_encoder(&app, &input, fps, seg_ms, list_size)?;
     let delay = delay_ms(&app);
+    app.state::<TvState>().lead_ms.store(delay, std::sync::atomic::Ordering::Relaxed);
+    start_encoder(&app, &input, fps, seg_ms, list_size, s.sound)?;
     app.state::<crate::player::PlayerState>()
         .player()
         .set_vis_lookahead(delay + 1000);
@@ -831,39 +1006,89 @@ fn sample_lag(st: &TvState, ip: &str, n: usize) -> Option<f64> {
     median(lags)
 }
 
-/// Keep the drawing lead matched to the TV's actual lag: measure once it
-/// plays, then re-check every 20 s (a rebuffer adds seconds).
-fn measure_lag(app: &AppHandle, ip: &str, run: u64) {
+/// What to do once each TV's lag is known: the lead to draw with (the
+/// slowest TV's lag) and how long to hold back each faster TV so every room
+/// is in step. TVs within `slack` ms of the slowest are left alone.
+fn plan_sync(lags: &[(String, f64)], slack: f64) -> (f64, Vec<(String, u32)>) {
+    let target = lags.iter().map(|(_, l)| *l).fold(0.0f64, f64::max).clamp(0.0, 12_000.0);
+    let holds = lags
+        .iter()
+        .filter(|(_, l)| target - l > slack)
+        .map(|(ip, l)| (ip.clone(), (target - l).round() as u32))
+        .collect();
+    (target, holds)
+}
+
+/// Keep the drawing lead matched to the TVs' actual lag: measure once they
+/// play, then re-check every 20 s (a rebuffer adds seconds). With several
+/// TVs, the lead follows the slowest and the others are held back to match.
+fn measure_lag(app: &AppHandle, ips: &[String], run: u64) {
     let st = app.state::<TvState>();
     let current = || st.measure_run.load(std::sync::atomic::Ordering::Relaxed) == run && st.status.lock().unwrap().active;
     let start = std::time::Instant::now();
-    // Wait for the TV to start playing this stream (it has fetched one of
+    // Wait for a TV to start playing this stream (it has fetched one of
     // the new segments).
     loop {
         if start.elapsed() > std::time::Duration::from_secs(60) {
-            eprintln!("[tv] lag: the TV never started playing");
+            eprintln!("[tv] lag: no TV started playing");
             return;
         }
         let fetched = !st.seg_requests.lock().unwrap().is_empty() && st.t0_ms.lock().unwrap().is_some();
-        if fetched && roku::media_player(ip).is_ok_and(|m| m.state == "play" && m.position_ms.is_some()) {
+        if fetched && ips.iter().any(|ip| roku::media_player(ip).is_ok_and(|m| m.state == "play" && m.position_ms.is_some())) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    // Give the slower TVs a moment to catch up.
+    std::thread::sleep(std::time::Duration::from_secs(if ips.len() > 1 { 5 } else { 3 }));
     let mut applied: Option<f64> = None;
+    // A TV whose hold didn't stick (it jumped back to live) twice is left be.
+    let mut failed_holds: std::collections::HashMap<String, u32> = Default::default();
+    let mut held: Vec<(String, f64)> = Vec::new();
     while current() {
         let n = if applied.is_none() { 24 } else { 12 };
-        if let Some(lag) = sample_lag(&st, ip, n) {
-            let delay = lag.clamp(0.0, 12_000.0);
-            eprintln!("[tv] measured TV lag {delay:.0} ms");
+        // Each TV at the same time.
+        let lags: Vec<(String, f64)> = std::thread::scope(|sc| {
+            let hs: Vec<_> = ips.iter().map(|ip| (ip.clone(), sc.spawn(|| sample_lag(&st, ip, n)))).collect();
+            hs.into_iter().filter_map(|(ip, h)| h.join().ok().flatten().map(|l| (ip, l))).collect()
+        });
+        if !lags.is_empty() {
+            for (ip, lag) in &lags {
+                eprintln!("[tv] measured lag {lag:.0} ms on {ip}");
+                // Did the last hold make it later? If not, it won't.
+                if let Some((_, before)) = held.iter().find(|(h, _)| h == ip) {
+                    if lag - before < 100.0 {
+                        *failed_holds.entry(ip.clone()).or_default() += 1;
+                    }
+                }
+            }
+            held.clear();
+            let usable: Vec<(String, f64)> = lags.iter().filter(|(ip, _)| failed_holds.get(ip).copied().unwrap_or(0) < 2).cloned().collect();
+            let (delay, holds) = plan_sync(if usable.is_empty() { &lags } else { &usable }, 150.0);
             if applied.is_none_or(|d| (d - delay).abs() > 150.0) && current() && load(app).auto_delay {
                 set_delay(app, delay.round() as u32);
-                set_status(app, |s| s.message = Some(format!("On the TV (picture lag {:.1} s, matched automatically)", delay / 1000.0)));
+                let msg = if ips.len() > 1 {
+                    format!("On {} TVs (lag {:.1} s, matched automatically)", lags.len(), delay / 1000.0)
+                } else {
+                    format!("On the TV (picture lag {:.1} s, matched automatically)", delay / 1000.0)
+                };
+                set_status(app, |s| s.message = Some(msg));
                 applied = Some(delay);
             }
+            for (ip, ms) in holds {
+                if failed_holds.get(&ip).copied().unwrap_or(0) >= 2 || ms > 8000 {
+                    continue;
+                }
+                eprintln!("[tv] holding {ip} back {ms} ms");
+                let before = lags.iter().find(|(i, _)| *i == ip).map(|(_, l)| *l).unwrap_or(0.0);
+                if roku::input(&ip, &[("a", "hold"), ("ms", &ms.to_string())]).is_ok() {
+                    held.push((ip, before));
+                }
+            }
         }
-        for _ in 0..20 {
+        // Re-check sooner after a hold.
+        let wait = if held.is_empty() { 20 } else { 6 };
+        for _ in 0..wait {
             if !current() {
                 return;
             }
@@ -884,6 +1109,24 @@ mod tests {
         assert_eq!(strip_token("/tv/live.m3u8", p), None);
         assert_eq!(strip_token("/t/abc1234/tv/live.m3u8", p), None, "a longer token isn't a match");
         assert_eq!(strip_token("/t/wrong/control?a=next", p), None);
+    }
+
+    #[test]
+    fn faster_tvs_are_held_back_to_the_slowest() {
+        let lags = vec![("a".to_string(), 4200.0), ("b".to_string(), 3000.0), ("c".to_string(), 4100.0)];
+        let (lead, holds) = plan_sync(&lags, 150.0);
+        assert_eq!(lead, 4200.0);
+        assert_eq!(holds, vec![("b".to_string(), 1200)]);
+    }
+
+    #[test]
+    fn old_single_tv_settings_still_load() {
+        let s: TvSettings = serde_json::from_str(r#"{"ip":"10.0.0.5","name":"Bedroom","delay_ms":3500}"#).unwrap();
+        assert_eq!(s.ip, "10.0.0.5");
+        assert!(s.tvs.is_empty() && s.sound);
+        let s: TvSettings = serde_json::from_str(r#"{"tvs":[{"ip":"10.0.0.5","name":"Bedroom","on":true}],"sound":false}"#).unwrap();
+        assert_eq!(s.tvs[0].name, "Bedroom");
+        assert!(!s.sound);
     }
 
     #[test]

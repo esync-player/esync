@@ -3,6 +3,7 @@
   <interface>
     <field id="server" type="string" />
     <field id="reload" type="boolean" alwaysNotify="true" />
+    <field id="cmd" type="string" alwaysNotify="true" />
   </interface>
   <script type="text/brightscript" uri="pkg:/components/MainScene.brs" />
   <children>

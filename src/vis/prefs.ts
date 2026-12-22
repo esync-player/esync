@@ -21,6 +21,8 @@ export interface VisPrefs {
   background: boolean;
   /** Phone: frames a second for that background (15, 20 or 30). */
   backgroundFps: number;
+  /** Computer: Logitech keyboard lighting follows the visualizer. */
+  keyboard: boolean;
 }
 
 const KEY = "rbsync.vis";
@@ -37,6 +39,7 @@ const DEFAULTS: VisPrefs = {
   lastPreset: null,
   background: true,
   backgroundFps: 15,
+  keyboard: false,
 };
 
 export function loadVisPrefs(): VisPrefs {

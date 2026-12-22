@@ -25,10 +25,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(target_os = "android")]
 mod android;
-#[cfg(mobile)]
+#[cfg(target_os = "ios")]
+mod ios;
+// Android Auto.
+#[cfg(target_os = "android")]
 mod car;
 // Ripping CDs happens on a computer.
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 mod cdrip;
 mod cloud;
 mod dirs;
@@ -50,7 +53,9 @@ mod secret;
 #[cfg(desktop)]
 mod share;
 mod shuffle;
+mod keyboard;
 mod tv;
+mod tv_audio;
 mod updates;
 mod winamp_link;
 
@@ -144,7 +149,7 @@ impl Default for Settings {
             ipod: false,
             welcomed: false,
             // CD rips happen on a computer.
-            rip_watch: !cfg!(target_os = "android"),
+            rip_watch: !cfg!(mobile),
             set_aside_dir: String::new(),
             pause_cloud: true,
             share_with_phone: false,
@@ -347,6 +352,11 @@ fn guess_library() -> Option<String> {
     // allows access, so don't check it.
     if cfg!(target_os = "android") {
         return Some("/storage/emulated/0/Music".into());
+    }
+    // iPhone and iPad: eSync's own folder, which the Files app shows.
+    #[cfg(target_os = "ios")]
+    if let Some(p) = ios::music_folder() {
+        return Some(p.display().to_string());
     }
     let mut candidates: Vec<PathBuf> = Vec::new();
     if cfg!(windows) {
@@ -987,6 +997,16 @@ fn apply_rockbox_settings(app: AppHandle) -> CmdResult<Option<String>> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(tauri_plugin_deep_link::init()).plugin(tauri_plugin_opener::init());
+    let builder = builder
+        // The page learns which system it runs on before any of its code
+        // (an iPad's browser says "Macintosh", so the page can't tell).
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("esync-platform")
+                .js_init_script(format!("window.eSyncPlatform = {:?};", std::env::consts::OS))
+                .build(),
+        );
     // Desktop only: a phone runs one copy by itself and updates through
     // `updates.rs`'s APK check instead of the desktop updater.
     #[cfg(desktop)]
@@ -1014,6 +1034,20 @@ pub fn run() {
             player::start_sleep_timer(app.handle());
             #[cfg(target_os = "android")]
             android::init(app.handle());
+            #[cfg(target_os = "ios")]
+            {
+                ios::init();
+                remote::gdrive::keep_token_fresh(app.handle().clone());
+                // Google's sign-in page hands its answer back through
+                // eSync's own address (com.googleusercontent.apps...).
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let h = app.handle().clone();
+                app.deep_link().on_open_url(move |e| {
+                    for u in e.urls() {
+                        remote::oauth::answer(&h, u.as_str());
+                    }
+                });
+            }
             #[cfg(desktop)]
             share::start(app.handle());
             #[cfg(mobile)]
@@ -1023,6 +1057,7 @@ pub fn run() {
             }
             media::start(app.handle());
             app.manage(tv::TvState::default());
+            app.manage(keyboard::KbState::default());
             app.manage(voice::VoiceState::default());
             sound::start(app.handle());
             podcasts::start(app.handle());
@@ -1138,21 +1173,21 @@ pub fn run() {
             manage::tidy_apply,
             manage::standard_check,
             manage::standard_apply,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(desktop)]
             cdrip::cd_drives,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(desktop)]
             cdrip::cd_read,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(desktop)]
             cdrip::cd_library_match,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(desktop)]
             cdrip::cd_cover,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(desktop)]
             cdrip::cd_offset_guess,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(desktop)]
             cdrip::cd_rip,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(desktop)]
             cdrip::cd_rip_cancel,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(desktop)]
             cdrip::cd_rip_busy,
             heal::rip_check,
             heal::rip_apply,
@@ -1219,6 +1254,9 @@ pub fn run() {
             player::player_sleep_status,
             player::track_art,
             player::vis_audio,
+            keyboard::kb_status,
+            keyboard::kb_frame,
+            keyboard::kb_release,
             tv::tv_settings,
             tv::tv_set_settings,
             tv::tv_status,

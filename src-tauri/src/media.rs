@@ -162,6 +162,7 @@ fn handle_os_event(app: &AppHandle, event: MediaControlEvent) {
         }
         MediaControlEvent::Raise => {
             if let Some(w) = app.get_webview_window("main") {
+                #[cfg(desktop)]
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
@@ -187,9 +188,9 @@ struct OsSync {
     state: Option<PlayState>,
     item_id: Option<u64>,
     pos_ms: u64,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     shuffle: Option<bool>,
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
     volume: Option<u32>,
 }
 
@@ -259,13 +260,13 @@ impl OsSync {
         }
         self.pos_ms = pos;
 
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         if self.shuffle != Some(s.settings.shuffle) {
             self.shuffle = Some(s.settings.shuffle);
             let _ = controls.set_shuffle(Some(s.settings.shuffle));
         }
 
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
         {
             let v = (s.settings.volume.clamp(0.0, 1.0) * 1000.0) as u32;
             if self.volume != Some(v) {

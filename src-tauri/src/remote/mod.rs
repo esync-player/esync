@@ -50,7 +50,11 @@ impl Kind {
     /// need eSync's own app key from them, built in).
     pub fn available(self) -> bool {
         match self {
-            Kind::Google | Kind::Webdav => true,
+            #[cfg(target_os = "ios")]
+            Kind::Google => !gdrive::IOS_CLIENT_ID.is_empty(),
+            #[cfg(not(target_os = "ios"))]
+            Kind::Google => true,
+            Kind::Webdav => true,
             Kind::Dropbox => !dropbox::APP_KEY.is_empty(),
             Kind::Onedrive => !onedrive::CLIENT_ID.is_empty(),
         }
@@ -317,6 +321,7 @@ pub fn backend(app: &AppHandle) -> Arc<dyn Backend> {
 pub fn signed_in(app: &AppHandle) -> bool {
     let a = account(app);
     match a.kind {
+        Kind::Google if cfg!(target_os = "ios") => !a.refresh_token.is_empty(),
         Kind::Google => gdrive::signed_in(),
         Kind::Dropbox | Kind::Onedrive => !a.refresh_token.is_empty(),
         Kind::Webdav => !a.url.is_empty(),

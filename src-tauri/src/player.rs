@@ -449,7 +449,7 @@ fn restore_queue(app: &AppHandle, player: &Player) {
     // Only drop files missing from a folder that's there (an unplugged
     // drive comes back). The phone streams Drive songs it hasn't stored, so
     // it keeps everything.
-    let gone: Vec<bool> = if cfg!(target_os = "android") {
+    let gone: Vec<bool> = if cfg!(mobile) {
         vec![false; saved.paths.len()]
     } else {
         saved.paths.iter().map(|p| !p.exists() && p.parent().is_some_and(|d| d.is_dir())).collect()

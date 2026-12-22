@@ -814,7 +814,18 @@ pub fn cloud_sign_in(app: AppHandle, service: Kind) -> CmdResult<Option<String>>
     match service {
         Kind::Dropbox => remote::oauth::begin(&app, &remote::dropbox::PROVIDER).map(Some),
         Kind::Onedrive => remote::oauth::begin(&app, &remote::onedrive::PROVIDER).map(Some),
-        Kind::Google | Kind::Webdav => Ok(None),
+        // iPhone and iPad sign in to Google themselves (no Play services).
+        #[cfg(target_os = "ios")]
+        Kind::Google => {
+            // Safari shows Google's page, then hands the answer back to eSync.
+            use tauri_plugin_opener::OpenerExt;
+            let url = remote::oauth::begin(&app, &remote::gdrive::IOS_PROVIDER)?;
+            app.opener().open_url(&url, None::<&str>).map_err(err)?;
+            Ok(None)
+        }
+        #[cfg(not(target_os = "ios"))]
+        Kind::Google => Ok(None),
+        Kind::Webdav => Ok(None),
     }
 }
 

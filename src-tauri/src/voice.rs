@@ -492,15 +492,16 @@ pub(crate) fn voice_kind(app: &AppHandle) -> String {
 }
 
 /// The phone's own voice (see [`voice_of`]).
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 const PHONE_VOICE: &str = "android-tts";
 
 /// The voice to speak with: the studio voice when chosen and downloaded,
 /// else the classic one ("am_fenrir@1@1.5"). None if neither is set up.
 fn voice_of(cfg: &DjSettings, l: &Layout) -> Option<String> {
-    // The phone speaks with its own voice (Android's text-to-speech): the
-    // PC's voices need its graphics card and gigabytes of models.
-    #[cfg(target_os = "android")]
+    // The phone speaks with its own voice (Android's text-to-speech, the
+    // iPhone's speech voices): the PC's voices need its graphics card and
+    // gigabytes of models.
+    #[cfg(mobile)]
     {
         let _ = l;
         return cfg.voice_enabled.then_some(PHONE_VOICE.to_string());
@@ -571,7 +572,7 @@ fn render(app: &AppHandle, l: &Layout, voice: &str, text: &str, label: &str) -> 
 
 /// [`render`] with your own names list (name, sounds like).
 fn render_with(app: &AppHandle, l: &Layout, voice: &str, own: &[(String, String)], text: &str, label: &str) -> CmdResult<PathBuf> {
-    #[cfg(target_os = "android")]
+    #[cfg(mobile)]
     if voice == PHONE_VOICE {
         // Recorded on the PC in the DJ's own voice? Then that.
         if let Some(p) = crate::pc_shows::clip_for(app, text) {
@@ -583,7 +584,10 @@ fn render_with(app: &AppHandle, l: &Layout, voice: &str, own: &[(String, String)
         if !out.is_file() {
             std::fs::create_dir_all(l.clips()).map_err(err)?;
             let raw = out.with_extension("tts");
+            #[cfg(target_os = "android")]
             crate::android::speak_to_file(&said, &raw)?;
+            #[cfg(target_os = "ios")]
+            crate::ios::speak_to_file(&said, &raw)?;
             let wav = std::fs::read(&raw).map_err(err);
             let _ = std::fs::remove_file(&raw);
             // Same loudness and lead-in as the PC's voices.

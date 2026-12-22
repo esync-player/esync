@@ -1,6 +1,7 @@
-//! Google Drive. Sign-in happens on the Android side (Google Play
-//! services); it hands eSync a short-lived access token through
-//! `set_token`, and gives a new one whenever `needs_token` says so.
+//! Google Drive. On Android, sign-in happens on the Android side (Google
+//! Play services); it hands eSync a short-lived access token through
+//! `set_token`, and gives a new one whenever `needs_token` says so. On an
+//! iPhone or iPad, eSync signs in itself (see [`IOS_PROVIDER`]).
 
 use super::{enc, send, unix, Auth, Backend, FolderChoice, Index, Item, Kind, Req, Stream};
 use serde::Deserialize;
@@ -16,6 +17,62 @@ const FOLDER: &str = "application/vnd.google-apps.folder";
 const LABEL: &str = "Google Drive";
 
 // --------------------------------------------------------------------- token
+
+/// iPhone and iPad: there are no Google Play services, so eSync signs in
+/// itself (PKCE, like Dropbox), with an "iOS" OAuth client of the eSync
+/// Google Cloud project. Its id isn't secret; the build passes it in.
+#[cfg(target_os = "ios")]
+pub const IOS_CLIENT_ID: &str = match option_env!("ESYNC_GOOGLE_IOS_CLIENT_ID") {
+    Some(id) => id,
+    None => "",
+};
+
+/// "123-abc.apps.googleusercontent.com" -> "com.googleusercontent.apps.123-abc:/oauth2redirect"
+pub fn ios_redirect_for(client_id: &str) -> String {
+    let id = client_id.trim_end_matches(".apps.googleusercontent.com");
+    format!("com.googleusercontent.apps.{id}:/oauth2redirect")
+}
+
+#[cfg(target_os = "ios")]
+pub static IOS_PROVIDER: super::oauth::Provider = super::oauth::Provider {
+    kind: Kind::Google,
+    authorize: "https://accounts.google.com/o/oauth2/v2/auth",
+    token: "https://oauth2.googleapis.com/token",
+    client_id: IOS_CLIENT_ID,
+    extra: "&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive&access_type=offline&prompt=consent",
+    token_extra: &[],
+    who: |_| None,
+    redirect: Some(|| ios_redirect_for(IOS_CLIENT_ID)),
+};
+
+/// iPhone and iPad: keep a fresh access token from the saved sign-in
+/// whenever Drive asks for one (Android's side does this on Android).
+#[cfg(target_os = "ios")]
+pub fn keep_token_fresh(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let mut failed_at: Option<Instant> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            if !needs_token() || failed_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+                continue;
+            }
+            let a = super::account(&app);
+            if a.kind != Kind::Google || a.refresh_token.is_empty() {
+                continue;
+            }
+            match super::oauth::refresh(&app, &IOS_PROVIDER) {
+                Ok((t, secs)) => {
+                    failed_at = None;
+                    set_token(t, secs);
+                }
+                Err(e) => {
+                    eprintln!("[drive] {e}");
+                    failed_at = Some(Instant::now());
+                }
+            }
+        }
+    });
+}
 
 struct Token {
     value: String,
@@ -287,3 +344,11 @@ impl Backend for Google {
     }
 }
 
+
+#[cfg(test)]
+mod ios_redirect_tests {
+    #[test]
+    fn redirect_is_the_reversed_client_id() {
+        assert_eq!(super::ios_redirect_for("123-abc.apps.googleusercontent.com"), "com.googleusercontent.apps.123-abc:/oauth2redirect");
+    }
+}

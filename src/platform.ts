@@ -60,7 +60,14 @@ export function phoneCheck(): PhoneCheck | null {
 
 export const android: AndroidBridge | undefined = (window as unknown as { eSyncAndroid?: AndroidBridge }).eSyncAndroid;
 
-export const isPhone = !!android || /Android/i.test(navigator.userAgent);
+/** "windows", "macos", "linux", "android" or "ios", set by the app before the page loads. */
+export const os: string = (window as unknown as { eSyncPlatform?: string }).eSyncPlatform ?? "";
+
+/** iPhone or iPad (an iPad's browser claims to be a Mac, so ask the app). */
+export const isIOS = os === "ios" || /iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+/** A phone or tablet (Android, iPhone, iPad): the touch layouts. */
+export const isPhone = !!android || isIOS || /Android/i.test(navigator.userAgent);
 
 /**
  * A tablet (or a big phone unfolded): enough room for the side rail and

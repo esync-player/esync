@@ -33,6 +33,7 @@ pub static PROVIDER: Provider = Provider {
     extra: "&scope=Files.ReadWrite%20User.Read%20offline_access&prompt=select_account",
     token_extra: &[("scope", "Files.ReadWrite User.Read offline_access")],
     who,
+    redirect: None,
 };
 
 pub struct OneDrive {

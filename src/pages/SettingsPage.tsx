@@ -3,11 +3,12 @@ import type { ThemePref } from "../App";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button } from "@mui/material";
 import { api } from "../api";
+import { invoke } from "@tauri-apps/api/core";
 import FolderField from "../components/FolderField";
 import { CloudBrowse, CloudService, CopyFormat, DriveFolder, DriveStatus, Settings } from "../api";
 import { FORMATS, formatInfo } from "../formats";
 import { AboutSection } from "../components/Updates";
-import { android, isPhone } from "../platform";
+import { android, isIOS, isPhone } from "../platform";
 import { usePlayer } from "../player/PlayerContext";
 import { useVisPrefs } from "../vis/prefs";
 import { PhoneCheckList } from "../phone/PhoneCheck";
@@ -30,6 +31,34 @@ function BackgroundVisSection() {
           {[15, 20, 30].map((f) => <ToggleButton key={f} value={f} sx={{ px: 2.5 }}>{f}</ToggleButton>)}
         </ToggleButtonGroup>
       </Stack>
+    </Section>
+  );
+}
+
+/** Computer: Logitech keyboard lights follow the visualizer. */
+function KeyboardSection() {
+  const [prefs, setPrefs] = useVisPrefs();
+  const [status, setStatus] = useState<{ supported: boolean; active: boolean; message: string | null } | null>(null);
+  useEffect(() => {
+    const check = () => invoke<{ supported: boolean; active: boolean; message: string | null }>("kb_status").then(setStatus).catch(() => {});
+    check();
+    const t = window.setInterval(check, 2000);
+    return () => window.clearInterval(t);
+  }, []);
+  if (status && !status.supported) return null;
+  const toggle = (v: boolean) => {
+    setPrefs({ keyboard: v });
+    if (!v) invoke("kb_release").catch(() => {});
+  };
+  return (
+    <Section title="Keyboard lighting">
+      <Toggle label="Light the keyboard with the visualizer" checked={prefs.keyboard} onChange={toggle} />
+      <Typography variant="body2" color="text.secondary">
+        For Logitech G keyboards with per-key lighting, like the G815 (Logitech G HUB must be running). The keys show the visualizer's picture while music plays, and
+        G HUB's own lighting comes back when it stops.
+      </Typography>
+      {prefs.keyboard && status?.message && <Alert severity="info">{status.message}</Alert>}
+      {prefs.keyboard && status?.active && <Typography variant="body2" color="success.main">Lighting the keyboard now.</Typography>}
     </Section>
   );
 }
@@ -62,10 +91,16 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
 
       <BackgroundVisSection />
 
+      {!isPhone && <KeyboardSection />}
+
       {isPhone && (
         <Section title="Music on this phone">
-          <FolderField label="Music folder" value={settings.library_root} onChange={(v) => set("library_root", v)}
-            helperText="The folder on this phone that holds your songs, subfolders included. Copy music here from your computer." />
+          {isIOS ? (
+            <Typography variant="body2" color="text.secondary">{"In the Files app: On My iPhone (or iPad) › eSync › Music. Copy your songs there from a computer (Finder, or the Apple Devices app on Windows), or save them there from any app."}</Typography>
+          ) : (
+            <FolderField label="Music folder" value={settings.library_root} onChange={(v) => set("library_root", v)}
+              helperText="The folder on this phone that holds your songs, subfolders included. Copy music here from your computer." />
+          )}
           <MusicAccess />
         </Section>
       )}

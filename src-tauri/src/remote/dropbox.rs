@@ -31,6 +31,7 @@ pub static PROVIDER: Provider = Provider {
     extra: "&token_access_type=offline&scope=account_info.read%20files.metadata.read%20files.content.read%20files.content.write",
     token_extra: &[],
     who,
+    redirect: None,
 };
 
 pub struct Dropbox {

@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Box, Button, LinearProgress, Stack, Typography } from "@mui/material";
 import { api } from "../api";
-import { android } from "../platform";
+import { android, isIOS } from "../platform";
 
 type Found = { version: string; notes: string | null; date: string | null; url?: string };
 
@@ -17,6 +17,10 @@ function useInstaller() {
     setError(null);
     // Phone: the browser downloads the new APK; tapping it installs over this one.
     if (found?.url) {
+      if (isIOS) {
+        setError(`Get eSync ${found.version} for iPhone and iPad (the .ipa file) from the shared eSync folder, and put it on with Sideloadly on your computer.`);
+        return;
+      }
       if (android) android.openUrl(found.url);
       setError("Your browser is downloading the update. When it finishes, tap it to install.");
       return;

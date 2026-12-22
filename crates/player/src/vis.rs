@@ -104,6 +104,49 @@ impl VisRing {
     }
 }
 
+/// Where the ring is: what is heard (plus a lead), as a stream frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VisNow {
+    pub gen: u64,
+    /// Stream frame heard now plus the lead (may be past `end`).
+    pub pos: u64,
+    pub running: bool,
+    pub rate: u32,
+    /// Stream frame just after the newest decoded sample.
+    pub end: u64,
+}
+
+impl VisRing {
+    pub fn now(&self, lead_ms: u32) -> VisNow {
+        let mut now = self.heard;
+        if self.running {
+            now += (self.heard_at.elapsed().as_secs_f64() * self.rate as f64) as u64;
+        }
+        VisNow { gen: self.gen, pos: now + lead_ms as u64 * self.rate as u64 / 1000, running: self.running, rate: self.rate, end: self.end }
+    }
+
+    /// `n` stereo frames from stream frame `from` (interleaved L R), or None
+    /// if the generation moved on. Audio not decoded (yet, or any more)
+    /// reads as silence.
+    pub fn pcm(&self, gen: u64, from: u64, n: usize) -> Option<Vec<f32>> {
+        if gen != self.gen {
+            return None;
+        }
+        let oldest = self.end.saturating_sub(CAP as u64);
+        let mut out = vec![0.0f32; 2 * n];
+        for k in 0..n {
+            let pos = from + k as u64;
+            if pos < oldest || pos >= self.end {
+                continue;
+            }
+            let i = (pos as usize) & (CAP - 1);
+            out[2 * k] = self.l[i];
+            out[2 * k + 1] = self.r[i];
+        }
+        Some(out)
+    }
+}
+
 fn to_byte(s: f32) -> u8 {
     (s * 127.0 + 128.0).round().clamp(0.0, 255.0) as u8
 }
@@ -132,5 +175,16 @@ mod tests {
         // New generation (seek) starts clean.
         v.set_heard(2, 0, false);
         assert_eq!(v.bytes(2, 0), vec![128; 4]);
+    }
+
+    #[test]
+    fn pcm_reads_by_position_and_knows_its_generation() {
+        let mut v = VisRing::default();
+        v.push(3, 0, 1000, &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6], 2);
+        v.set_heard(3, 1, false);
+        let n = v.now(1000);
+        assert_eq!((n.gen, n.pos, n.end, n.running), (3, 1001, 3, false));
+        assert_eq!(v.pcm(3, 1, 3).unwrap(), vec![0.3, 0.4, 0.5, 0.6, 0.0, 0.0]);
+        assert!(v.pcm(2, 0, 1).is_none());
     }
 }

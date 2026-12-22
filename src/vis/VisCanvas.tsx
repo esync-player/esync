@@ -5,6 +5,7 @@ import { Box, Typography } from "@mui/material";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { loadVisPrefs, saveVisPrefs } from "./prefs";
+import { keyboardFrame } from "./keyboard";
 
 export type VisControl =
   | { action: "next" }
@@ -298,6 +299,8 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         if (!following && !locked && p.autoSeconds > 0 && performance.now() - changedAt > p.autoSeconds * 1000) random(p.blendSeconds);
         viz.render({ audioLevels: { timeByteArray: M, timeByteArrayL: L, timeByteArrayR: R } });
         live.current.onFrame?.(el, live.current.label);
+        // The TV's canvas runs seconds ahead of the music: not for the keys.
+        if (role !== "tv") keyboardFrame(el, window.location.hash.startsWith("#vis") ? 2 : live.current.power === "full" ? 1 : 0);
         next();
       };
       // The TV renderer lives in an off-screen window, where the browser

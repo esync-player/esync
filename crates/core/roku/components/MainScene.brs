@@ -14,9 +14,15 @@ sub init()
     m.toastTimer.duration = 2
     m.toastTimer.observeField("fire", "hideToast")
 
+    ' Held back to stay in step with the other rooms.
+    m.holdTimer = CreateObject("roSGNode", "Timer")
+    m.holdTimer.observeField("fire", "endHold")
+    m.paused = false
+
     m.tasks = []
     m.top.observeField("server", "startVideo")
     m.top.observeField("reload", "startVideo")
+    m.top.observeField("cmd", "onCmd")
     m.top.setFocus(true)
 end sub
 
@@ -32,8 +38,36 @@ sub startVideo()
     m.video.control = "play"
 end sub
 
+' From eSync on the PC (see tv.rs): "pause:0", "restart:0", "hold:<ms>".
+sub onCmd()
+    parts = m.top.cmd.Split(":")
+    a = parts[0]
+    ms = 0
+    if parts.count() > 1 then ms = parts[1].ToInt()
+    if a = "pause"
+        ' The music paused on the PC: stop on the same note.
+        m.paused = true
+        m.holdTimer.control = "stop"
+        m.video.control = "pause"
+    else if a = "restart"
+        ' Playing again (or it jumped): pick the stream up afresh.
+        m.paused = false
+        m.holdTimer.control = "stop"
+        startVideo()
+    else if a = "hold" and ms > 0 and not m.paused
+        ' This TV is ahead of the others: wait a moment.
+        m.video.control = "pause"
+        m.holdTimer.duration = ms / 1000.0
+        m.holdTimer.control = "start"
+    end if
+end sub
+
+sub endHold()
+    if not m.paused then m.video.control = "resume"
+end sub
+
 sub showWaiting()
-    m.status.text = "Waiting for the visualizer from eSync on your PC..."
+    m.status.text = "Waiting for eSync on your PC..."
     m.status.visible = true
 end sub
 
