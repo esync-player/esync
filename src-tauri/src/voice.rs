@@ -474,6 +474,31 @@ pub(crate) fn speak_show(app: &AppHandle, show: &Show) -> Option<(Option<PathBuf
     Some((opener, intros))
 }
 
+/// How many clips [`speak_show`] would record for this show (opener + one
+/// per set), or 0 when the voice is off or not set up.
+pub(crate) fn clips_in_show(app: &AppHandle, show: &Show) -> usize {
+    let cfg: DjSettings = load_dj_settings(app);
+    let Ok(l) = layout(app) else { return 0 };
+    if !cfg.voice_enabled || show.sets.is_empty() || voice_of(&cfg, &l).is_none() {
+        return 0;
+    }
+    1 + show.sets.len()
+}
+
+/// [`speak_show`], asking `go` before each clip. When `go` says no (the sync
+/// was cancelled), the rest of the clips are skipped (None).
+pub(crate) fn speak_show_with(app: &AppHandle, show: &Show, go: &mut dyn FnMut() -> bool) -> Option<(Option<PathBuf>, Vec<Option<PathBuf>>)> {
+    let cfg: DjSettings = load_dj_settings(app);
+    let l = layout(app).ok()?;
+    let voice = voice_of(&cfg, &l)?;
+    if !cfg.voice_enabled || show.sets.is_empty() {
+        return None;
+    }
+    let opener = if go() { render(app, &l, &voice, &show.opener, "Welcome").ok() } else { None };
+    let intros = show.sets.iter().map(|s| if go() { render(app, &l, &voice, &s.intro, &s.title).ok() } else { None }).collect();
+    Some((opener, intros))
+}
+
 /// The DJ's voice is set up and turned on.
 #[cfg(desktop)]
 pub(crate) fn ready(app: &AppHandle) -> bool {

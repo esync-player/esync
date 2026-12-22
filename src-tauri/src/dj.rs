@@ -398,9 +398,30 @@ pub(crate) fn remove_from_device(app: &AppHandle, dev_root: &Path) -> CmdResult<
     Ok(())
 }
 
+/// The slow steps of [`sync_to_device`], for the sync screen.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DjStep {
+    /// The DJ's writer is writing a show's talk-ups.
+    Writing,
+    /// The DJ's voice is recording them.
+    Voicing,
+}
+
 /// Write the DJ playlists to the iPod (fresh picks every sync), and remove
 /// ones that were turned off. Returns how many were written.
-pub(crate) fn sync_to_device(app: &AppHandle, st: &PlayerState, dev_root: &Path, pm: &PathMap) -> CmdResult<usize> {
+///
+/// `progress(step, done, total)` reports the slow part (writing and
+/// recording the shows' talk-ups) so the sync screen isn't silent for
+/// minutes; `cancelled()` skips what's left of it.
+pub(crate) fn sync_to_device(
+    app: &AppHandle,
+    st: &PlayerState,
+    dev_root: &Path,
+    pm: &PathMap,
+    progress: &dyn Fn(DjStep, usize, usize),
+    cancelled: &dyn Fn() -> bool,
+) -> CmdResult<usize> {
     let cfg = load_dj_settings(app);
     let mut lists: Vec<(String, Vec<String>)> = Vec::new();
     if cfg.sync_stations || cfg.sync_show {
@@ -423,15 +444,29 @@ pub(crate) fn sync_to_device(app: &AppHandle, st: &PlayerState, dev_root: &Path,
             // All the writing first, then all the speaking: the graphics
             // card holds the writer or the studio voice, not both.
             let mut shows = Vec::new();
-            for _ in 0..cfg.ipod_shows.clamp(1, 5) {
+            let n_shows = cfg.ipod_shows.clamp(1, 5) as usize;
+            for k in 0..n_shows {
+                if cancelled() {
+                    break;
+                }
+                progress(DjStep::Writing, k, n_shows);
                 let mut show = dj::show(&p, &ShowOptions { minutes: cfg.show_minutes, seed: rng.next_u64(), history: load_history(app), news: news.clone(), sounds: sounds.clone(), ipod: true, sign: cfg.sign() });
                 show.opener = dj::anytime_opener(&p, show.seed);
                 crate::voice::write_show_intros(app, st, &mut show);
                 remember_ipod_show(app, &show);
                 shows.push(show);
             }
+            let total: usize = shows.iter().map(|s| crate::voice::clips_in_show(app, s)).sum();
+            let mut done = 0usize;
             for (k, show) in shows.into_iter().enumerate() {
-                let spoken = crate::voice::speak_show(app, &show);
+                let spoken = crate::voice::speak_show_with(app, &show, &mut || {
+                    if cancelled() {
+                        return false;
+                    }
+                    progress(DjStep::Voicing, done, total);
+                    done += 1;
+                    true
+                });
                 let mut entries: Vec<String> = Vec::new();
                 if let Some((opener, intros)) = &spoken {
                     entries.extend(opener.as_ref().and_then(|c| clips.place(c)));

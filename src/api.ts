@@ -149,6 +149,7 @@ export type JobEvent =
   | { stage: "art"; report: { written: number; unchanged: number; missing: string[]; failed: [string, string][] } }
   | { stage: "stats"; report: StatsReport }
   | { stage: "database_update"; removed: number; carried: number; note: string | null }
+  | { stage: "dj"; step: "writing" | "voicing"; done: number; total: number }
   | { stage: "done" }
   | { stage: "failed"; error: string };
 

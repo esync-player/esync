@@ -112,6 +112,7 @@ pub fn start(app: &AppHandle) {
             if settings.share_with_phone && !settings.library_root.is_empty() {
                 let dir = Path::new(&settings.library_root).join(SHARE_DIR);
                 if let Err(e) = crate::pc_shows::record_if_due(&app, &dir) {
+                    crate::pc_shows::note(&app, &format!("failed: {e}"));
                     eprintln!("[share] DJ show for the phone: {e}");
                 }
             }

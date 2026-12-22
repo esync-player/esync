@@ -492,6 +492,8 @@ enum JobEvent {
     Art { report: ArtReport },
     Stats { report: StatsReport },
     DatabaseUpdate { removed: usize, carried: usize, note: Option<String> },
+    /// The DJ's shows for the iPod: writing them, then recording the voice.
+    Dj { step: dj::DjStep, done: usize, total: usize },
     Done,
     Failed { error: String },
 }
@@ -677,7 +679,9 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
                 if let Err(e) = dj::import_ipod_listens(&app, &dev_root, &pm) {
                     eprintln!("DJ: couldn't read the iPod's playback log: {e}");
                 }
-                if let Err(e) = dj::sync_to_device(&app, &app.state::<player::PlayerState>(), &dev_root, &pm) {
+                let dj_progress = |step: dj::DjStep, done: usize, total: usize| emit(JobEvent::Dj { step, done, total });
+                let dj_cancelled = || cancel.load(Ordering::SeqCst);
+                if let Err(e) = dj::sync_to_device(&app, &app.state::<player::PlayerState>(), &dev_root, &pm, &dj_progress, &dj_cancelled) {
                     eprintln!("DJ: couldn't write the DJ playlists: {e}");
                 }
             }

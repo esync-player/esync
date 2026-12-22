@@ -70,6 +70,21 @@ fn write_whole(to: &Path, bytes: &[u8]) -> CmdResult<()> {
 
 // ------------------------------------------------------------- the PC's side
 
+/// A line in `pc-shows.log` (the app has no console to print to).
+#[cfg(desktop)]
+pub fn note(app: &AppHandle, msg: &str) {
+    use std::io::Write;
+    let Ok(dir) = crate::dirs::data(app) else { return };
+    let p = dir.join("pc-shows.log");
+    // Keep it small: start over past 64 KB.
+    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 64 * 1024) {
+        let _ = std::fs::remove_file(&p);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = writeln!(f, "{} {msg}", now());
+    }
+}
+
 /// Record a new show into `dir` (the `.esync` folder) when the newest one is
 /// a day old (or there is none), and tidy old ones away. Only with the DJ's
 /// voice set up: otherwise the phone's own voice is as good.
@@ -77,18 +92,21 @@ fn write_whole(to: &Path, bytes: &[u8]) -> CmdResult<()> {
 pub fn record_if_due(app: &AppHandle, dir: &Path) -> CmdResult<()> {
     use tauri::Manager;
     if !crate::voice::ready(app) {
+        note(app, "skipped: the DJ's voice isn't set up or is turned off");
         return Ok(());
     }
     let newest = list(dir).into_iter().map(|(m, _)| m).max().unwrap_or(0);
     if now() - newest < 20 * 3600 {
         return Ok(());
     }
+    // (The DJ loads the library itself when no page has yet.)
     let st = app.state::<crate::player::PlayerState>();
-    if st.tracks.lock().unwrap().is_empty() {
-        return Ok(()); // the library hasn't loaded yet
-    }
     let show = crate::dj::later_show(app, &st)?;
-    let Some((opener, intros)) = crate::voice::speak_show(app, &show) else { return Ok(()) };
+    note(app, &format!("recording a show: {} sets", show.sets.len()));
+    let Some((opener, intros)) = crate::voice::speak_show(app, &show) else {
+        note(app, "skipped: the voice spoke nothing");
+        return Ok(());
+    };
     let mut clips = Vec::new();
     let lines = std::iter::once((&show.opener, opener)).chain(show.sets.iter().map(|s| &s.intro).zip(intros));
     for (text, clip) in lines {
@@ -104,6 +122,7 @@ pub fn record_if_due(app: &AppHandle, dir: &Path) -> CmdResult<()> {
     let pc = PcShow { made, voice: crate::voice::voice_kind(app), show, clips };
     write_whole(&dir.join(show_file(made)), &serde_json::to_vec_pretty(&pc).map_err(err)?)?;
     tidy(dir);
+    note(app, &format!("recorded {} ({} spoken lines)", show_file(made), pc.clips.len()));
     Ok(())
 }
 

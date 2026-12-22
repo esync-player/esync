@@ -79,6 +79,14 @@ export default function SyncPage({ settings, preview, setPreview, notify }: { se
           }
           case "art":
             return { ...r, stage: "Updating the Rockbox database", artMissing: e.report.missing.length };
+          case "dj":
+            return {
+              ...r,
+              stage:
+                e.step === "writing"
+                  ? `Writing the DJ's shows for the iPod (show ${e.done + 1} of ${e.total})`
+                  : `Recording the DJ's voice (clip ${e.done + 1} of ${e.total}). This uses the graphics card and can take a few minutes. Cancel skips the rest of this step; your music is already copied.`,
+            };
           case "database_update":
             return e.note ? { ...r, statsNote: [r.statsNote, e.note].filter(Boolean).join(" ") } : r;
           default:
