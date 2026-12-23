@@ -23,9 +23,15 @@ export interface VisPrefs {
   background: boolean;
   /** Phone: frames a second for that background (15, 20 or 30). */
   backgroundFps: number;
-  /** Computer: Logitech keyboard lighting follows the visualizer. */
+  /** Computer: Logitech keyboard light show to the music. */
   keyboard: boolean;
+  /** Its look. */
+  keyboardStyle: KeyboardStyle;
+  /** Its colours come from the playing album's cover. */
+  keyboardCover: boolean;
 }
+
+export type KeyboardStyle = "shockwave" | "ripples" | "comets" | "fire" | "aurora" | "mix";
 
 const KEY = "rbsync.vis";
 const PREFS_EVENT = "esync-vis-prefs";
@@ -43,6 +49,8 @@ const DEFAULTS: VisPrefs = {
   background: true,
   backgroundFps: 15,
   keyboard: false,
+  keyboardStyle: "shockwave",
+  keyboardCover: true,
 };
 
 export function loadVisPrefs(): VisPrefs {

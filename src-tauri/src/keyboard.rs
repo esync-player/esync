@@ -8,7 +8,7 @@
 //! of Logitech's is shipped with eSync). When the music stops, G HUB gets
 //! the lights back.
 
-use crate::keyboard_fx::{Show, WIN};
+use crate::keyboard_fx::{Show, Style, WIN};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,6 +34,8 @@ struct Inner {
     active: bool,
     /// Why it isn't working (once it has been tried).
     error: Option<String>,
+    style: Option<Style>,
+    cover: bool,
 }
 
 #[derive(Serialize)]
@@ -51,13 +53,20 @@ pub fn kb_status(st: State<'_, KbState>) -> KbStatus {
     KbStatus { supported: cfg!(windows), active: i.active, message: i.error.clone() }
 }
 
-/// Turn the keyboard light show on or off (the app sends the saved setting
-/// when it starts, and again whenever it changes).
+/// Turn the keyboard light show on or off, pick its look, and whether its
+/// colours follow the album cover (the app sends the saved settings when it
+/// starts, and again whenever they change).
 #[tauri::command]
-pub fn kb_set(app: AppHandle, st: State<'_, KbState>, on: bool) {
+pub fn kb_set(app: AppHandle, st: State<'_, KbState>, on: bool, style: Option<Style>, cover: Option<bool>) {
     let mut i = st.inner.lock().unwrap();
     if !cfg!(windows) {
         return;
+    }
+    if let Some(s) = style {
+        i.style = Some(s);
+    }
+    if let Some(c) = cover {
+        i.cover = c;
     }
     match (on, i.run.is_some()) {
         (true, false) => {
@@ -74,6 +83,20 @@ pub fn kb_set(app: AppHandle, st: State<'_, KbState>, on: bool) {
     }
 }
 
+fn options(app: &AppHandle) -> (Style, bool) {
+    let st = app.state::<KbState>();
+    let i = st.inner.lock().unwrap();
+    (i.style.unwrap_or(Style::Shockwave), i.cover)
+}
+
+/// The hues of the playing song's cover (None: no cover, or no colour in it).
+fn cover_hues(path: &str) -> Option<Vec<f32>> {
+    let audio = std::path::PathBuf::from(path);
+    let dir = audio.parent()?;
+    let src = rbsync_core::art::find_source(dir, std::slice::from_ref(&audio))?;
+    rbsync_core::art::cover_hues(&src, 3)
+}
+
 fn set_state(app: &AppHandle, active: bool, error: Option<String>) {
     let st = app.state::<KbState>();
     let mut i = st.inner.lock().unwrap();
@@ -84,7 +107,11 @@ fn set_state(app: &AppHandle, active: bool, error: Option<String>) {
 fn show_loop(app: AppHandle, run: Arc<AtomicBool>) {
     let mut sdk: Option<sdk::Sdk> = None;
     let mut tried: Option<Instant> = None;
-    let mut show = Show::default();
+    let (style, _) = options(&app);
+    let mut show = Show::new(style);
+    // Which song's cover the colours come from, checked about once a second.
+    let mut cover_of: Option<String> = None;
+    let mut checked = Instant::now() - Duration::from_secs(5);
     let mut heard_at: Option<Instant> = None;
     let mut last = Instant::now();
     let mut mono = vec![0f32; WIN];
@@ -111,7 +138,8 @@ fn show_loop(app: AppHandle, run: Arc<AtomicBool>) {
                 eprintln!("[keyboard] lighting handed back to G HUB");
                 set_state(&app, false, None);
             }
-            show = Show::default();
+            show = Show::new(options(&app).0);
+            cover_of = None;
             std::thread::sleep(Duration::from_millis(100));
             last = Instant::now();
             continue;
@@ -134,6 +162,16 @@ fn show_loop(app: AppHandle, run: Arc<AtomicBool>) {
                     set_state(&app, false, Some(e));
                     continue;
                 }
+            }
+        }
+        if checked.elapsed() > Duration::from_secs(1) {
+            checked = Instant::now();
+            let (style, cover) = options(&app);
+            show.set_style(style);
+            let path = if cover { app.state::<crate::player::PlayerState>().player().status().path } else { None };
+            if path != cover_of {
+                show.set_cover(path.as_deref().and_then(cover_hues));
+                cover_of = path;
             }
         }
         let dt = last.elapsed().as_secs_f32();

@@ -10,7 +10,7 @@ import { FORMATS, formatInfo } from "../formats";
 import { AboutSection } from "../components/Updates";
 import { android, isIOS, isPhone } from "../platform";
 import { usePlayer } from "../player/PlayerContext";
-import { useVisPrefs } from "../vis/prefs";
+import { useVisPrefs, KeyboardStyle, VisPrefs } from "../vis/prefs";
 import { setKeyboardLighting } from "../vis/keyboard";
 import { PhoneCheckList } from "../phone/PhoneCheck";
 
@@ -47,22 +47,44 @@ function KeyboardSection() {
     return () => window.clearInterval(t);
   }, []);
   if (status && !status.supported) return null;
-  const toggle = (v: boolean) => {
-    setPrefs({ keyboard: v });
-    setKeyboardLighting(v);
+  const change = (p: Partial<Pick<VisPrefs, "keyboard" | "keyboardStyle" | "keyboardCover">>) => {
+    setPrefs(p);
+    setKeyboardLighting({ ...prefs, ...p });
   };
   return (
     <Section title="Keyboard lighting">
-      <Toggle label="Light up the keyboard to the music" checked={prefs.keyboard} onChange={toggle} />
+      <Toggle label="Light up the keyboard to the music" checked={prefs.keyboard} onChange={(v) => change({ keyboard: v })} />
       <Typography variant="body2" color="text.secondary">
-        For Logitech G keyboards with per-key lighting, like the G815 (Logitech G HUB must be running). While music plays, every key lights on its own:
-        kicks roll waves across the keys, snares slash across, hi-hats spark single keys, and drops flash the whole board. G HUB's own lighting comes back when the music stops.
+        For Logitech G keyboards with per-key lighting, like the G815 (Logitech G HUB must be running). While music plays, every key lights on its own,
+        and drops flash the whole board. G HUB's own lighting comes back when the music stops.
       </Typography>
+      {prefs.keyboard && (
+        <>
+          <Stack spacing={1}>
+            <Typography variant="body2">Look</Typography>
+            <ToggleButtonGroup exclusive size="small" value={prefs.keyboardStyle} onChange={(_, v) => v && change({ keyboardStyle: v })}
+              aria-label="Keyboard light show" sx={{ flexWrap: "wrap" }}>
+              {KB_STYLES.map(([v, name]) => <ToggleButton key={v} value={v} sx={{ px: 2 }}>{name}</ToggleButton>)}
+            </ToggleButtonGroup>
+            <Typography variant="body2" color="text.secondary">{KB_STYLES.find(([v]) => v === prefs.keyboardStyle)?.[2]}</Typography>
+          </Stack>
+          <Toggle label="Colours from the album cover" checked={prefs.keyboardCover} onChange={(v) => change({ keyboardCover: v })} />
+        </>
+      )}
       {prefs.keyboard && status?.message && <Alert severity="info">{status.message}</Alert>}
       {prefs.keyboard && status?.active && <Typography variant="body2" color="success.main">Lighting the keyboard now.</Typography>}
     </Section>
   );
 }
+
+const KB_STYLES: [KeyboardStyle, string, string][] = [
+  ["shockwave", "Shockwave", "Kicks roll shockwaves across the keys, snares slash across, hi-hats spark single keys."],
+  ["ripples", "Ripples", "Every hit drops a ripple somewhere on the board, like rain on dark water."],
+  ["comets", "Comets", "Kicks launch comets racing along the rows with long tails; snares send one up the board."],
+  ["fire", "Fire", "Flames rise from the space bar, fed by the bass; kicks flare them up, snares throw sparks."],
+  ["aurora", "Aurora", "Slow curtains of light sway across the keys and shimmer on every kick."],
+  ["mix", "Mix", "Changes look on each drop and every 40 seconds or so."],
+];
 
 export default function SettingsPage({ settings, onChange, themePref, onThemeChange }: {
   settings: Settings;

@@ -266,12 +266,35 @@ fn hue(h: f32) -> Rgb {
 
 const WHITE: Rgb = Rgb(1.0, 1.0, 1.0);
 
+/// The light show's looks. Each reacts to the same hits in its own way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Style {
+    /// Kicks roll shockwaves across the board, snares slash across.
+    Shockwave,
+    /// Every hit drops a ripple somewhere, like rain on dark water.
+    Ripples,
+    /// Comets race along the rows and leave long tails.
+    Comets,
+    /// Flames rise from the space bar, fed by the bass.
+    Fire,
+    /// Slow curtains of light sway across, shimmering on the beat.
+    Aurora,
+    /// Changes to another look on each drop and every 40 seconds or so.
+    Mix,
+}
+
+const LOOKS: [Style; 5] = [Style::Shockwave, Style::Ripples, Style::Comets, Style::Fire, Style::Aurora];
+
 struct Wave {
     x: f32,
     y: f32,
     age: f32,
     power: f32,
     hue: f32,
+    speed: f32,
+    width: f32,
+    life: f32,
 }
 
 struct Slash {
@@ -279,6 +302,16 @@ struct Slash {
     dir: f32,
     hue: f32,
     power: f32,
+}
+
+struct Comet {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    hue: f32,
+    power: f32,
+    age: f32,
 }
 
 /// Simple repeatable random numbers (no allocation, no seeding fuss).
@@ -293,17 +326,30 @@ impl Rng {
     }
 }
 
+/// Fire's heat grid: one cell per half key, a row past each edge.
+const FW: usize = 50;
+const FH: usize = 8;
+
 pub struct Show {
     an: Analyzer,
     pos: Vec<(usize, f32, f32)>,
     t: f32,
-    /// The palette: base hue, drifting slowly and jumping on drops.
+    style: Style,
+    /// The look being shown (Mix moves between them).
+    look: Style,
+    look_for: f32,
+    /// The album cover's hues, when the colours follow it.
+    cover: Option<Vec<f32>>,
+    /// The palette's turn: drifts slowly and jumps on drops.
     base: f32,
     waves: Vec<Wave>,
     slashes: Vec<Slash>,
+    comets: Vec<Comet>,
+    heat: Vec<f32>,
     spark: [f32; KEYS + EXTRA],
     spark_hue: [f32; KEYS + EXTRA],
     flash: f32,
+    kick_glow: f32,
     kicks: u32,
     last: [Rgb; KEYS + EXTRA],
     rng: Rng,
@@ -318,97 +364,168 @@ pub struct Frame {
 
 impl Default for Show {
     fn default() -> Self {
+        Show::new(Style::Shockwave)
+    }
+}
+
+impl Show {
+    pub fn new(style: Style) -> Self {
         Show {
             an: Analyzer::new(),
             pos: key_positions(),
             t: 0.0,
+            style,
+            look: if style == Style::Mix { Style::Shockwave } else { style },
+            look_for: 0.0,
+            cover: None,
             base: 0.62,
             waves: Vec::new(),
             slashes: Vec::new(),
+            comets: Vec::new(),
+            heat: vec![0.0; FW * FH],
             spark: [0.0; KEYS + EXTRA],
             spark_hue: [0.0; KEYS + EXTRA],
             flash: 0.0,
+            kick_glow: 0.0,
             kicks: 0,
             last: [Rgb(0.0, 0.0, 0.0); KEYS + EXTRA],
             rng: Rng(0x9e37_79b9),
         }
     }
-}
 
-impl Show {
+    pub fn set_style(&mut self, style: Style) {
+        if style != self.style {
+            self.style = style;
+            self.switch(if style == Style::Mix { self.look } else { style });
+        }
+    }
+
+    /// Colours from the album cover (hues, strongest first), or None for
+    /// eSync's own drifting colours.
+    pub fn set_cover(&mut self, hues: Option<Vec<f32>>) {
+        self.cover = hues.filter(|h| !h.is_empty());
+    }
+
+    fn switch(&mut self, look: Style) {
+        self.look = look;
+        self.look_for = 0.0;
+        self.waves.clear();
+        self.slashes.clear();
+        self.comets.clear();
+        self.heat.iter_mut().for_each(|h| *h = 0.0);
+    }
+
+    /// A colour of the palette: `off` 0..1 moves through it. With a cover,
+    /// its hues (a single-colour cover also gets its opposite); otherwise a
+    /// rainbow turning slowly.
+    fn pal(&self, off: f32) -> Rgb {
+        match &self.cover {
+            None => hue(self.base + off),
+            Some(h) => {
+                let two;
+                let h: &[f32] = if h.len() == 1 {
+                    two = [h[0], h[0] + 0.5];
+                    &two
+                } else {
+                    h
+                };
+                let p = (off + self.base).rem_euclid(1.0) * h.len() as f32;
+                let i = p as usize % h.len();
+                let f = p.fract();
+                let f = f * f * (3.0 - 2.0 * f);
+                hue(h[i]).mix(hue(h[(i + 1) % h.len()]), f)
+            }
+        }
+    }
+
+    fn random_key(&mut self) -> (f32, f32) {
+        let p = self.pos[(self.rng.next() * self.pos.len() as f32) as usize % self.pos.len()];
+        (p.1, p.2)
+    }
+
     /// One frame: `mono` is the newest audio (up to [`WIN`] samples, what
     /// is being heard right now at the end), `dt` seconds since the last.
     pub fn step(&mut self, mono: &[f32], rate: u32, dt: f32) -> (Frame, Hits) {
         let dt = dt.clamp(0.001, 0.1);
         self.t += dt;
+        self.look_for += dt;
         let h = self.an.step(mono, rate, dt);
         let bass = self.an.bass.env;
         let mid = self.an.mid.env;
         let high = self.an.high.env;
         self.base = (self.base + dt * 0.012 + high * dt * 0.01).rem_euclid(1.0);
+        if self.style == Style::Mix && (h.drop || (self.look_for > 40.0 && h.kick > 0.0)) {
+            let now = LOOKS.iter().position(|l| *l == self.look).unwrap_or(0);
+            let next = (now + 1 + (self.rng.next() * 3.0) as usize) % LOOKS.len();
+            self.switch(LOOKS[next]);
+        }
         if h.drop {
             self.flash = 1.0;
             self.base = (self.base + 0.33 + self.rng.next() * 0.2).rem_euclid(1.0);
         }
         if h.kick > 0.0 {
             self.kicks += 1;
-            // Where it starts: the space bar, either side, or anywhere.
-            let (x, y) = match self.kicks % 4 {
-                0 => (6.9, 5.5),
-                1 => (-1.0, 3.0),
-                2 => (23.0, 3.0),
-                _ => {
-                    let p = self.pos[(self.rng.next() * self.pos.len() as f32) as usize % self.pos.len()];
-                    (p.1, p.2)
-                }
-            };
-            let hue = self.base + if self.kicks.is_multiple_of(2) { 0.0 } else { 0.5 };
-            self.waves.push(Wave { x, y, age: 0.0, power: h.kick, hue });
-            // Big hits come from both sides at once and collide.
-            if h.kick > 0.8 && self.kicks % 4 == 1 {
-                self.waves.push(Wave { x: 23.0, y: 3.0, age: 0.0, power: h.kick, hue: hue + 0.5 });
-            }
+            self.kick_glow = self.kick_glow.max(h.kick);
         }
-        if h.snare > 0.0 {
-            let dir = if self.rng.next() < 0.5 { 1.0 } else { -1.0 };
-            self.slashes.push(Slash { age: 0.0, dir, hue: self.base + 0.25, power: h.snare });
+        match self.look {
+            Style::Shockwave | Style::Mix => self.hits_shockwave(&h),
+            Style::Ripples => self.hits_ripples(&h),
+            Style::Comets => self.hits_comets(&h, mid),
+            Style::Fire => self.hits_fire(&h, bass, dt),
+            Style::Aurora => {}
         }
         if h.hat > 0.0 {
             let n = 2 + (high * 10.0) as usize;
             for _ in 0..n {
                 let k = (self.rng.next() * (KEYS + EXTRA) as f32) as usize % (KEYS + EXTRA);
                 self.spark[k] = 1.0;
-                self.spark_hue[k] = self.base + 0.12 + self.rng.next() * 0.1;
+                self.spark_hue[k] = 0.12 + self.rng.next() * 0.1;
             }
         }
         for w in &mut self.waves {
             w.age += dt;
         }
-        self.waves.retain(|w| w.age < 1.4);
+        self.waves.retain(|w| w.age < w.life);
         for s in &mut self.slashes {
             s.age += dt;
         }
         self.slashes.retain(|s| s.age < 0.6);
+        for c in &mut self.comets {
+            c.age += dt;
+            c.x += c.vx * dt;
+            c.y += c.vy * dt;
+        }
+        self.comets.retain(|c| c.age < 3.0 && (-6.0..30.0).contains(&c.x) && (-3.0..9.0).contains(&c.y));
         let decay = (-dt / 0.09).exp();
         for s in &mut self.spark {
             *s *= decay;
         }
 
         let mut frame = Frame { bitmap: [0; KEYS * 4], extra: [[0; 3]; EXTRA] };
-        let flash = self.flash;
         let extras = extra_positions();
-        let all = self.pos.clone();
-        let cells = all.iter().map(|&(i, x, y)| (i, x, y)).chain(extras.iter().enumerate().map(|(k, &(x, y))| (KEYS + k, x, y)));
-        let trail = (-dt / 0.07).exp();
+        let cells: Vec<(usize, f32, f32)> =
+            self.pos.iter().copied().chain(extras.iter().enumerate().map(|(k, &(x, y))| (KEYS + k, x, y))).collect();
+        // Comets and fire keep longer tails; the rest stay punchy.
+        let tail = match self.look {
+            Style::Comets => 0.22,
+            Style::Fire | Style::Aurora => 0.12,
+            _ => 0.07,
+        };
+        let trail = (-dt / tail).exp();
         for (slot, x, y) in cells {
-            let mut c = self.field(x, y, bass, mid);
+            let mut c = match self.look {
+                Style::Fire => self.fire_at(x, y),
+                Style::Aurora => self.aurora_at(x, y, bass, mid),
+                Style::Ripples => self.water_at(x, y, bass, mid),
+                _ => self.field(x, y, bass, mid),
+            };
             for w in &self.waves {
                 let d = ((x - w.x).powi(2) + ((y - w.y) * 1.3).powi(2)).sqrt();
-                let r = w.age * 26.0;
-                let ring = (-((d - r) / 0.85).powi(2)).exp() * (-w.age * 2.2).exp() * w.power;
+                let r = w.age * w.speed;
+                let fade = (1.0 - w.age / w.life).max(0.0);
+                let ring = (-((d - r) / w.width).powi(2)).exp() * fade * fade * w.power;
                 let core = (-d / 1.6).exp() * (-w.age * 12.0).exp() * w.power;
-                // The leading edge burns white-hot, the colour follows it.
-                let col = hue(w.hue + d * 0.015).mix(WHITE, (ring * ring * 0.45).min(0.4));
+                let col = self.pal(w.hue + d * 0.015).mix(WHITE, (ring * ring * 0.45).min(0.4));
                 c.add(col.scale(ring * 1.5 + core * 1.3));
             }
             for s in &self.slashes {
@@ -416,14 +533,21 @@ impl Show {
                 let u = if s.dir > 0.0 { x + (5.5 - y) * 0.8 } else { 23.0 - x + (5.5 - y) * 0.8 };
                 let front = s.age * 55.0 - 2.0;
                 let line = (-((u - front) / 1.3).powi(2)).exp() * (-s.age * 4.0).exp() * s.power;
-                c.add(hue(s.hue).mix(WHITE, 0.15).scale(line * 1.4));
+                c.add(self.pal(s.hue).mix(WHITE, 0.15).scale(line * 1.4));
+            }
+            for k in &self.comets {
+                let (dx, dy) = (x - k.x, (y - k.y) * 1.6);
+                let head = (-(dx * dx + dy * dy) / 0.5).exp();
+                c.add(self.pal(k.hue).mix(WHITE, 0.5 * head).scale(head * 1.8 * k.power));
             }
             let sp = self.spark[slot];
             if sp > 0.01 {
-                c.add(hue(self.spark_hue[slot]).mix(WHITE, 0.5 * sp * sp).scale(sp * 1.4));
+                // Fire's own sparks are embers, not rainbow colours.
+                let col = if self.look == Style::Fire && self.cover.is_none() { Rgb(1.0, 0.75, 0.3) } else { self.pal(self.spark_hue[slot]) };
+                c.add(col.mix(WHITE, 0.5 * sp * sp).scale(sp * 1.4));
             }
-            if flash > 0.0 {
-                c.add(WHITE.scale(flash * 1.2));
+            if self.flash > 0.0 {
+                c.add(WHITE.scale(self.flash * 1.2));
             }
             // Keep a short glow trail so hits read as motion, not blinks.
             let p = self.last[slot];
@@ -444,7 +568,132 @@ impl Show {
             }
         }
         self.flash = (self.flash - dt / 0.18).max(0.0);
+        self.kick_glow *= (-dt / 0.15).exp();
         (frame, h)
+    }
+
+    fn hits_shockwave(&mut self, h: &Hits) {
+        if h.kick > 0.0 {
+            // Where it starts: the space bar, either side, or anywhere.
+            let (x, y) = match self.kicks % 4 {
+                0 => (6.9, 5.5),
+                1 => (-1.0, 3.0),
+                2 => (23.0, 3.0),
+                _ => self.random_key(),
+            };
+            let hue = if self.kicks.is_multiple_of(2) { 0.0 } else { 0.5 };
+            let w = |x, y, hue| Wave { x, y, age: 0.0, power: h.kick, hue, speed: 26.0, width: 0.85, life: 1.4 };
+            self.waves.push(w(x, y, hue));
+            // Big hits come from both sides at once and collide.
+            if h.kick > 0.8 && self.kicks % 4 == 1 {
+                self.waves.push(w(23.0, 3.0, hue + 0.5));
+            }
+        }
+        if h.snare > 0.0 {
+            let dir = if self.rng.next() < 0.5 { 1.0 } else { -1.0 };
+            self.slashes.push(Slash { age: 0.0, dir, hue: 0.25, power: h.snare });
+        }
+    }
+
+    fn hits_ripples(&mut self, h: &Hits) {
+        let drops = [(h.kick, 0.0, 9.0, 0.9, 1.6), (h.snare, 0.33, 12.0, 0.6, 1.0), (h.hat * 0.6, 0.66, 14.0, 0.45, 0.6)];
+        for (power, hue, speed, width, life) in drops {
+            if power > 0.0 {
+                let (x, y) = self.random_key();
+                self.waves.push(Wave { x, y, age: 0.0, power, hue: hue + self.rng.next() * 0.1, speed, width, life });
+            }
+        }
+    }
+
+    fn hits_comets(&mut self, h: &Hits, mid: f32) {
+        let speed = 14.0 + 22.0 * mid;
+        if h.kick > 0.0 {
+            for _ in 0..1 + (h.kick > 0.75) as usize {
+                let y = (self.rng.next() * 6.0).floor().min(5.0) + if self.rng.next() < 0.5 { 0.0 } else { 0.5 };
+                let right = self.rng.next() < 0.5;
+                let (x, vx) = if right { (-2.0, speed) } else { (24.0, -speed) };
+                let hue = self.rng.next() * 0.5;
+                self.comets.push(Comet { x, y, vx, vy: 0.0, hue, power: h.kick, age: 0.0 });
+            }
+        }
+        if h.snare > 0.0 {
+            // Up the board from a random key column.
+            let x = self.rng.next() * 22.0;
+            self.comets.push(Comet { x, y: 7.0, vx: 0.0, vy: -speed * 0.6, hue: 0.5, power: h.snare, age: 0.0 });
+        }
+    }
+
+    fn hits_fire(&mut self, h: &Hits, bass: f32, dt: f32) {
+        // Feed the bottom row, more on kicks; heat rises and cools.
+        let feed = 0.2 + 1.0 * bass * bass + 1.4 * h.kick;
+        let t = self.t;
+        for x in 0..FW {
+            // Separate tongues of flame that wander along the bottom.
+            let xf = x as f32;
+            let tongue = ((xf * 0.45 + t * 1.7).sin() * (xf * 0.23 - t * 1.1).cos()).max(0.0);
+            let flicker = 0.6 + 0.8 * self.rng.next();
+            let i = (FH - 1) * FW + x;
+            self.heat[i] = (self.heat[i] * 0.3 + feed * (0.15 + 1.9 * tongue) * flicker * 0.7).min(1.6);
+        }
+        let rise = (dt * 60.0).min(3.0);
+        let cool = 0.16 + 0.10 * (1.0 - bass);
+        for y in 0..FH - 1 {
+            for x in 0..FW {
+                let below = (y + 1) * FW;
+                let l = self.heat[below + (x + FW - 1) % FW];
+                let m = self.heat[below + x];
+                let r = self.heat[below + (x + 1) % FW];
+                let up = (l + 6.0 * m + r) / 8.0 - cool * (0.3 + self.rng.next() * 1.4);
+                let i = y * FW + x;
+                self.heat[i] += (up.max(0.0) - self.heat[i]) * (0.5 * rise).min(1.0);
+            }
+        }
+        if h.snare > 0.0 {
+            // A burst of sparks shooting up.
+            for _ in 0..3 {
+                let x = (self.rng.next() * FW as f32) as usize % FW;
+                self.heat[(FH - 2) * FW + x] = 1.6;
+            }
+        }
+    }
+
+    fn fire_at(&self, x: f32, y: f32) -> Rgb {
+        let gx = (((x + 1.5) * 2.0) as usize).min(FW - 1);
+        let gy = ((y + 1.0) as usize).min(FH - 1);
+        let t = self.heat[gy * FW + gx].clamp(0.0, 1.6) / 1.6;
+        // Black, deep colour, bright colour, white-hot.
+        let (deep, hot) = match &self.cover {
+            Some(_) => (self.pal(0.0), self.pal(0.5)),
+            None => (Rgb(0.9, 0.05, 0.0), Rgb(1.0, 0.55, 0.0)),
+        };
+        if t < 0.35 {
+            deep.scale(t / 0.35 * 0.7)
+        } else if t < 0.75 {
+            deep.scale(0.7).mix(hot, (t - 0.35) / 0.4)
+        } else {
+            hot.mix(Rgb(1.0, 0.95, 0.7), (t - 0.75) / 0.25).scale(1.0 + (t - 0.75) * 2.0)
+        }
+    }
+
+    fn aurora_at(&self, x: f32, y: f32, bass: f32, mid: f32) -> Rgb {
+        let t = self.t;
+        let kick = self.kick_glow;
+        let mut c = Rgb(0.0, 0.0, 0.0);
+        for (i, (speed, freq, off)) in [(0.23f32, 0.31f32, 0.0f32), (-0.17, 0.47, 0.33), (0.11, 0.21, 0.66)].into_iter().enumerate() {
+            let sway = (t * 0.4 + i as f32 * 2.1).sin() * 2.0 + kick * (x * 0.6 + t * 9.0).sin() * 0.8;
+            let band = ((x + sway) * freq + t * speed * 6.0).sin() * 0.5 + 0.5;
+            let curtain = band.powi(6);
+            // Brightest high up, fading toward the space bar.
+            let fall = (1.0 - y / 7.0).max(0.0).powf(0.8);
+            c.add(self.pal(off + x * 0.01).scale(curtain * fall));
+        }
+        c.scale(0.25 + 0.6 * mid + 0.4 * bass * bass + 0.8 * kick)
+    }
+
+    fn water_at(&self, x: f32, y: f32, bass: f32, mid: f32) -> Rgb {
+        let t = self.t;
+        let n = ((x * 0.5 + t * 0.7).sin() * (y * 0.9 - t * 0.5).cos() * 0.5 + 0.5).powi(3);
+        self.pal(0.55 + n * 0.1).scale(n * (0.04 + 0.2 * bass * bass + 0.08 * mid))
     }
 
     /// The bed under the hits: two colours flowing across the keys, glowing
@@ -455,7 +704,7 @@ impl Show {
         let wy = y * 0.45 + (x * 0.25 - t * 0.45).cos() * 0.8;
         let n = ((wx + t * 0.5).sin() * (wy - t * 0.35).cos() + (wx * 0.6 - wy * 1.3 + t * 0.8).sin()) * 0.25 + 0.5;
         let n = n.clamp(0.0, 1.0);
-        let col = hue(self.base + n * 0.18).mix(hue(self.base + 0.5), (n - 0.5).max(0.0) * 1.2);
+        let col = self.pal(n * 0.18).mix(self.pal(0.5), (n - 0.5).max(0.0) * 1.2);
         let lit = 0.05 + 0.40 * bass * bass + 0.15 * mid;
         col.scale(n * n * n * lit)
     }
@@ -535,6 +784,31 @@ mod tests {
         let (_, h) = s.step(&hat, rate, 1.0 / 60.0);
         assert!(h.hat > 0.0, "{h:?}");
         assert!(s.spark.iter().filter(|&&v| v > 0.7).count() >= 2);
+    }
+
+    #[test]
+    fn every_look_lights_keys_and_cover_colours_lead() {
+        let rate = 48_000;
+        let kick = tone_burst(rate, 60.0, WIN, 0.9);
+        let quiet = vec![0.0f32; WIN];
+        for look in LOOKS.into_iter().chain([Style::Mix]) {
+            let mut s = Show::new(look);
+            s.set_cover(Some(vec![0.0, 0.66]));
+            let mut lit = 0;
+            for f in 0..240 {
+                let a = if f % 28 < 4 { &kick } else { &quiet };
+                let (fr, _) = s.step(a, rate, 1.0 / 60.0);
+                lit = lit.max(fr.bitmap.chunks(4).filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 > 200).count());
+            }
+            assert!(lit > 5, "{look:?} lit only {lit} keys");
+        }
+        // With a red and blue cover, the palette stays red or blue.
+        let mut s = Show::new(Style::Shockwave);
+        s.set_cover(Some(vec![0.0, 0.66]));
+        for off in [0.0, 0.25, 0.5, 0.75] {
+            let c = s.pal(off);
+            assert!(c.1 < 0.6, "no green in a red/blue palette: {off}");
+        }
     }
 }
 

@@ -324,3 +324,79 @@ mod tests {
         assert_eq!((r.written, r.unchanged), (0, 1));
     }
 }
+
+/// The cover's strongest colours, as hues (0..1), most prominent first:
+/// for lighting that matches the album. Pixels are weighed by how
+/// colourful and bright they are, so grey and black barely count. None for
+/// a cover with no real colour (black and white, or greys).
+pub fn cover_hues(src: &ArtSource, max: usize) -> Option<Vec<f32>> {
+    let bytes = match src {
+        ArtSource::File { path } => std::fs::read(path).ok()?,
+        ArtSource::Embedded { path } => embedded_picture(path)?,
+    };
+    let img = image::load_from_memory(&bytes).ok()?.thumbnail(48, 48).to_rgb8();
+    hues_of(img.pixels().map(|p| p.0), max)
+}
+
+/// The colour-weighted hue histogram behind [`cover_hues`].
+pub fn hues_of(pixels: impl Iterator<Item = [u8; 3]>, max: usize) -> Option<Vec<f32>> {
+    const BINS: usize = 36;
+    let mut hist = [0f32; BINS];
+    let mut total = 0f32;
+    for [r, g, b] in pixels {
+        let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+        let hi = r.max(g).max(b);
+        let lo = r.min(g).min(b);
+        let c = hi - lo;
+        total += 1.0;
+        if c < 0.12 || hi < 0.15 {
+            continue;
+        }
+        let h = if hi == r {
+            ((g - b) / c).rem_euclid(6.0)
+        } else if hi == g {
+            (b - r) / c + 2.0
+        } else {
+            (r - g) / c + 4.0
+        } / 6.0;
+        hist[((h * BINS as f32) as usize).min(BINS - 1)] += c * c * hi;
+    }
+    let colourful: f32 = hist.iter().sum();
+    if total == 0.0 || colourful / total < 0.01 {
+        return None;
+    }
+    // Smooth over neighbours, then take peaks at least 40 degrees apart.
+    let sm: Vec<f32> = (0..BINS).map(|i| hist[(i + BINS - 1) % BINS] * 0.5 + hist[i] + hist[(i + 1) % BINS] * 0.5).collect();
+    let mut order: Vec<usize> = (0..BINS).collect();
+    order.sort_by(|a, b| sm[*b].total_cmp(&sm[*a]));
+    let mut out: Vec<usize> = Vec::new();
+    for i in order {
+        if out.len() >= max || sm[i] < sm[out.first().copied().unwrap_or(i)] * 0.08 {
+            break;
+        }
+        if out.iter().all(|&j| {
+            let d = (i as i32 - j as i32).rem_euclid(BINS as i32);
+            d.min(BINS as i32 - d) >= 4
+        }) {
+            out.push(i);
+        }
+    }
+    Some(out.into_iter().map(|i| (i as f32 + 0.5) / BINS as f32).collect())
+}
+
+#[cfg(test)]
+mod hue_tests {
+    use super::hues_of;
+
+    #[test]
+    fn finds_the_main_colours_and_ignores_grey() {
+        // Mostly red, some blue, lots of grey.
+        let px = std::iter::repeat_n([220u8, 20, 30], 300)
+            .chain(std::iter::repeat_n([20, 40, 230], 100))
+            .chain(std::iter::repeat_n([128, 128, 128], 1000));
+        let h = hues_of(px, 3).unwrap();
+        assert!(h[0] < 0.03 || h[0] > 0.95, "{h:?}");
+        assert!((h[1] - 0.64).abs() < 0.05, "{h:?}");
+        assert!(hues_of(std::iter::repeat_n([90u8, 90, 90], 500), 3).is_none());
+    }
+}
