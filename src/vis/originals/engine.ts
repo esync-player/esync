@@ -35,6 +35,8 @@ export interface OriginalViz {
   /** Simulation steps a second it was tuned for: frame() runs at this rate and the last
    *  picture stays on screen between steps. Unset: one step per screen frame. */
   fixedRate?: number;
+  /** Loads anything setup() needs first, such as fonts. Awaited once before setup. */
+  prepare?(): Promise<void>;
   setup(E: Engine): void;
   frame(E: Engine, a: AudioFrame, t: number, dt: number): void;
 }

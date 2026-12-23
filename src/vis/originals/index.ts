@@ -48,6 +48,9 @@ export const ORIGINALS: Record<string, () => Promise<{ default: OriginalViz }>> 
   "eSync · Midnight Rain": () => import("./rain"),
   "eSync · Last Light": () => import("./lighthouse"),
   "eSync · Great Storm": () => import("./jupiter"),
+  "eSync · The S": () => import("./cools"),
+  "eSync · Rainbow Springs": () => import("./spring"),
+  "eSync · Not Responding": () => import("./popups"),
 };
 
 export const isOriginal = (name: string) => name in ORIGINALS;
@@ -95,6 +98,7 @@ export class OriginalRenderer {
     this.name = name;
     const ticket = ++this.loading;
     const mod = await load();
+    await mod.default.prepare?.(); // e.g. fonts a sprite sheet is drawn with
     if (ticket !== this.loading) return; // another choice came in meanwhile
     this.proto = mod.default;
     this.start();
