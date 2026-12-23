@@ -32,7 +32,8 @@ function buildTree(tracks: Track[]): Folder[] {
     }
     a.songs++;
     a.tracks.push(t);
-    if (parts.length > 2) {
+    // Albums, and songs that sit right in the artist's folder.
+    if (parts.length > 1) {
       const path = `${parts[0]}/${parts[1]}`;
       let c = a.children.find((x) => x.path === path);
       if (!c) {

@@ -19,6 +19,7 @@ export default function ShuffleCard({ notify }: { notify: Notify }) {
   const [source, setSource] = useState(TOP);
   const [rels, setRels] = useState<string[] | null>(null);
   const [preview, setPreview] = useState<ShufflePreview | null>(null);
+  const [filled, setFilled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number; song: string } | null>(null);
 
@@ -33,6 +34,7 @@ export default function ShuffleCard({ notify }: { notify: Notify }) {
   useEffect(() => {
     let live = true;
     setPreview(null);
+    setFilled(false);
     setRels(null);
     (async () => {
       try {
@@ -60,6 +62,7 @@ export default function ShuffleCard({ notify }: { notify: Notify }) {
     try {
       const p = await api.shuffleFill(rels);
       setPreview(p);
+      setFilled(true);
       notify(`Your shuffle has ${p.songs} songs. Eject it before you unplug it.`, "success");
     } catch (e) {
       notify(String(e), "error");
@@ -92,10 +95,10 @@ export default function ShuffleCard({ notify }: { notify: Notify }) {
         {!preview && !busy && <LinearProgress sx={{ mt: 2 }} />}
         {preview && !busy && (
           <Alert severity={preview.left_out > 0 ? "info" : "success"} sx={{ mt: 2 }}>
-            {preview.songs} songs will be on the shuffle ({formatBytes(preview.bytes)} of {formatBytes(preview.capacity)}).{" "}
-            {preview.kept > 0 && `${preview.kept} are already there. `}
-            {preview.copy > 0 && `${preview.copy} to copy${preview.convert > 0 ? `, ${preview.convert} of them converted to MP3` : ""}. `}
-            {preview.remove > 0 && `${preview.remove} songs eSync put on before come off. `}
+            {preview.songs} songs {filled ? "are" : "will be"} on the shuffle ({formatBytes(preview.bytes)} of {formatBytes(preview.capacity)}).{" "}
+            {!filled && preview.kept > 0 && `${preview.kept} are already there. `}
+            {!filled && preview.copy > 0 && `${preview.copy} to copy${preview.convert > 0 ? `, ${preview.convert} of them converted to MP3` : ""}. `}
+            {!filled && preview.remove > 0 && `${preview.remove} songs eSync put on before come off. `}
             {preview.left_out > 0 && `${preview.left_out} don't fit and are left out. `}
             {preview.others > 0 && `${preview.others} songs from other programs stay.`}
           </Alert>
@@ -104,7 +107,7 @@ export default function ShuffleCard({ notify }: { notify: Notify }) {
           <Box sx={{ mt: 2 }}>
             <LinearProgress variant={progress ? "determinate" : "indeterminate"} value={progress && progress.total ? (progress.done / progress.total) * 100 : 0} />
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-              {progress ? `${progress.done + 1} of ${progress.total}: ${progress.song}` : "Getting ready…"}
+              {progress ? `${Math.min(progress.done + 1, progress.total)} of ${progress.total}: ${progress.song}` : "Getting ready…"}
             </Typography>
           </Box>
         )}

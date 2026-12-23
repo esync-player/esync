@@ -116,8 +116,13 @@ impl symphonia::core::codecs::Decoder for OpusCodec {
             return unsupported_error("opus: only mono and stereo are supported");
         }
 
-        // Opus always decodes at 48 kHz unless one of its internal rates was requested.
-        let rate = params.sample_rate.unwrap_or(48_000);
+        // Opus always decodes at 48 kHz unless one of its internal rates was
+        // requested. (Some files name the rate of the original recording, such
+        // as 44.1 kHz, which the decoder can't produce.)
+        let rate = match params.sample_rate {
+            Some(r @ (8_000 | 12_000 | 16_000 | 24_000 | 48_000)) => r,
+            _ => 48_000,
+        };
 
         let head_skip = if has_head { u16::from_le_bytes([extra[10], extra[11]]) as usize } else { 0 };
         let extra_skip = head_skip * rate as usize / 48_000;
@@ -652,6 +657,18 @@ pub(crate) mod tests {
         assert!((feat.tempo - 120.0).abs() < 4.0, "{feat:?}");
         assert!(feat.brightness > 150.0, "{feat:?}");
         assert!(feat.loudness_db > -30.0, "{feat:?}");
+    }
+
+    #[test]
+    fn opus_with_an_odd_rate_still_opens() {
+        use symphonia::core::codecs::Decoder as _;
+        for (asked, got) in [(Some(44_100), 48_000), (None, 48_000), (Some(24_000), 24_000)] {
+            let mut p = CodecParameters::new();
+            p.for_codec(CODEC_TYPE_OPUS).with_channels(Channels::FRONT_LEFT | Channels::FRONT_RIGHT);
+            p.sample_rate = asked;
+            let d = OpusCodec::try_new(&p, &DecoderOptions::default()).unwrap();
+            assert_eq!(d.codec_params().sample_rate, Some(got));
+        }
     }
 
     #[test]

@@ -493,6 +493,9 @@ pub fn fill(
     let total = plan.copy.len();
     let mut copied: Vec<(Want, Kept)> = Vec::new();
     let mut failed = 0;
+    // What went wrong writing to the shuffle; its song list is still brought up
+    // to date with what's there before this is reported.
+    let mut broke = None;
 
     let stop = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| -> Result<()> {
@@ -547,6 +550,11 @@ pub fn fill(
             progress(i, total, &w.title);
             let src = library_root.join(w.rel.replace('/', std::path::MAIN_SEPARATOR_STR));
             let from = if playable_want(w) {
+                // Moved or deleted since the library was read: go on without it.
+                if !src.is_file() {
+                    failed += 1;
+                    continue;
+                }
                 src.clone()
             } else if let Some((_, done_rx)) = &pipe {
                 while !encoded.contains_key(&i) {
@@ -599,8 +607,8 @@ pub fn fill(
                         preview.left_out += plan.copy.len() - i;
                         break;
                     }
-                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
-                    return Err(e);
+                    broke = Some(e);
+                    break;
                 }
             }
             let kept = Kept { rel: w.rel.clone(), path, src_size: w.size, src_mtime: w.mtime };
@@ -659,7 +667,10 @@ pub fn fill(
     preview.songs = plan.keep.len() + copied.len();
     preview.left_out += failed;
     preview.others = plan.others.len();
-    Ok(preview)
+    match broke {
+        Some(e) => Err(e),
+        None => Ok(preview),
+    }
 }
 
 #[cfg(test)]
@@ -702,6 +713,20 @@ mod tests {
         std::fs::write(&p, vec![7u8; bytes]).unwrap();
         let m = std::fs::metadata(&p).unwrap();
         Want { rel: name.into(), title: name.into(), artist: "A".into(), album: "B".into(), track: 1, duration_ms: 1000, size: m.len(), mtime: crate::scan::mtime_secs(&m), codec: String::new(), sample_rate: 44_100, bits: 16 }
+    }
+
+    #[test]
+    fn a_song_that_went_missing_is_left_out() {
+        let lib = tempfile::tempdir().unwrap();
+        let ipod = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let a = want(lib.path(), "a.mp3", 1000);
+        let b = want(lib.path(), "b.mp3", 2000);
+        std::fs::remove_file(lib.path().join("a.mp3")).unwrap();
+        let p = fill(ipod.path(), Layout::New, lib.path(), &[a, b], None, cache.path(), &mut |_, _, _| {}, &|| false).unwrap();
+        assert_eq!((p.songs, p.left_out), (1, 1));
+        let sd = std::fs::read(ipod.path().join("iPod_Control/iTunes/iTunesSD")).unwrap();
+        assert_eq!(read_paths(&sd).len(), 1);
     }
 
     #[test]

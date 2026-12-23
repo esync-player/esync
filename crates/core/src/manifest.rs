@@ -198,20 +198,32 @@ impl Manifest {
     /// next sync updates the iPod copy where it is. A plain rename is left to
     /// the sync, which moves the iPod copy to the new name.
     pub fn follow_library_move(&mut self, from: &str, to: &str, to_size: u64, to_mtime: i64) -> Result<bool> {
+        Ok(self.follow_library_moves(&[(from.to_string(), to.to_string(), to_size, to_mtime)])? > 0)
+    }
+
+    /// [`Self::follow_library_move`] for songs moved together (they may have
+    /// swapped names): all or none of it is saved. `moves` is (from, to, the
+    /// file's size and modified time now). Returns how many sync records moved.
+    pub fn follow_library_moves(&mut self, moves: &[(String, String, u64, i64)]) -> Result<usize> {
         let tx = self.conn.transaction()?;
-        tx.execute("UPDATE OR REPLACE rating_base SET src_rel = ?2 WHERE src_rel = ?1", params![from, to])?;
-        tx.execute("UPDATE OR REPLACE play_base SET src_key = ?2 WHERE src_key = ?1", params![from.to_lowercase(), to.to_lowercase()])?;
-        let rec: Option<(i64, i64)> = tx
-            .query_row("SELECT src_size, src_mtime FROM mapping WHERE src_rel = ?1", params![from], |r| Ok((r.get(0)?, r.get(1)?)))
-            .ok();
-        let taken: bool = tx.query_row("SELECT COUNT(*) FROM mapping WHERE src_rel = ?1", params![to], |r| r.get::<_, i64>(0))? > 0;
-        let moved = match rec {
-            Some((size, mtime)) if !taken && !(size as u64 == to_size && crate::scan::mtime_matches(mtime, to_mtime)) => {
-                tx.execute("UPDATE mapping SET src_rel = ?2 WHERE src_rel = ?1", params![from, to])?;
-                true
+        let pairs: Vec<(String, String)> = moves.iter().map(|m| (m.0.clone(), m.1.clone())).collect();
+        for (from, to) in crate::organize::record_steps(&pairs) {
+            tx.execute("UPDATE OR REPLACE rating_base SET src_rel = ?2 WHERE src_rel = ?1", params![from, to])?;
+            tx.execute("UPDATE OR REPLACE play_base SET src_key = ?2 WHERE src_key = ?1", params![from.to_lowercase(), to.to_lowercase()])?;
+        }
+        let mut moved = 0;
+        for (from, to, to_size, to_mtime) in moves {
+            let rec: Option<(i64, i64)> = tx
+                .query_row("SELECT src_size, src_mtime FROM mapping WHERE src_rel = ?1", params![from], |r| Ok((r.get(0)?, r.get(1)?)))
+                .ok();
+            let taken: bool = tx.query_row("SELECT COUNT(*) FROM mapping WHERE src_rel = ?1", params![to], |r| r.get::<_, i64>(0))? > 0;
+            if let Some((size, mtime)) = rec {
+                if !taken && !(size as u64 == *to_size && crate::scan::mtime_matches(mtime, *to_mtime)) {
+                    tx.execute("UPDATE mapping SET src_rel = ?2 WHERE src_rel = ?1", params![from, to])?;
+                    moved += 1;
+                }
             }
-            _ => false,
-        };
+        }
         tx.commit()?;
         Ok(moved)
     }
@@ -387,5 +399,10 @@ mod tests {
         assert_eq!(srcs, ["A/01 - One.flac", "A/01 Two.flac"]);
         assert_eq!(m.play_bases().unwrap().get("a/01 - one.flac"), Some(&7));
         assert_eq!(m.rating_bases().unwrap().get("A/01 - One.flac"), Some(&4));
+        // Two songs swapped names: each keeps its own counts.
+        m.set_play_bases(&[("a/x.flac".into(), 3), ("a/y.flac".into(), 9)]).unwrap();
+        m.follow_library_moves(&[("A/x.flac".into(), "A/y.flac".into(), 1, 1), ("A/y.flac".into(), "A/x.flac".into(), 2, 2)]).unwrap();
+        let plays = m.play_bases().unwrap();
+        assert_eq!((plays.get("a/y.flac"), plays.get("a/x.flac")), (Some(&3), Some(&9)));
     }
 }

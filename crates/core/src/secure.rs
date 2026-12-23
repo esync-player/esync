@@ -69,6 +69,9 @@ pub struct TrackRead {
     pub cancelled: bool,
     /// Matched other rips in the CUETools database (None: nothing to check).
     pub ctdb_match: Option<bool>,
+    /// The match was with another pressing of the CD, whose audio sits this
+    /// many samples away: the checksums there, and the shift of each.
+    pub shifted: Vec<(u32, i32)>,
     /// Times the whole track was read (1 unless it was read again to match
     /// the database).
     pub attempts: u32,
@@ -257,11 +260,26 @@ pub fn read_track(src: &mut dyn SectorSource, toc: &DiscToc, number: u8, offset:
     Ok(res)
 }
 
+/// The audio just before and just after a track, offset corrected (10 sectors
+/// each).
+fn around(src: &mut dyn SectorSource, toc: &DiscToc, number: u8, offset: i32) -> Option<(Vec<u8>, Vec<u8>)> {
+    const N: i64 = 10;
+    let (start, len) = toc.bounds(number)?;
+    let mut get = |sector: i64| {
+        let a = sector * SPS + offset as i64;
+        let skip = a.rem_euclid(SPS) as usize * 4;
+        let r = pass(src, a.div_euclid(SPS), N as u32 + 1, toc.leadout as i64, Pass::Copy, &mut |_, _, _| true)?;
+        Some(r.data[skip..skip + N as usize * SECTOR_BYTES].to_vec())
+    };
+    Some((get(start as i64 - N)?, get(start as i64 + len as i64)?))
+}
+
 /// Read a track, check it against the CUETools database's checksums for
 /// it (`expected`, any of which counts), and read the whole track again, up
 /// to `tries` more times, until it matches. A drive can misread a spot the
 /// same way twice, so two agreeing passes aren't proof; the database is.
-/// If it never matches, the version read most often is kept.
+/// Another pressing of the CD, with the same audio slightly shifted, counts
+/// as a match too. If it never matches, the version read most often is kept.
 pub fn read_track_checked(
     src: &mut dyn SectorSource,
     toc: &DiscToc,
@@ -283,6 +301,20 @@ pub fn read_track_checked(
         r.suspicious.clear();
         return Ok(r);
     }
+    // The right audio in another pressing: every sample is confirmed but the
+    // few the shift leaves out at one end.
+    let other_pressing = |src: &mut dyn SectorSource, r: &mut TrackRead| -> bool {
+        let Some((before, after)) = around(src, toc, number, offset) else { return false };
+        r.shifted = crate::ctdb::find_shifted(toc, number, &before, &r.audio, &after, expected);
+        let Some(&(_, by)) = r.shifted.first() else { return false };
+        let samples = (r.audio.len() / 4) as i64;
+        r.ctdb_match = Some(true);
+        r.suspicious.retain(|&p| (p as i64) < by as i64 || p as i64 + SPS > samples + by as i64);
+        true
+    };
+    if other_pressing(src, &mut r) {
+        return Ok(r);
+    }
     let mut versions: Vec<TrackRead> = vec![r];
     for attempt in 1..=tries {
         if !progress(Pass::Retry, attempt, tries) {
@@ -298,10 +330,13 @@ pub fn read_track_checked(
         if again.cancelled {
             return Ok(again);
         }
-        if expected.contains(&crc(&again)) {
-            src.full_speed();
+        let same = expected.contains(&crc(&again));
+        if same {
             again.ctdb_match = Some(true);
             again.suspicious.clear();
+        }
+        if same || other_pressing(src, &mut again) {
+            src.full_speed();
             again.attempts = attempt + 1;
             // It took more than one try, so the first passes were wrong.
             again.test_crc = None;
@@ -501,6 +536,11 @@ mod tests {
         assert_eq!(r.attempts, 2);
         assert!(r.audio == truth(0, 200 * 588));
         assert_eq!(r.test_crc, None);
+        // The same audio 30 samples along (another pressing) matches at once.
+        let other = crate::ctdb::track_crc(&t, 2, &truth(200 * 588 + 30, 200 * 588));
+        let r = read_track_checked(&mut drive(), &t, 2, 0, &[other], 3, &mut |_, _, _| true).unwrap();
+        assert_eq!((r.ctdb_match, r.attempts, r.shifted), (Some(true), 1, vec![(other, 30)]));
+        assert_eq!(r.test_crc, Some(r.copy_crc));
         // A track that never matches is flagged.
         let mut d = drive();
         let r = read_track_checked(&mut d, &t, 1, 0, &[12345], 2, &mut |_, _, _| true).unwrap();

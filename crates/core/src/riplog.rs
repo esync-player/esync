@@ -361,6 +361,9 @@ pub struct WrittenTrack {
     pub ctdb: Option<(u32, u32)>,
     /// The database has this CD but this track never matched it.
     pub ctdb_mismatch: bool,
+    /// The match was with another pressing of the CD, whose audio sits this
+    /// many samples away.
+    pub pressing: Option<i32>,
     /// Times the whole track was read to match the database.
     pub attempts: u32,
 }
@@ -452,6 +455,9 @@ pub fn write_log(info: &LogInfo) -> String {
             ));
         } else if t.attempts > 1 {
             line(&format!("     Read {} times; the last read matched other rips in the CUETools database", t.attempts));
+        }
+        if let Some(by) = t.pressing {
+            line(&format!("     Same audio as another pressing of this CD ({} samples apart)", by.unsigned_abs()));
         }
         if t.reread > 0 && t.suspicious.is_empty() {
             line(&format!("     {} sectors differed between the two reads and were read again until one version clearly won", t.reread));
@@ -626,6 +632,7 @@ Track | CTDB Status
         assert_eq!(parse(&write_log(&miss)).verdict(), Verdict::Problems);
         let mut good = info;
         good.tracks[1].ctdb = Some((7, 7));
+        good.tracks[1].pressing = Some(-30);
         assert_eq!(parse(&write_log(&good)).verdict(), Verdict::Verified);
     }
 

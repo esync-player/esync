@@ -154,8 +154,9 @@ export default function SyncPage({ settings, preview, setPreview, notify }: { se
 
   return (
     // Fills the window: the list of changes takes the room that's left and is the
-    // only thing that scrolls.
-    <Stack spacing={3} sx={{ maxWidth: 1000, height: "100%", minHeight: 0, overflow: "hidden" }}>
+    // only thing that scrolls. When the cards above leave it no room (a short
+    // window), the page scrolls instead of hiding the list and the warnings.
+    <Stack spacing={3} sx={{ maxWidth: 1000, height: "100%", minHeight: 0, overflowY: "auto" }}>
       <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ flexShrink: 0 }}>
         <Typography variant="h4">Sync</Typography>
         <Stack direction="row" spacing={1}>
@@ -214,7 +215,7 @@ export default function SyncPage({ settings, preview, setPreview, notify }: { se
           )}
           {s.unmanaged > 0 && <Alert severity="info" sx={{ flexShrink: 0 }}>{s.unmanaged} file(s) in the iPod's Music folder aren't from your library. They'll be left alone.</Alert>}
 
-          <Card sx={{ bgcolor: "background.paper", flex: "1 1 0", minHeight: 0, display: "flex", flexDirection: "column" }}>
+          <Card sx={{ bgcolor: "background.paper", flex: "1 0 240px", minHeight: 0, maxHeight: "100%", display: "flex", flexDirection: "column" }}>
             <Tabs sx={{ flexShrink: 0 }} value={tab} onChange={(_, v) => setTab(v)} variant="scrollable">
               {(Object.keys(LABELS) as Kind[]).map((k) => (
                 <Tab key={k} value={k} label={<Stack direction="row" spacing={1} alignItems="center"><span>{LABELS[k]}</span><Chip size="small" label={preview.plan.actions.filter((a) => a.kind === k).length} /></Stack>} />

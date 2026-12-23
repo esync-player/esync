@@ -282,7 +282,7 @@ impl LibraryDb {
     /// ratings, play counts, listens, DJ bans and sound analysis under the new path.
     pub fn rename_rels(&mut self, moves: &[(String, String)]) -> Result<()> {
         let tx = self.conn.transaction()?;
-        for (from, to) in moves {
+        for (from, to) in &crate::organize::record_steps(moves) {
             let row: Option<(i64, i64, i64, String)> = tx
                 .query_row("SELECT size, mtime, added, data FROM tracks WHERE rel = ?1", [from], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                 .ok();
@@ -493,6 +493,44 @@ impl LibraryDb {
         Ok(self.conn.query_row(q, [], |r| r.get(0))?)
     }
 
+    /// Names songs used to have before the app moved or renamed them: old
+    /// path (lower-cased) -> the path now. Only names no song has any more.
+    /// Another device (the phone, an iPod whose sync hasn't moved its copies
+    /// yet) can still know a song by its old name.
+    pub fn moved_on(&self) -> Result<HashMap<String, String>> {
+        let present: HashMap<String, String> = {
+            let mut st = self.conn.prepare("SELECT rel FROM tracks")?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+            rows.map(|r| r.map(|r| (r.to_lowercase(), r))).collect::<std::result::Result<_, _>>()?
+        };
+        // Newest batch first, so each name leads straight to the latest one.
+        // The songs of one batch moved together (two may have swapped names).
+        let mut st = self.conn.prepare(
+            "SELECT m.batch, m.src, m.dst FROM moves m JOIN move_batches b ON b.id = m.batch WHERE b.undone = 0 ORDER BY m.batch DESC, m.seq",
+        )?;
+        let rows: Vec<(i64, String, String)> =
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
+        let mut now: HashMap<String, String> = HashMap::new();
+        for batch in rows.chunk_by(|a, b| a.0 == b.0) {
+            let step: Vec<(String, String)> = batch
+                .iter()
+                .map(|(_, src, dst)| (src.to_lowercase(), now.get(&dst.to_lowercase()).unwrap_or(dst).clone()))
+                .collect();
+            for (src, dst) in step {
+                // A name used twice: its last song is the likelier one.
+                now.entry(src).or_insert(dst);
+            }
+        }
+        now.retain(|src, dst| {
+            let there = present.get(&dst.to_lowercase());
+            if let Some(rel) = there {
+                *dst = rel.clone();
+            }
+            there.is_some() && !present.contains_key(src)
+        });
+        Ok(now)
+    }
+
     /// Bring in another device's ratings, plays, listening history, DJ bans
     /// and sound analysis (eSync on the phone and on the PC share theirs):
     /// the newer rating wins, play counts keep the higher number, history
@@ -504,12 +542,24 @@ impl LibraryDb {
     /// Same as [`merge_from`](Self::merge_from), returning `(rel, stars)` for
     /// each rating that changed so the open UI can refresh immediately.
     pub fn merge_from_changed(&mut self, other: &LibraryDb) -> Result<Vec<(String, u8)>> {
+        // The other side may not have heard of a rename yet: its old names
+        // stand for the songs' names now.
+        let moved = self.moved_on()?;
+        let name_now = |rel: String| moved.get(&rel.to_lowercase()).cloned().unwrap_or(rel);
         // Paths match whatever their capitalization (the two sides may spell
         // a folder differently).
         let mine: HashMap<String, (u8, i64)> = self.ratings_and_clears()?.into_iter().map(|(r, v)| (r.to_lowercase(), v)).collect();
-        let theirs = other.ratings_and_clears()?;
+        // Old and new name both there: the later rating counts.
+        let mut theirs: HashMap<String, (String, (u8, i64))> = HashMap::new();
+        for (rel, v) in other.ratings_and_clears()? {
+            let rel = name_now(rel);
+            let e = theirs.entry(rel.to_lowercase()).or_insert_with(|| (rel, v));
+            if v.1 > e.1 .1 {
+                e.1 = v;
+            }
+        }
         let newer: Vec<(String, u8, i64)> = theirs
-            .into_iter()
+            .into_values()
             .filter(|(rel, (stars, at))| match mine.get(&rel.to_lowercase()) {
                 None => *stars > 0,
                 Some(&(s, m)) => *at > m && s != *stars,
@@ -519,9 +569,14 @@ impl LibraryDb {
         let changed: Vec<(String, u8)> = newer.iter().map(|(rel, stars, _)| (rel.clone(), *stars)).collect();
         self.set_ratings(&newer)?;
         let my_plays: HashMap<String, (u32, i64)> = self.plays()?.into_iter().map(|(r, v)| (r.to_lowercase(), v)).collect();
-        let plays: Vec<(String, u32, i64)> = other
-            .plays()?
-            .into_iter()
+        let mut their_plays: HashMap<String, (String, (u32, i64))> = HashMap::new();
+        for (rel, v) in other.plays()? {
+            let rel = name_now(rel);
+            let e = their_plays.entry(rel.to_lowercase()).or_insert_with(|| (rel, v));
+            e.1 = (e.1 .0.max(v.0), e.1 .1.max(v.1));
+        }
+        let plays: Vec<(String, u32, i64)> = their_plays
+            .into_values()
             .filter(|(rel, (n, last))| my_plays.get(&rel.to_lowercase()).is_none_or(|&(m, l)| *n > m || *last > l))
             .map(|(rel, (n, last))| {
                 let (m, l) = my_plays.get(&rel.to_lowercase()).copied().unwrap_or((0, 0));
@@ -536,14 +591,14 @@ impl LibraryDb {
             let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)))?;
             for r in rows {
                 let (rel, at, source, skipped) = r?;
-                ins.execute(params![rel, at, source, skipped])?;
+                ins.execute(params![name_now(rel), at, source, skipped])?;
             }
             let mut st = other.conn.prepare("SELECT rel, at FROM dj_bans")?;
             let mut ins = tx.prepare("INSERT OR IGNORE INTO dj_bans (rel, at) VALUES (?1, ?2)")?;
             let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
             for r in rows {
                 let (rel, at) = r?;
-                ins.execute(params![rel, at])?;
+                ins.execute(params![name_now(rel), at])?;
             }
             let mut st = other.conn.prepare("SELECT rel, version, json FROM sounds")?;
             let mut ins = tx.prepare(
@@ -554,7 +609,7 @@ impl LibraryDb {
             let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;
             for r in rows {
                 let (rel, v, json) = r?;
-                ins.execute(params![rel, v, json])?;
+                ins.execute(params![name_now(rel), v, json])?;
             }
         }
         tx.commit()?;
@@ -1076,6 +1131,44 @@ mod tests {
         pc_old.snapshot_to(&pc_snap).unwrap();
         phone.merge_from(&LibraryDb::open(&pc_snap).unwrap()).unwrap();
         assert!(!phone.ratings().unwrap().contains_key("b.flac"));
+    }
+
+    #[test]
+    fn the_phones_old_names_follow_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("music");
+        std::fs::create_dir_all(root.join("A")).unwrap();
+        for (n, b) in [("01 x.flac", "one"), ("02 y.flac", "two!"), ("p.flac", "three"), ("q.flac", "four")] {
+            std::fs::write(root.join("A").join(n), b).unwrap();
+        }
+        let mut pc = LibraryDb::open(&dir.path().join("pc.db")).unwrap();
+        pc.refresh(&root, &|_, _| {}).unwrap();
+        let mut phone = LibraryDb::open(&dir.path().join("phone.db")).unwrap();
+        phone.set_ratings(&[("A/01 x.flac".into(), 5, 100), ("A/p.flac".into(), 4, 100), ("Gone/z.flac".into(), 2, 100)]).unwrap();
+        phone.set_play_counts(&[("A/02 y.flac".into(), 3, 50)]).unwrap();
+        // Renamed twice on the PC, and p and q swapped.
+        let mut go = |pairs: &[(&str, &str)]| {
+            let moves: Vec<crate::organize::Move> =
+                pairs.iter().map(|(a, b)| crate::organize::Move { from: a.to_string(), to: b.to_string() }).collect();
+            let index = pc.load().unwrap();
+            let r = crate::organize::apply(pc.conn_mut(), &root, &index, &moves, "t").unwrap();
+            let done: Vec<(String, String)> = r.moved.iter().map(|m| (m.from.clone(), m.to.clone())).collect();
+            assert_eq!(done.len(), pairs.len());
+            pc.rename_rels(&done).unwrap();
+        };
+        go(&[("A/01 x.flac", "A/1 x.flac"), ("A/02 y.flac", "A/2 y.flac"), ("A/p.flac", "A/q.flac"), ("A/q.flac", "A/p.flac")]);
+        go(&[("A/1 x.flac", "A/1 - x.flac")]);
+        let moved = pc.moved_on().unwrap();
+        assert_eq!(moved.len(), 3, "{moved:?}");
+        assert_eq!(moved["a/01 x.flac"], "A/1 - x.flac");
+        assert_eq!(moved["a/1 x.flac"], "A/1 - x.flac");
+        pc.merge_from(&phone).unwrap();
+        let r = pc.ratings().unwrap();
+        assert_eq!(r["A/1 - x.flac"].0, 5);
+        assert!(!r.contains_key("A/01 x.flac"));
+        assert_eq!(r["Gone/z.flac"].0, 2, "unknown names are kept as they are");
+        assert_eq!(pc.plays().unwrap()["A/2 y.flac"], (3, 50));
+        assert_eq!(pc.plays().unwrap().len(), 1);
     }
 
     use super::*;

@@ -129,8 +129,15 @@ pub(crate) fn after_moves(app: &AppHandle, st: &PlayerState, moved: &[Move], pla
 /// iPod copies instead of deleting and copying them again. A problem here
 /// only costs a re-copy, so it doesn't fail the rename.
 pub(crate) fn follow_in_sync_records(app: &AppHandle, root: &std::path::Path, moved: &[(String, String)]) {
-    let moved: Vec<&(String, String)> = moved.iter().filter(|(from, to)| !to.starts_with(organize::REMOVED_DIR) && !from.starts_with(organize::REMOVED_DIR)).collect();
-    if moved.is_empty() {
+    let moves: Vec<(String, String, u64, i64)> = moved
+        .iter()
+        .filter(|(from, to)| !to.starts_with(organize::REMOVED_DIR) && !from.starts_with(organize::REMOVED_DIR))
+        .filter_map(|(from, to)| {
+            let meta = std::fs::metadata(crate::player::abs(root, to)).ok()?;
+            Some((from.clone(), to.clone(), meta.len(), rbsync_core::scan::mtime_secs(&meta)))
+        })
+        .collect();
+    if moves.is_empty() {
         return;
     }
     let Ok(dir) = crate::dirs::data(app).map(|d| d.join("manifests")) else { return };
@@ -147,14 +154,9 @@ pub(crate) fn follow_in_sync_records(app: &AppHandle, root: &std::path::Path, mo
                 continue;
             }
         };
-        let _ = m.begin();
-        for (from, to) in &moved {
-            let Ok(meta) = std::fs::metadata(to.split('/').fold(root.to_path_buf(), |p, c| p.join(c))) else { continue };
-            if let Err(e) = m.follow_library_move(from, to, meta.len(), rbsync_core::scan::mtime_secs(&meta)) {
-                eprintln!("couldn't update the sync record for {to}: {e}");
-            }
+        if let Err(e) = m.follow_library_moves(&moves) {
+            eprintln!("couldn't update the sync records in {}: {e}", p.display());
         }
-        let _ = m.commit();
     }
 }
 

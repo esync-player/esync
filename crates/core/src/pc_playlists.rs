@@ -298,6 +298,18 @@ impl PendingOps {
         self.renames.is_empty() && self.deletes.is_empty()
     }
 
+    /// Add newer renames and deletes to the ones still waiting, so they add up
+    /// to what the iPod needs: a playlist renamed and then deleted is just
+    /// deleted, under the name the iPod knows it by.
+    pub fn append(&mut self, newer: &PendingOps) {
+        for name in &newer.deletes {
+            self.deleted(name);
+        }
+        for (old, new) in &newer.renames {
+            self.renamed(old, new);
+        }
+    }
+
     fn renamed(&mut self, old: &str, new: &str) {
         // A -> B then B -> C is A -> C.
         if let Some(r) = self.renames.iter_mut().find(|r| r.1.eq_ignore_ascii_case(old)) {
@@ -502,5 +514,21 @@ mod tests {
         assert_eq!(ops, PendingOps { renames: vec![], deletes: vec!["A".into()] });
         ops.renamed("X", "A");
         assert!(ops.deletes.is_empty());
+    }
+
+    #[test]
+    fn changes_made_one_at_a_time_add_up() {
+        let one = |f: &dyn Fn(&mut PendingOps)| {
+            let mut o = PendingOps::default();
+            f(&mut o);
+            o
+        };
+        let mut waiting = PendingOps::default();
+        waiting.append(&one(&|o| o.renamed("A", "B")));
+        waiting.append(&one(&|o| o.renamed("B", "C")));
+        assert_eq!(waiting, PendingOps { renames: vec![("A".into(), "C".into())], deletes: vec![] });
+        // Renamed, then deleted: gone from the iPod, not back as "C".
+        waiting.append(&one(&|o| o.deleted("C")));
+        assert_eq!(waiting, PendingOps { renames: vec![], deletes: vec!["A".into()] });
     }
 }

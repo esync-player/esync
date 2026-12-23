@@ -170,7 +170,11 @@ fn ensure_parent_case(root: &Path, from: &str, to: &str) -> Result<()> {
                 if let Some(actual) = names.into_iter().find(|n| n.to_lowercase() == want.to_lowercase()) {
                     let tmp = dir.join(format!(".~rbsync-dir-{actual}"));
                     std::fs::rename(dir.join(&actual), &tmp)?;
-                    std::fs::rename(&tmp, &candidate)?;
+                    if let Err(e) = std::fs::rename(&tmp, &candidate) {
+                        // Don't leave the whole folder under the temporary name.
+                        let _ = std::fs::rename(&tmp, dir.join(&actual));
+                        return Err(e.into());
+                    }
                     dir.push(want);
                     continue;
                 }
@@ -196,12 +200,39 @@ fn move_file(root: &Path, from: &str, to: &str) -> Result<()> {
         if src != dst || fname != dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() {
             let tmp = src.with_file_name(format!(".~rbsync-move-{fname}"));
             std::fs::rename(&src, &tmp)?;
-            std::fs::rename(&tmp, &dst)?;
+            if let Err(e) = std::fs::rename(&tmp, &dst) {
+                let _ = std::fs::rename(&tmp, &src);
+                return Err(e.into());
+            }
         }
     } else {
         std::fs::rename(&src, &dst)?;
     }
     Ok(())
+}
+
+/// `moves` as steps to do one after the other in a record keyed by path, for
+/// moves that happened together on disk: when a song moves to a path another
+/// song leaves later in the list (two songs swapping names), the other one
+/// steps aside to a temporary key first, so the two are never mixed up.
+pub fn record_steps(moves: &[(String, String)]) -> Vec<(String, String)> {
+    let mut taken: HashSet<String> = HashSet::new();
+    let mut aside = Vec::new();
+    let mut steps = Vec::new();
+    for (i, (from, to)) in moves.iter().enumerate() {
+        if taken.contains(&from.to_lowercase()) && !to.starts_with(REMOVED_DIR) {
+            let key = format!(".~rbsync-swap/{i}");
+            aside.push((from.clone(), key.clone()));
+            steps.push((key, to.clone()));
+        } else {
+            steps.push((from.clone(), to.clone()));
+        }
+        if from.to_lowercase() != to.to_lowercase() {
+            taken.insert(to.to_lowercase());
+        }
+    }
+    aside.extend(steps);
+    aside
 }
 
 /// Execute `moves` safely by ordering chains first and breaking swap cycles
@@ -250,13 +281,38 @@ fn run_ordered_moves(root: &Path, moves: Vec<Move>) -> (Vec<Move>, Vec<(String, 
                     skipped.push((m.from, why));
                 }
             } else {
-                for (m, _, tmp) in parked {
+                let mut failed = None;
+                let mut placed = 0;
+                for (m, _, tmp) in &parked {
                     let dst = abs(root, &m.to);
-                    if let Err(e) = ensure_parent_case(root, &m.from, &m.to).and_then(|()| Ok(std::fs::rename(&tmp, &dst)?)) {
-                        let _ = std::fs::rename(&tmp, abs(root, &m.from));
-                        skipped.push((m.from, e.to_string()));
-                    } else {
-                        moved.push(m);
+                    let r = ensure_parent_case(root, &m.from, &m.to).and_then(|()| {
+                        if dst.exists() {
+                            return Err(Error::Other(format!("{} already exists", m.to)));
+                        }
+                        Ok(std::fs::rename(tmp, &dst)?)
+                    });
+                    if let Err(e) = r {
+                        failed = Some((m.from.clone(), e.to_string()));
+                        break;
+                    }
+                    placed += 1;
+                }
+                match failed {
+                    None => moved.extend(parked.into_iter().map(|(m, _, _)| m)),
+                    // One song couldn't take its new name. Its old name may
+                    // already belong to another song of the swap, so put them
+                    // all back rather than write one over the other.
+                    Some((failed_from, msg)) => {
+                        for (m, _, tmp) in &parked[..placed] {
+                            let _ = std::fs::rename(abs(root, &m.to), tmp);
+                        }
+                        for (m, src, tmp) in parked {
+                            if !src.exists() {
+                                let _ = std::fs::rename(&tmp, &src);
+                            }
+                            let why = if m.from == failed_from { msg.clone() } else { "stopped because another swap step failed".into() };
+                            skipped.push((m.from, why));
+                        }
                     }
                 }
             }
@@ -539,6 +595,51 @@ mod tests {
         let r = apply(db.conn_mut(), root, &tracks, &[Move { from: "a/x.flac".into(), to: "a/X.flac".into() }], "x").unwrap();
         assert_eq!(r.moved.len(), 1, "{:?}", r.skipped);
         assert!(std::fs::read_dir(root.join("a")).unwrap().flatten().any(|e| e.file_name() == "X.flac"));
+    }
+
+    #[test]
+    fn swapped_songs_keep_their_own_history() {
+        let lib = tempfile::tempdir().unwrap();
+        let dbd = tempfile::tempdir().unwrap();
+        let root = lib.path();
+        std::fs::write(root.join("x.flac"), b"one").unwrap();
+        std::fs::write(root.join("y.flac"), b"three").unwrap();
+        let mut db = LibraryDb::open(&dbd.path().join("l.db")).unwrap();
+        let (tracks, _) = db.refresh(root, &|_, _| {}).unwrap();
+        db.set_ratings(&[("x.flac".into(), 5, 100), ("y.flac".into(), 1, 200)]).unwrap();
+        db.record_play("x.flac", 10).unwrap();
+        db.record_play("y.flac", 20).unwrap();
+        db.record_play("y.flac", 30).unwrap();
+        let swap = [Move { from: "x.flac".into(), to: "y.flac".into() }, Move { from: "y.flac".into(), to: "x.flac".into() }];
+        let r = apply(db.conn_mut(), root, &tracks, &swap, "swap").unwrap();
+        assert_eq!(r.moved.len(), 2, "{:?}", r.skipped);
+        assert_eq!(std::fs::read(root.join("y.flac")).unwrap(), b"one");
+        let pairs: Vec<(String, String)> = r.moved.iter().map(|m| (m.from.clone(), m.to.clone())).collect();
+        db.rename_rels(&pairs).unwrap();
+        let plays = db.plays().unwrap();
+        assert_eq!((plays["y.flac"], plays["x.flac"]), ((1, 10), (2, 30)));
+        let ratings = db.ratings().unwrap();
+        assert_eq!((ratings["y.flac"].0, ratings["x.flac"].0), (5, 1));
+        let sizes: HashMap<String, u64> = db.load().unwrap().into_iter().map(|t| (t.rel, t.size)).collect();
+        assert_eq!((sizes["y.flac"], sizes["x.flac"], sizes.len()), (3, 5, 2));
+    }
+
+    #[test]
+    fn a_swap_that_fails_puts_every_song_back() {
+        let lib = tempfile::tempdir().unwrap();
+        let root = lib.path();
+        std::fs::write(root.join("a.flac"), b"a").unwrap();
+        std::fs::write(root.join("b.flac"), b"b").unwrap();
+        std::fs::write(root.join("c.flac"), b"c").unwrap();
+        let mv = |f: &str, t: &str| Move { from: f.into(), to: t.into() };
+        // Two songs heading for one name can't both get there.
+        let (moved, skipped) = run_ordered_moves(root, vec![mv("a.flac", "b.flac"), mv("b.flac", "a.flac"), mv("c.flac", "a.flac")]);
+        assert!(moved.is_empty(), "{moved:?}");
+        assert_eq!(skipped.len(), 3);
+        assert_eq!(std::fs::read(root.join("a.flac")).unwrap(), b"a");
+        assert_eq!(std::fs::read(root.join("b.flac")).unwrap(), b"b");
+        assert_eq!(std::fs::read(root.join("c.flac")).unwrap(), b"c");
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 3, "no temporary names left");
     }
 
     #[test]

@@ -164,6 +164,8 @@ impl Default for Settings {
 struct AppState {
     cancel: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    /// The app is closing: a cancel now means stop everything.
+    closing: Arc<AtomicBool>,
     /// The previewed plan, and which iPod and manifest state it was made for.
     last_plan: Mutex<Option<(Plan, PlanStamp)>>,
 }
@@ -559,7 +561,6 @@ fn ensure_runtime_settings(root: &Path) -> CmdResult<()> {
 }
 
 fn sync_stats(app: &AppHandle, s: &Settings, dev_root: &Path, manifest: &mut Manifest) -> CmdResult<StatsReport> {
-    let pm = PathMap::from_mappings(&manifest.mappings().map_err(err)?);
     let mut db = player::library_db(app)?;
     // Ratings of songs renamed outside the app since they were rated.
     match db.follow_outside_renames() {
@@ -573,6 +574,18 @@ fn sync_stats(app: &AppHandle, s: &Settings, dev_root: &Path, manifest: &mut Man
         }
         Err(e) => eprintln!("couldn't follow renamed songs: {e}"),
     }
+    // The iPod's copy of a renamed song can still be recorded under the old
+    // name (its move is left to a later sync). Its stars and plays belong to
+    // the song's name now, not to one nothing has any more.
+    let mut maps = manifest.mappings().map_err(err)?;
+    let moved = db.moved_on().map_err(err)?;
+    let known: std::collections::HashSet<String> = maps.iter().map(|m| m.src_rel.to_lowercase()).collect();
+    for m in &mut maps {
+        if let Some(to) = moved.get(&m.src_rel.to_lowercase()).filter(|to| !known.contains(&to.to_lowercase())) {
+            m.src_rel = to.clone();
+        }
+    }
+    let pm = PathMap::from_mappings(&maps);
     // Until Winamp's ratings have been brought in, the app's ratings are
     // incomplete; merging them would clear ratings on the iPod.
     let imported = db.meta(winamp_link::IMPORTED).ok().flatten().is_some();
@@ -636,6 +649,7 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
     }
     state.cancel.store(false, Ordering::SeqCst);
     let cancel = state.cancel.clone();
+    let closing = state.closing.clone();
     let running = state.running.clone();
 
     std::thread::spawn(move || {
@@ -720,6 +734,13 @@ fn run_sync(app: AppHandle, state: State<'_, AppState>, confirm_deletes: Option<
                 let dj_cancelled = || cancel.load(Ordering::SeqCst);
                 if let Err(e) = dj::sync_to_device(&app, &app.state::<player::PlayerState>(), &dev_root, &pm, &dj_progress, &dj_cancelled) {
                     eprintln!("DJ: couldn't write the DJ playlists: {e}");
+                }
+                // Cancel here only skipped what was left of the DJ (the sync
+                // screen says so): the album art and the iPod's database still
+                // follow, or the new songs wouldn't show up on it.
+                cancel.store(false, Ordering::SeqCst);
+                if closing.load(Ordering::SeqCst) {
+                    cancel.store(true, Ordering::SeqCst);
                 }
             }
 
@@ -1136,6 +1157,7 @@ pub fn run() {
                 let st = w.app_handle().state::<AppState>();
                 if w.label() == "main" && st.running.load(Ordering::SeqCst) {
                     api.prevent_close();
+                    st.closing.store(true, Ordering::SeqCst);
                     st.cancel.store(true, Ordering::SeqCst);
                     let running = st.running.clone();
                     let h = w.app_handle().clone();

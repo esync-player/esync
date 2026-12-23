@@ -77,7 +77,15 @@ pub async fn shuffle_fill(app: AppHandle, st: State<'_, PlayerState>, state: Sta
     let cancel = state.cancel.clone();
     let running = state.running.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        let r = shuffle::fill(
+        // Off again however this ends, or nothing could sync until a restart.
+        struct Done(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _done = Done(running);
+        shuffle::fill(
             &root,
             layout,
             Path::new(&s.library_root),
@@ -88,9 +96,7 @@ pub async fn shuffle_fill(app: AppHandle, st: State<'_, PlayerState>, state: Sta
                 let _ = app.emit("shuffle-progress", Progress { done, total, song: song.to_string() });
             },
             &|| cancel.load(Ordering::SeqCst),
-        );
-        running.store(false, Ordering::SeqCst);
-        r
+        )
     })
     .await
     .map_err(err)?;

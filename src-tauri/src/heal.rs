@@ -365,6 +365,14 @@ fn apply(app: &AppHandle, folder: &str, fingerprint: &str) -> CmdResult<HealResu
     })
 }
 
+/// Look at rips finished after this: everything since the last look, and
+/// always the last two weeks, so a rip copied in with older dates isn't
+/// missed. (Rips already dealt with are remembered one by one.)
+#[cfg(any(test, not(target_os = "android")))]
+fn look_from(since: i64, now: i64) -> i64 {
+    since.min(now - FIRST_LOOK_BACK_SECS)
+}
+
 /// Look through the library for finished rips that need a fix. Runs in the
 /// background; new ones arrive in the UI as `rips-pending`.
 #[cfg(not(target_os = "android"))]
@@ -398,7 +406,7 @@ fn look(app: &AppHandle) -> CmdResult<()> {
         }
     };
     let scan_started = now();
-    let marks = rip::find_new(&root, since);
+    let marks = rip::find_new(&root, look_from(since, scan_started));
     let t = now();
     let mut changed = false;
     let mut earliest_retry: Option<i64> = None;
@@ -426,6 +434,7 @@ fn look(app: &AppHandle) -> CmdResult<()> {
             .iter()
             .any(|p| p.folder == m.folder)
         {
+            note_retry(&mut earliest_retry, m.mtime);
             continue;
         }
         // Still being written to? Look again next time.
@@ -489,6 +498,9 @@ fn look(app: &AppHandle) -> CmdResult<()> {
                 Err(e) => eprintln!("[rips] {}: {e}", m.folder),
             }
         }
+        // It waits for an answer, and only this run of the app remembers that:
+        // find it again next time until it's fixed or left alone.
+        note_retry(&mut earliest_retry, m.mtime);
         let verdict = plan.logs.iter().map(|l| l.verdict).max_by_key(|v| match v {
             Verdict::Problems => 3,
             Verdict::Incomplete => 2,
@@ -507,8 +519,9 @@ fn look(app: &AppHandle) -> CmdResult<()> {
             });
         changed = true;
     }
-    let next_since = earliest_retry.map_or(scan_started - SETTLE_SECS, |u| u.saturating_sub(1)).max(since);
-    if next_since > since {
+    // (Back to before `since` when one of the older rips still waits.)
+    let next_since = earliest_retry.map_or(scan_started - SETTLE_SECS, |u| u.saturating_sub(1));
+    if next_since != since {
         let _ = library_db(app)?.set_meta("rip_watch_since", &next_since.to_string());
     }
     if changed {

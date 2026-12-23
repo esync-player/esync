@@ -121,12 +121,6 @@ impl Follower {
                 self.told_pause = true;
                 cue = TvCue::Pause;
             }
-            // Keep the place for when it plays again.
-            if let Some(c) = &mut self.cur {
-                if c.gen != gen {
-                    *c = Cursor { gen, src: target };
-                }
-            }
             return (None, cue);
         }
         self.paused_since = None;
@@ -154,8 +148,11 @@ impl Follower {
     }
 
     /// The audio wasn't there (the generation moved on): start over next block.
+    /// (Still a jump, so the TVs hear about it then.)
     pub fn lost(&mut self) {
-        self.cur = None;
+        if let Some(c) = &mut self.cur {
+            c.gen = u64::MAX;
+        }
     }
 }
 
@@ -275,6 +272,13 @@ mod tests {
         let (p, c) = f.plan(2, 900.0, 44_100, true, t + Duration::from_secs(2));
         assert_eq!(p.unwrap().0, 900.0);
         assert_eq!(c, TvCue::Restart);
+        // A seek that catches a block half-way still restarts the TVs.
+        f.lost();
+        assert_eq!(f.plan(3, 100.0, 44_100, true, t + Duration::from_secs(3)).1, TvCue::Restart);
+        assert_eq!(f.plan(3, 100.0, 44_100, true, t + Duration::from_secs(3)).1, TvCue::None);
+        // So does one with a blink of silence while the new spot loads.
+        assert_eq!(f.plan(4, 700.0, 44_100, false, t + Duration::from_secs(4)).1, TvCue::None);
+        assert_eq!(f.plan(4, 700.0, 44_100, true, t + Duration::from_secs(4)).1, TvCue::Restart);
     }
 
     #[test]

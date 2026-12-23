@@ -498,7 +498,13 @@ pub fn ensure_art(app: &AppHandle, rel: &str) {
         return;
     }
     let b = remote::backend(app);
-    let _ = download_to(&*b, &entry.id, &dst);
+    // Under its own name only once it's all here: half a picture would be
+    // taken for the cover from then on.
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tmp = dst.with_file_name(format!(".{name}.{}.part", N.fetch_add(1, Ordering::Relaxed)));
+    if download_to(&*b, &entry.id, &tmp).and_then(|()| std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
@@ -659,6 +665,13 @@ pub fn sync_now(app: &AppHandle) -> CmdResult<()> {
     sync_locked(app)
 }
 
+/// Whether the listener still uses the folder a sync started with (they can
+/// sign out or pick another one while it runs).
+fn still_using(app: &AppHandle, s: &DriveSettings) -> bool {
+    let now = load(app);
+    now.enabled && now.root_id == s.root_id
+}
+
 fn sync_locked(app: &AppHandle) -> CmdResult<()> {
     let mut s = load(app);
     if !s.enabled || s.root_id.is_empty() {
@@ -675,6 +688,9 @@ fn sync_locked(app: &AppHandle) -> CmdResult<()> {
             let _ = a.emit("drive-sync", SyncProgress { songs: n, step: format!("Reading your music on {label}") });
         })?,
     };
+    if !still_using(app, &s) {
+        return Ok(());
+    }
     std::fs::write(index_path(app)?, serde_json::to_string(&idx).map_err(err)?).map_err(err)?;
     let idx = Arc::new(idx);
     *INDEX.lock().unwrap() = Some(idx.clone());
@@ -733,6 +749,13 @@ fn sync_locked(app: &AppHandle) -> CmdResult<()> {
     *st.tracks.lock().unwrap() = db.load().map_err(err)?;
     drop(db);
     load_ratings(app, &st);
+    if !still_using(app, &s) {
+        return Ok(());
+    }
+    // Settings may have changed while this ran: only add what it learned.
+    let pc_db_mtime = s.pc_db_mtime;
+    s = load(app);
+    s.pc_db_mtime = pc_db_mtime;
     s.last_sync = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     save(app, &s)?;
     download_pinned(app);

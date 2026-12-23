@@ -97,9 +97,13 @@ fn cover_hues(path: &str) -> Option<Vec<f32>> {
     rbsync_core::art::cover_hues(&src, 3)
 }
 
-fn set_state(app: &AppHandle, active: bool, error: Option<String>) {
+fn set_state(app: &AppHandle, run: &Arc<AtomicBool>, active: bool, error: Option<String>) {
     let st = app.state::<KbState>();
     let mut i = st.inner.lock().unwrap();
+    // Switched off and on again: the old show's thread has no say any more.
+    if i.run.as_ref().is_some_and(|r| !Arc::ptr_eq(r, run)) {
+        return;
+    }
     i.active = active;
     i.error = error;
 }
@@ -136,7 +140,7 @@ fn show_loop(app: AppHandle, run: Arc<AtomicBool>) {
             if let Some(s) = sdk.take() {
                 s.close();
                 eprintln!("[keyboard] lighting handed back to G HUB");
-                set_state(&app, false, None);
+                set_state(&app, &run, false, None);
             }
             show = Show::new(options(&app).0);
             cover_of = None;
@@ -155,11 +159,13 @@ fn show_loop(app: AppHandle, run: Arc<AtomicBool>) {
                 Ok(s) => {
                     eprintln!("[keyboard] lighting started");
                     sdk = Some(s);
-                    set_state(&app, true, None);
+                    // Only a failure waits: after a pause the lights come right back.
+                    tried = None;
+                    set_state(&app, &run, true, None);
                 }
                 Err(e) => {
                     eprintln!("[keyboard] {e}");
-                    set_state(&app, false, Some(e));
+                    set_state(&app, &run, false, Some(e));
                     continue;
                 }
             }
@@ -191,7 +197,7 @@ fn show_loop(app: AppHandle, run: Arc<AtomicBool>) {
         s.close();
         eprintln!("[keyboard] lighting handed back to G HUB");
     }
-    set_state(&app, false, None);
+    set_state(&app, &run, false, None);
 }
 
 #[cfg(windows)]

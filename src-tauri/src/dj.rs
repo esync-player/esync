@@ -408,6 +408,12 @@ pub(crate) enum DjStep {
     Voicing,
 }
 
+/// Whether a DJ playlist on the iPod is one of the shows ("Show", "Show 2").
+fn is_show(name: &str) -> bool {
+    let rest = name.strip_prefix(PREFIX).and_then(|n| n.strip_prefix("Show"));
+    rest.is_some_and(|r| r.is_empty() || r.strip_prefix(' ').is_some_and(|n| n.parse::<u32>().is_ok()))
+}
+
 /// Write the DJ playlists to the iPod (fresh picks every sync), and remove
 /// ones that were turned off. Returns how many were written.
 ///
@@ -423,6 +429,10 @@ pub(crate) fn sync_to_device(
     cancelled: &dyn Fn() -> bool,
 ) -> CmdResult<usize> {
     let cfg = load_dj_settings(app);
+    let prev_path = on_ipod_path(app)?;
+    let mut previous: Vec<String> = std::fs::read_to_string(&prev_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    // Shows from the last sync that stay because this one was cut short.
+    let mut kept: Vec<String> = Vec::new();
     let mut lists: Vec<(String, Vec<String>)> = Vec::new();
     if cfg.sync_stations || cfg.sync_show {
         let inp = inputs(app, st)?;
@@ -480,7 +490,13 @@ pub(crate) fn sync_to_device(
                 let name = if k == 0 { format!("{PREFIX}Show") } else { format!("{PREFIX}Show {}", k + 1) };
                 lists.push((name, entries));
             }
-            clips.finish();
+            if lists.iter().filter(|(n, _)| is_show(n)).count() < n_shows && cancelled() {
+                (kept, previous) = previous.into_iter().partition(|p| is_show(p) && !lists.iter().any(|(n, _)| n.eq_ignore_ascii_case(p)));
+            }
+            // The kept shows still use their clips; the next full sync tidies up.
+            if kept.is_empty() {
+                clips.finish();
+            }
         }
         if cfg.sync_stations {
             // The daily sign mix: the same all day, new each day.
@@ -492,9 +508,8 @@ pub(crate) fn sync_to_device(
             }
         }
     }
-    let prev_path = on_ipod_path(app)?;
-    let previous: Vec<String> = std::fs::read_to_string(&prev_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let written = smart::write_to_device(dev_root, &lists, &previous, pm).map_err(err)?;
+    let mut written = smart::write_to_device(dev_root, &lists, &previous, pm).map_err(err)?;
+    written.extend(kept);
     std::fs::write(&prev_path, serde_json::to_string(&written).map_err(err)?).map_err(err)?;
     Ok(written.len())
 }

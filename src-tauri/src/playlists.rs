@@ -43,12 +43,7 @@ fn migrate_global_ops(app: &AppHandle) {
                     }
                     if let Ok(m) = rbsync_core::manifest::Manifest::open(&p) {
                         let mut cur = load_ops_kv(&m);
-                        cur.renames.extend(legacy.renames.clone());
-                        for d in &legacy.deletes {
-                            if !cur.deletes.iter().any(|x| x.eq_ignore_ascii_case(d)) {
-                                cur.deletes.push(d.clone());
-                            }
-                        }
+                        cur.append(&legacy);
                         let _ = save_ops_kv(&m, &cur);
                     }
                 }
@@ -81,12 +76,7 @@ fn record_op_for_manifests(app: &AppHandle, ops: &PendingOps) {
         }
         if let Ok(m) = rbsync_core::manifest::Manifest::open(&p) {
             let mut cur = load_ops_kv(&m);
-            cur.renames.extend(ops.renames.clone());
-            for d in &ops.deletes {
-                if !cur.deletes.iter().any(|x| x.eq_ignore_ascii_case(d)) {
-                    cur.deletes.push(d.clone());
-                }
-            }
+            cur.append(ops);
             let _ = save_ops_kv(&m, &cur);
         }
     }

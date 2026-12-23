@@ -416,6 +416,8 @@ fn rip(app: &AppHandle, req: &RipRequest) -> Result<RipDone, String> {
     let mut done_sectors = 0f64;
     let mut sums = DiscCrcs::new(&toc);
     let mut written: Vec<WrittenTrack> = Vec::new();
+    // Checksums each track matched in other pressings of the CD.
+    let mut shifted: Vec<Vec<u32>> = Vec::new();
     let mut made: Vec<PathBuf> = Vec::new();
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let cleanup = |made: &[PathBuf]| {
@@ -496,14 +498,16 @@ fn rip(app: &AppHandle, req: &RipRequest) -> Result<RipDone, String> {
             unreadable: read.unreadable,
             ctdb: None,
             ctdb_mismatch: read.ctdb_match == Some(false),
+            pressing: read.shifted.first().map(|s| s.1),
             attempts: read.attempts,
         });
+        shifted.push(read.shifted.iter().map(|s| s.0).collect());
         done_sectors += len;
     }
 
     let _ = app.emit("cd-rip-progress", RipProgress { index: songs.len(), count: songs.len(), number: 0, title: String::new(), stage: "check".into(), fraction: 1.0 });
     if let Some(entries) = &db {
-        for (w, m) in written.iter_mut().zip(ctdb::track_matches(entries, &sums.track_crcs(), sums.disc_crc())) {
+        for (w, m) in written.iter_mut().zip(ctdb::track_matches(entries, &sums.track_crcs(), &shifted, sums.disc_crc())) {
             w.ctdb = m;
         }
     }
