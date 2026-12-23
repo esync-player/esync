@@ -30,6 +30,11 @@ export interface OriginalViz {
   title: string;
   /** Light paper look (dark captions). */
   light?: boolean;
+  /** One-line description. */
+  sub?: string;
+  /** Simulation steps a second it was tuned for: frame() runs at this rate and the last
+   *  picture stays on screen between steps. Unset: one step per screen frame. */
+  fixedRate?: number;
   setup(E: Engine): void;
   frame(E: Engine, a: AudioFrame, t: number, dt: number): void;
 }

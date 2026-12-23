@@ -16,6 +16,12 @@ export const ORIGINALS: Record<string, () => Promise<{ default: OriginalViz }>> 
   "eSync · Slime Mold": () => import("./slime"),
   "eSync · Living Cells": () => import("./lenia"),
   "eSync · Moiré Silk": () => import("./moire"),
+  "eSync · Fur Without an Animal": () => import("./fur"),
+  "eSync · Written by Nobody": () => import("./scripture"),
+  "eSync · Déjà Vu": () => import("./dejavu"),
+  "eSync · Nested Mind": () => import("./nested"),
+  "eSync · Going Nowhere": () => import("./nowhere"),
+  "eSync · Vanishing Act": () => import("./vanishing"),
 };
 
 export const isOriginal = (name: string) => name in ORIGINALS;
@@ -28,6 +34,9 @@ export class OriginalRenderer {
   private proto: OriginalViz | null = null;
   private dsp = new LiveDsp();
   private t = 0;
+  /** Fixed-rate visualizers: time not yet stepped, and onsets seen since the last step. */
+  private acc = 0;
+  private held = { hit: 0, slam: 0 };
   private last = 0;
   private name = "";
   private loading = 0;
@@ -98,9 +107,26 @@ export class OriginalRenderer {
     this.last = now;
     const a = this.dsp.feed(l, r, dt);
     if (!this.engine || !this.viz) return;
-    this.t += dt;
-    this.engine.setAudio(a, this.t, dt);
-    this.viz.frame(this.engine, a, this.t, dt);
+    const rate = this.viz.fixedRate;
+    if (!rate) {
+      this.t += dt;
+      this.engine.setAudio(a, this.t, dt);
+      this.viz.frame(this.engine, a, this.t, dt);
+      return;
+    }
+    // Step at the rate it was tuned for, keeping any onset that falls between steps.
+    this.held.hit = Math.max(this.held.hit, a.hit);
+    this.held.slam = Math.max(this.held.slam, a.slam);
+    this.acc = Math.min(this.acc + dt, 4 / rate);
+    const step = 1 / rate;
+    while (this.acc >= step) {
+      this.acc -= step;
+      this.t += step;
+      const f = { ...a, hit: this.held.hit, slam: this.held.slam };
+      this.held = { hit: 0, slam: 0 };
+      this.engine.setAudio(f, this.t, step);
+      this.viz.frame(this.engine, f, this.t, step);
+    }
   }
 
   dispose() {

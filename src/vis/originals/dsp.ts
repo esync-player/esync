@@ -6,7 +6,7 @@
 //  slam   0..1 on the onset frame when the hit is much harder than the song's usual hits
 //  sub/mid/high  attack/release envelopes of the bass, mids and highs, auto-gained
 //  cent   spectral centroid (dark 0 .. bright 1)
-//  phase  0..1 position between the last two beats; beats = beats so far
+//  phase  0..1 position between the last two beats; beats = beats so far; period = seconds a beat
 //  sil    0 = music, 1 = silence (slow)
 //  spec   64 log-spaced bands 40 Hz..16 kHz, 0..1, for shaders that want detail
 
@@ -21,6 +21,8 @@ export interface AudioFrame {
   phase: number;
   sil: number;
   beats: number;
+  /** Seconds per beat (median of the recent onset gaps; 0.47 until known). */
+  period: number;
   spec: number[];
 }
 
@@ -31,7 +33,7 @@ const RATE = 44100;
 const BIN = RATE / N;
 
 export function silentFrame(): AudioFrame {
-  return { kick: 0, hit: 0, slam: 0, sub: 0, mid: 0, high: 0, cent: 0.5, phase: 1, sil: 1, beats: 0, spec: new Array(64).fill(0) };
+  return { kick: 0, hit: 0, slam: 0, sub: 0, mid: 0, high: 0, cent: 0.5, phase: 1, sil: 1, beats: 0, period: 0.47, spec: new Array(64).fill(0) };
 }
 
 /** In-place radix-2 FFT (re, im of length N, a power of two). */
@@ -152,7 +154,11 @@ export class LiveDsp {
       this.hits.push(flux);
       if (this.hits.length > 64) this.hits.shift();
       this.beatTimes.push(this.time);
-      if (this.beatTimes.length > 4) this.beatTimes.shift();
+      if (this.beatTimes.length > 9) this.beatTimes.shift();
+      if (this.beatTimes.length >= 5) {
+        const gaps = this.beatTimes.slice(1).map((b, k) => b - this.beatTimes[k]);
+        o.period = Math.min(1.2, Math.max(0.25, median(gaps)));
+      }
       o.beats += 1;
     }
 
