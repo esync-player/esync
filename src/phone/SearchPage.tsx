@@ -1,6 +1,6 @@
 // Search, a page of its own (no search bar across every page). Wider grids on a tablet or the computer.
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { Box, ButtonBase, InputBase, Stack, Typography, useMediaQuery } from "@mui/material";
+import { Box, ButtonBase, InputBase, Stack, Typography } from "@mui/material";
 import SearchIcon from "@mui/icons-material/SearchRounded";
 import CloseIcon from "@mui/icons-material/CloseRounded";
 import PersonIcon from "@mui/icons-material/PersonRounded";
@@ -9,6 +9,7 @@ import { usePlayer } from "../player/PlayerContext";
 import { Cover } from "../components/Browse";
 import { albumKey, artistOf, Filter, fold, View } from "../pages/LibraryPage";
 import { DISPLAY, ink, kicker, pageTitle, scrim, sectionTitle } from "./look";
+import { useWide } from "./wide";
 
 const RECENT_KEY = "esync.phone.searches";
 
@@ -102,7 +103,7 @@ export default function SearchPage({ active, openLibrary }: {
     }
   };
 
-  const wide = useMediaQuery("(min-width: 900px)");
+  const wide = useWide();
 
   return (
     <Stack spacing={2} sx={wide ? { px: 4, pt: 4, pb: 5, maxWidth: 1200 } : { px: 2, pt: 2.5, pb: 3 }}>

@@ -60,6 +60,8 @@ mod tv;
 mod tv_audio;
 mod updates;
 mod winamp_link;
+#[cfg(desktop)]
+mod windows;
 
 async fn tokio_sleep(secs: u64) {
     let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_secs(secs))).await;
@@ -1091,11 +1093,7 @@ pub fn run() {
         // copy (two copies could sync to the same iPod at once). The lock is
         // released when the app exits, so the updater's relaunch still works.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
+            windows::show_main(app);
         }))
         .plugin(tauri_plugin_updater::Builder::new().build());
     builder
@@ -1104,6 +1102,8 @@ pub fn run() {
         .manage(updates::UpdateState::default())
         .setup(|app| {
             dirs::init(app.handle());
+            #[cfg(desktop)]
+            windows::start(app.handle());
             let st = player::init(app.handle());
             app.manage(st);
             player::start_sleep_timer(app.handle());
@@ -1164,6 +1164,13 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|w, e| {
+            #[cfg(desktop)]
+            match e {
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => windows::changed(w.app_handle(), w.label()),
+                tauri::WindowEvent::CloseRequested { .. } if w.label() == "main" => windows::leaving(w.app_handle()),
+                tauri::WindowEvent::Destroyed => windows::closed(w.app_handle(), w.label()),
+                _ => {}
+            }
             // Closing the app during a sync: stop the sync at a safe point
             // (between files, with its records saved) and then quit, rather
             // than cutting it off mid-copy or while Winamp is closed.
@@ -1193,17 +1200,42 @@ pub fn run() {
                     let _ = w.app_handle().emit("vis-window", false);
                 } else if w.label() == "tv" {
                     tv::stopped(w.app_handle());
-                } else if w.label() == "main" {
-                    // Closing the app closes the visualizer windows too.
-                    for label in ["vis", "tv"] {
-                        if let Some(v) = w.app_handle().get_webview_window(label) {
-                            let _ = v.close();
-                        }
-                    }
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(desktop)]
+            windows::win_drag,
+            #[cfg(desktop)]
+            windows::win_drag_move,
+            #[cfg(desktop)]
+            windows::win_drag_end,
+            #[cfg(desktop)]
+            windows::win_list,
+            #[cfg(desktop)]
+            windows::win_open,
+            #[cfg(desktop)]
+            windows::win_close,
+            #[cfg(desktop)]
+            windows::win_roll,
+            #[cfg(desktop)]
+            windows::win_fill,
+            #[cfg(desktop)]
+            windows::win_minimize,
+            #[cfg(desktop)]
+            windows::win_mini,
+            #[cfg(desktop)]
+            windows::win_mini_size,
+            #[cfg(desktop)]
+            windows::win_main,
+            #[cfg(desktop)]
+            windows::win_quit,
+            #[cfg(desktop)]
+            windows::win_reopen,
+            #[cfg(desktop)]
+            windows::skin_write,
+            #[cfg(desktop)]
+            windows::skin_read,
             get_settings,
             get_ipod_options,
             set_ipod_options,

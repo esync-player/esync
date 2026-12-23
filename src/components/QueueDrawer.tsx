@@ -9,6 +9,7 @@ import VolumeUpIcon from "@mui/icons-material/VolumeUp";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { usePlayer } from "../player/PlayerContext";
+import { Cover } from "./Browse";
 import { isPhone } from "../platform";
 import type { Notify } from "../App";
 
@@ -28,9 +29,25 @@ interface Drag {
 /**
  * The play queue: what's playing and what's next. Drag the handle (press and
  * hold it on the phone) to change the order; double-click or tap a song to
- * play it. On the phone it fills the screen.
+ * play it. On the phone and tablet it fills the screen.
  */
 export default function QueueDrawer({ open, onClose, notify }: { open: boolean; onClose: () => void; notify: Notify }) {
+  return (
+    <Drawer anchor="bottom" open={open} onClose={onClose} PaperProps={{ sx: { height: "100%", bgcolor: "background.default" } }}>
+      <QueueList open={open} onClose={onClose} notify={notify} />
+    </Drawer>
+  );
+}
+
+/** The queue itself: in the drawer on the phone and tablet, always there in the computer's main window. */
+export function QueueList({ open = true, onClose, notify, indent = 2 }: {
+  open?: boolean;
+  /** Leaves the drawer (the phone and tablet). */
+  onClose?: () => void;
+  notify: Notify;
+  /** Space left of the heading (the computer's eSync button can sit there). */
+  indent?: number | string;
+}) {
   const player = usePlayer();
   const { queue, status } = player;
   const listRef = useRef<HTMLDivElement>(null);
@@ -40,13 +57,16 @@ export default function QueueDrawer({ open, onClose, notify }: { open: boolean; 
 
   useEffect(() => {
     if (!open) return;
+    // On the computer the queue stays up: follow the music from song to
+    // song, unless the listener is in the middle of something in the list.
+    if (!isPhone && (drag || listRef.current?.matches(":hover"))) return;
     // Open with the current song near the top, so what's next shows.
     window.setTimeout(() => {
       const el = listRef.current;
       if (el) el.scrollTop = Math.max(0, (playingIdx - start) * ROW - ROW);
     }, 50);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, isPhone ? null : status?.item_id, isPhone || queue.items.length > 0]);
 
   // Long queues: show from a little before the current song.
   const start = Math.max(0, playingIdx - 20);
@@ -101,10 +121,9 @@ export default function QueueDrawer({ open, onClose, notify }: { open: boolean; 
   };
 
   return (
-    <Drawer anchor={isPhone ? "bottom" : "right"} open={open} onClose={onClose}
-      PaperProps={{ sx: isPhone ? { height: "100%", bgcolor: "background.default" } : { width: 400, bgcolor: "background.default" } }}>
+    <>
       <Stack sx={{ height: "100%", minHeight: 0, pt: isPhone ? "env(safe-area-inset-top)" : 0 }}>
-        <Stack direction="row" alignItems="center" spacing={0.5} sx={{ p: isPhone ? 1 : 2, pb: 1 }}>
+        <Stack direction="row" alignItems="center" spacing={0.5} sx={isPhone ? { p: 1 } : { p: 1, pb: 0, pl: indent }}>
           {isPhone && <IconButton onClick={onClose} aria-label="Back"><ArrowBackIcon /></IconButton>}
           <Typography variant="h6" sx={{ flex: 1 }}>Queue</Typography>
           <Tooltip title={savable.length ? "Save as playlist" : "Only songs from your library can go in a playlist"}>
@@ -113,9 +132,8 @@ export default function QueueDrawer({ open, onClose, notify }: { open: boolean; 
             </span>
           </Tooltip>
           <Button size="small" onClick={() => player.command("clear")} disabled={!queue.items.length}>Clear</Button>
-          {!isPhone && <IconButton onClick={onClose} aria-label="Close"><CloseIcon /></IconButton>}
         </Stack>
-        <Typography variant="caption" color="text.secondary" sx={{ px: 2, pb: 1 }}>
+        <Typography variant="caption" color="text.secondary" sx={{ px: 2, pb: 1, pl: indent }}>
           {queue.items.length
             ? `${upNext.toLocaleString()} up next${status?.settings.shuffle ? " · shuffled (each plays once before any repeats)" : ""} · drag ⋮⋮ to reorder`
             : ""}
@@ -145,7 +163,9 @@ export default function QueueDrawer({ open, onClose, notify }: { open: boolean; 
                   sx={{ display: "grid", placeItems: "center", width: 32, height: ROW, color: "text.disabled", cursor: drag ? "grabbing" : "grab", touchAction: "none" }}>
                   <DragIndicatorIcon fontSize="small" />
                 </Box>
-                <Box sx={{ width: 20, color: "primary.main", lineHeight: 0 }}>{current && <VolumeUpIcon sx={{ fontSize: 18 }} />}</Box>
+                {isPhone || !q.rel
+                  ? <Box sx={{ width: isPhone ? 20 : 38, color: "primary.main", lineHeight: 0 }}>{current && <VolumeUpIcon sx={{ fontSize: 18 }} />}</Box>
+                  : <Cover rel={q.rel} size={96} px={38} />}
                 <Box sx={{ minWidth: 0, flex: 1 }}>
                   <Typography variant="body2" noWrap sx={{ fontWeight: current ? 600 : 400, color: current ? "primary.main" : "text.primary" }}>
                     {t?.title ?? q.podcast?.title ?? q.path.split(/[\\/]/).pop()}
@@ -181,7 +201,7 @@ export default function QueueDrawer({ open, onClose, notify }: { open: boolean; 
           <Button variant="contained" disabled={!naming?.trim()} onClick={() => naming && save(naming.trim())}>Save</Button>
         </DialogActions>
       </Dialog>
-    </Drawer>
+    </>
   );
 }
 

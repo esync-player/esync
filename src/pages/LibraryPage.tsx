@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, InputAdornment, LinearProgress, List, ListItem, ListItemIcon,
   ListItemText, IconButton, Menu, MenuItem, Stack, Tab, Tabs, TextField, Typography,
@@ -32,6 +32,7 @@ import Stars from "../components/Stars";
 import TagEditor from "../components/TagEditor";
 import { Album, AlbumGrid, clearArtCache, Cover, FolderBrowser, Group, GroupList } from "../components/Browse";
 import type { Notify } from "../App";
+import { PaneWidth } from "../phone/wide";
 
 const ROW = isPhone ? 60 : 36;
 
@@ -105,7 +106,11 @@ const COLS: { key: SortKey; label: string; width: string; align?: "right" }[] = 
   { key: "rating", label: "Rating", width: "100px" },
   { key: "quality", label: "Quality", width: "110px" },
 ];
-const GRID = `40px ${COLS.map((c) => c.width).join(" ")}`;
+/** The columns there's room for: the quality goes first, then the album. */
+function columns(width: number | null) {
+  const cols = COLS.filter((c) => width === null || !((c.key === "quality" && width < 760) || (c.key === "album" && width < 600)));
+  return { cols, grid: `40px ${cols.map((c) => c.width).join(" ")}` };
+}
 
 /** The phone's Library tab picks the view (its chips stand in for the tabs)
  *  and Search jumps to an artist or album. Search lives on its own tab there. */
@@ -115,12 +120,17 @@ export interface PhoneNav {
   setView: (v: View) => void;
   /** Open this view and filter (a new `seq` each time). */
   jump: { seq: number; view: View; filter: Filter } | null;
+  /** The computer: the search box is over the page, next to the chips. */
+  search?: { query: string; set: (q: string) => void };
 }
 
 export default function LibraryPage({ settings, notify, phoneNav, active = true }: { settings: Settings; notify: Notify; phoneNav?: PhoneNav; active?: boolean }) {
   const player = usePlayer();
   const { tracks, tracksVersion, setTracks, patchTracks, status } = player;
-  const [query, setQuery] = useState("");
+  const { cols, grid } = columns(useContext(PaneWidth));
+  const [ownQuery, setOwnQuery] = useState("");
+  const query = phoneNav?.search?.query ?? ownQuery;
+  const setQuery = phoneNav?.search?.set ?? setOwnQuery;
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "default", desc: false });
   const [scan, setScan] = useState<{ done: number; total: number } | null>(null);
   const [loaded, setLoaded] = useState(tracks.length > 0);
@@ -582,7 +592,7 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
     <Stack sx={{ height: "100%", minHeight: 0 }} spacing={2}>
       <Stack direction="row" spacing={isPhone ? 1 : 2} alignItems="center" useFlexGap flexWrap={isPhone ? "wrap" : "nowrap"}>
         {!isPhone && !phoneNav && <Typography variant="h4" sx={{ flexShrink: 0 }}>Library</Typography>}
-        {!isPhone && <TextField
+        {!isPhone && !phoneNav?.search && <TextField
           placeholder="Search songs, artists, albums"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -737,9 +747,9 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
       )}
 
       {view === "songs" && <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", bgcolor: "background.paper", borderRadius: 3, overflow: "hidden" }}>
-        {!isPhone && <Box sx={{ display: "grid", gridTemplateColumns: GRID, alignItems: "center", px: 1, height: 40, borderBottom: 1, borderColor: "divider", flexShrink: 0 }}>
+        {!isPhone && <Box sx={{ display: "grid", gridTemplateColumns: grid, alignItems: "center", px: 1, height: 40, borderBottom: 1, borderColor: "divider", flexShrink: 0 }}>
           <span />
-          {COLS.map((c) => (
+          {cols.map((c) => (
             <Typography key={c.key} variant="caption" onClick={() => header(c.key)}
               sx={{ cursor: "pointer", fontWeight: 600, color: sort.key === c.key ? "primary.main" : "text.secondary", textAlign: c.align, px: 1, userSelect: "none" }}>
               {c.label}{sort.key === c.key ? (sort.desc ? " ↓" : " ↑") : ""}
@@ -782,21 +792,21 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
                 <Box key={t.rel} onClick={(e) => click(e, i)} onDoubleClick={() => playFrom(i)} onContextMenu={(e) => contextMenu(e, i)}
                   sx={{
                     position: "absolute", top: i * ROW, left: 0, right: 0, height: ROW, px: 1,
-                    display: "grid", gridTemplateColumns: GRID, alignItems: "center", cursor: "default", userSelect: "none",
+                    display: "grid", gridTemplateColumns: grid, alignItems: "center", cursor: "default", userSelect: "none",
                     bgcolor: sel ? "action.selected" : "transparent", "&:hover": { bgcolor: sel ? "action.selected" : "action.hover" },
                     color: playing ? "primary.main" : "text.primary",
                   }}>
                   <Box sx={{ textAlign: "center", lineHeight: 0, color: "primary.main" }}>{playing && <VolumeUpIcon sx={{ fontSize: 18 }} />}</Box>
                   <Typography variant="body2" noWrap sx={{ px: 1, fontWeight: playing ? 600 : 400 }}>{t.title}</Typography>
                   <Typography variant="body2" noWrap sx={{ px: 1 }} color={playing ? "inherit" : "text.secondary"}>{t.artist}</Typography>
-                  <Typography variant="body2" noWrap sx={{ px: 1 }} color={playing ? "inherit" : "text.secondary"}>{t.album}</Typography>
+                  {cols.some((c) => c.key === "album") && <Typography variant="body2" noWrap sx={{ px: 1 }} color={playing ? "inherit" : "text.secondary"}>{t.album}</Typography>}
                   <Typography variant="body2" noWrap sx={{ px: 1, textAlign: "right", fontVariantNumeric: "tabular-nums" }} color="text.secondary">
                     {t.duration_ms ? formatTime(t.duration_ms) : ""}
                   </Typography>
                   <Box sx={{ px: 1 }}>
                     <Stars value={t.rating} onChange={(v) => rateSongs([t.rel], v)} />
                   </Box>
-                  <Typography variant="caption" noWrap sx={{ px: 1 }} color="text.secondary">{formatQuality(t.codec, t.bits, t.sample_rate)}</Typography>
+                  {cols.some((c) => c.key === "quality") && <Typography variant="caption" noWrap sx={{ px: 1 }} color="text.secondary">{formatQuality(t.codec, t.bits, t.sample_rate)}</Typography>}
                 </Box>
               );
             })}

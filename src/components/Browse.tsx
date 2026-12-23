@@ -8,6 +8,7 @@ import MusicNoteIcon from "@mui/icons-material/MusicNoteRounded";
 import ShuffleIcon from "@mui/icons-material/ShuffleRounded";
 import ArrowUpwardIcon from "@mui/icons-material/ArrowUpwardRounded";
 import { api, formatTime } from "../api";
+import { SMALL_R } from "../phone/look";
 
 export interface Album {
   key: string;
@@ -66,7 +67,7 @@ export function Cover({ rel, size, px }: { rel: string; size: number; px: number
     };
   }, [k, rel, size]);
   return (
-    <Box sx={{ width: px, height: typeof px === "number" ? px : undefined, aspectRatio: "1", borderRadius: 2, overflow: "hidden", bgcolor: "action.hover", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+    <Box sx={{ width: px, height: typeof px === "number" ? px : undefined, aspectRatio: "1", borderRadius: isPhone ? 2 : SMALL_R, overflow: "hidden", bgcolor: "action.hover", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
       {url ? <img src={url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <AlbumIcon sx={{ fontSize: typeof px === "number" ? px / 2.5 : 40, color: "text.disabled" }} />}
     </Box>
   );

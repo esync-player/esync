@@ -65,8 +65,10 @@ export async function loadPresets(): Promise<Record<string, object>> {
 export interface VisCanvasProps {
   showName?: boolean;
   /** "tv": the canvas streamed to the TV. While one runs it picks the
-   *  presets and every other canvas follows it. */
-  role?: "normal" | "tv";
+   *  presets and every other canvas follows it. "follow": a second look at
+   *  the visualizer (the small preview, the mini player), which shows what
+   *  the main one shows, and picks presets itself only when it's alone. */
+  role?: "normal" | "tv" | "follow";
   /** Fixed drawing size in pixels (else the box size). */
   fixedSize?: { w: number; h: number };
   /** Overrides the lead preference (ms). */
@@ -80,11 +82,26 @@ export interface VisCanvasProps {
   power?: "full" | "low";
   /** Frames a second in "low" power. */
   fps?: number;
+  /** Low power draws this fraction of the pixels each way. */
+  detail?: number;
   /** Stop drawing (nothing playing); the last frame stays. */
   paused?: boolean;
+  /** While paused, still move to the next visualizer when it's time (this
+   *  canvas can't be seen, but others follow it). */
+  changing?: boolean;
 }
 
-export default function VisCanvas({ showName = true, role = "normal", fixedSize, leadMs, onFrame, power = "full", fps = 15, paused = false }: VisCanvasProps) {
+/** How canvases in different windows find out who is choosing the presets. */
+interface Lead {
+  id: string;
+  /** "normal" outranks "follow". */
+  rank: number;
+  drawing: boolean;
+}
+const LEAD_EVERY_MS = 1000;
+const LEAD_GONE_MS = 2600;
+
+export default function VisCanvas({ showName = true, role = "normal", fixedSize, leadMs, onFrame, power = "full", fps = 15, detail = 0.5, paused = false, changing = false }: VisCanvasProps) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   // eSync's own visualizers draw into their own canvas (their own WebGL2 context).
@@ -92,11 +109,12 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
   const [label, setLabel] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   // Read by the render loop without restarting it.
-  const live = useRef({ leadMs, onFrame, label: null as string | null, power, fps, paused, resize: null as (() => void) | null });
+  const live = useRef({ leadMs, onFrame, label: null as string | null, power, fps, paused, changing, resize: null as (() => void) | null });
   live.current.leadMs = leadMs;
   live.current.onFrame = onFrame;
   live.current.fps = fps;
   live.current.paused = paused;
+  live.current.changing = changing;
   // Power changes the drawing size: resize once it's running.
   useEffect(() => {
     live.current.power = power;
@@ -147,7 +165,7 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         const r = box.current!.getBoundingClientRect();
         // Low power: half the page's own size, so a quarter of the pixels
         // (it sits dimmed behind the menus, where detail doesn't show).
-        const dpr = live.current.power === "low" ? 0.5 : window.devicePixelRatio || 1;
+        const dpr = live.current.power === "low" ? detail : window.devicePixelRatio || 1;
         const w = Math.max(1, Math.round(r.width * dpr * scale));
         const h = Math.max(1, Math.round(r.height * dpr * scale));
         return { w, h };
@@ -195,11 +213,37 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       let changedAt = performance.now();
       // Another canvas (the TV's) is choosing presets: follow it.
       let following = false;
+      // Another canvas on this computer is: when it was last heard from.
+      const me: Lead = { id: Math.random().toString(36).slice(2), rank: role === "follow" ? 1 : 2, drawing: false };
+      let tvOn = false;
+      let lead: (Lead & { at: number }) | null = null;
       if (role !== "tv") {
-        const follow = (active: boolean) => {
-          if (active && !following) emit("vis-hello"); // ask the TV what it shows
-          following = active;
+        const settle = () => {
+          if (lead && performance.now() - lead.at > LEAD_GONE_MS) lead = null;
+          const was = following;
+          following = tvOn || !!lead;
+          if (following && !was) emit("vis-hello"); // ask what it shows
+          if (!following && was) announce();
         };
+        const follow = (active: boolean) => {
+          tvOn = active;
+          settle();
+        };
+        // Assume there's a main one until it has had time to speak up.
+        if (role === "follow") lead = { id: "", rank: 9, drawing: true, at: performance.now() };
+        following = !!lead;
+        const beat = window.setInterval(() => {
+          settle();
+          me.drawing = !live.current.paused;
+          if (!lead && !isPhone) emit("vis-lead", me);
+        }, LEAD_EVERY_MS);
+        cleanup.push(() => window.clearInterval(beat));
+        unlisten.push(listen<Lead>("vis-lead", (e) => {
+          const l = e.payload;
+          if (l.id === me.id || l.rank < me.rank || (l.rank === me.rank && l.id > me.id)) return;
+          lead = { ...l, at: performance.now() };
+          settle();
+        }));
         invoke<{ active: boolean }>("tv_status").then((s) => follow(s.active)).catch(() => {});
         unlisten.push(listen<{ active: boolean }>("tv-status", (e) => follow(e.payload.active)));
       }
@@ -302,7 +346,7 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
           if (!following) announce();
         }),
         listen<VisPresetInfo>("vis-preset", (e) => {
-          // Follow the TV's choice.
+          // Follow the choice made there.
           if (following && e.payload.name !== current) select(e.payload.name, blend());
         }),
       );
@@ -331,6 +375,8 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         // Nothing playing, or the screen is off: draw nothing, check back
         // now and then.
         if (live.current.paused || document.hidden) {
+          const { autoSeconds } = loadPrefsCached();
+          if (live.current.changing && !following && !locked && autoSeconds > 0 && performance.now() - changedAt > autoSeconds * 1000) random(0);
           timer = window.setTimeout(frame, 300);
           return;
         }
@@ -340,7 +386,7 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         if (origOn && orig) {
           orig.render(L, R);
           // Its own keyboard show, if it has one. (The TV's picture runs ahead of the speakers.)
-          if (p.keyboard && p.keyboardMatch && role !== "tv" && !isPhone) {
+          if (p.keyboard && p.keyboardMatch && role !== "tv" && !(lead?.drawing && !tvOn) && !isPhone) {
             const o = orig;
             sendKeys((tag) => o.keys(tag));
           }

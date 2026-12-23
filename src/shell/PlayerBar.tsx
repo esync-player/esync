@@ -194,7 +194,7 @@ export default function PlayerBar({ onQueue, onSound, onExpand, touch = false }:
   );
 }
 
-function outputTip(status: PlayerStatus): string {
+export function outputTip(status: PlayerStatus): string {
   const o = status.output;
   if (!o) return "";
   const mode = o.exclusive ? `exclusive, ${o.valid_bits}-bit` : "shared with other apps";

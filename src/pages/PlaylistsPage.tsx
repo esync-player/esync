@@ -62,7 +62,7 @@ export function NameDialog({ title, initial, onClose, onSubmit }: {
   );
 }
 
-function SyncStatus({ preview, goToSync }: { preview: Preview | null; goToSync: () => void }) {
+function SyncStatus({ preview, goToSync }: { preview: Pick<Preview, "playlists"> | null; goToSync: () => void }) {
   const [open, setOpen] = useState(false);
   return (
     <Box sx={{ bgcolor: "background.paper", borderRadius: 3, px: 2, py: 1 }}>
@@ -99,7 +99,7 @@ function SyncStatus({ preview, goToSync }: { preview: Preview | null; goToSync: 
 }
 
 export default function PlaylistsPage({ preview, goToSync, notify, active = true }: {
-  settings: Settings; preview: Preview | null; goToSync: () => void; notify: Notify; active?: boolean;
+  settings: Settings; preview: Pick<Preview, "playlists"> | null; goToSync: () => void; notify: Notify; active?: boolean;
 }) {
   const player = usePlayer();
   const offline = useOffline();

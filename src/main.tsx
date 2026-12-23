@@ -3,8 +3,12 @@ import ReactDOM from "react-dom/client";
 import "@fontsource/space-grotesk/latin-500.css";
 import "@fontsource/space-grotesk/latin-600.css";
 import "@fontsource/space-grotesk/latin-700.css";
-import App from "./App";
-import { isIOS } from "./platform";
+import "@fontsource/barlow-semi-condensed/latin-600.css";
+import "@fontsource/barlow-semi-condensed/latin-700.css";
+import "@fontsource/bricolage-grotesque/latin-600.css";
+import "@fontsource/bricolage-grotesque/latin-700.css";
+import { isIOS, isPhone } from "./platform";
+import type { ToolId } from "./desktop/windows";
 import { startKeyboardLighting } from "./vis/keyboard";
 
 // iPhone and iPad: the app fills the screen, so keep it clear of the notch,
@@ -23,15 +27,28 @@ if (isIOS) {
 }
 
 // The visualizer (Butterchurn and its presets, a few MB) loads only when it's opened.
+const App = lazy(() => import("./App"));
+const MainWindow = lazy(() => import("./desktop/MainWindow"));
+const ToolWindow = lazy(() => import("./desktop/ToolWindow"));
+const MiniWindow = lazy(() => import("./desktop/MiniWindow"));
 const VisWindow = lazy(() => import("./vis/VisWindow"));
 const TvWindow = lazy(() => import("./vis/TvWindow"));
 
+// Which of eSync's windows this is (the phone has just the one).
+const hash = window.location.hash;
+const win = hash.startsWith("#win=") ? hash.slice(5) : null;
+const page = hash === "#vis" ? <VisWindow />
+  : hash === "#tv" ? <TvWindow />
+  : win === "mini" ? <MiniWindow />
+  : win ? <ToolWindow id={win as ToolId} />
+  : isPhone ? <App />
+  : <MainWindow />;
+
 // The main window tells the app whether to light the keyboard.
-if (!window.location.hash.startsWith("#vis") && window.location.hash !== "#tv") startKeyboardLighting();
+if (!hash) startKeyboardLighting();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {window.location.hash === "#vis" ? <Suspense fallback={null}><VisWindow /></Suspense>
-      : window.location.hash === "#tv" ? <Suspense fallback={null}><TvWindow /></Suspense> : <App />}
+    <Suspense fallback={null}>{page}</Suspense>
   </React.StrictMode>,
 );

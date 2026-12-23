@@ -1,0 +1,220 @@
+// Skins for the computer: a small file of choices (two colours, corners, a
+// font, where the player and queue sit) that every window draws itself from.
+// This file turns those choices into colours that stay readable, and keeps
+// the chosen skin in step across eSync's windows (same localStorage).
+import { useEffect, useState } from "react";
+import { WINDOW_BG, BRAND } from "../brand";
+
+export type SkinFont = "space" | "barlow" | "bricolage" | "plain";
+export type MiniShape = "e" | "disc" | "pill";
+
+export interface Skin {
+  id: string;
+  name: string;
+  /** Window colour, #rrggbb. */
+  bg: string;
+  /** Accent, #rrggbb. */
+  acc: string;
+  /** How solid the panels are over the visualizer, in percent (30 to 100). */
+  a: number;
+  /** Corner radius in pixels (0 to 26). */
+  r: number;
+  font: SkinFont;
+  player: "top" | "bottom";
+  queue: "left" | "right";
+  /** Brushed-metal lines over the panels. */
+  tex: boolean;
+  /** The mini player shape that goes with it (the listener can change it). */
+  mini: MiniShape;
+}
+
+export const FONTS: Record<SkinFont, { label: string; css: string }> = {
+  space: { label: "Space", css: '"Space Grotesk", Inter, "Segoe UI", system-ui, sans-serif' },
+  barlow: { label: "Barlow", css: '"Barlow Semi Condensed", "Segoe UI", system-ui, sans-serif' },
+  bricolage: { label: "Bricolage", css: '"Bricolage Grotesque", "Segoe UI", system-ui, sans-serif' },
+  plain: { label: "Plain", css: '"Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif' },
+};
+
+const base = { a: 68, r: 0, font: "space", player: "bottom", queue: "right", tex: false, mini: "e" } as const;
+
+/** The first two are the standard look, dark and light. */
+export const STARTERS: Skin[] = [
+  { ...base, id: "std", name: "eSync Standard", bg: WINDOW_BG.dark.toLowerCase(), acc: BRAND.crimsonOled.toLowerCase() },
+  { ...base, id: "light", name: "eSync Standard Light", bg: WINDOW_BG.light.toLowerCase(), acc: BRAND.crimson.toLowerCase(), a: 82 },
+  { ...base, id: "deck", name: "Silver Deck", bg: "#c3c6ca", acc: "#174f8f", a: 90, r: 5, font: "barlow", player: "top", tex: true, mini: "pill" },
+  { ...base, id: "cabin", name: "Cabin Radio", bg: "#12241d", acc: "#f0b23c", a: 74, r: 16, font: "bricolage", player: "top", queue: "left", mini: "disc" },
+];
+
+// ------------------------------------------------------------------ colours
+
+const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+
+function luminance(h: string): number {
+  const [r, g, b] = rgb(h).map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function contrast(a: string, b: string): number {
+  const x = luminance(a), y = luminance(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+export function mix(from: string, to: string, k: number): string {
+  const t = rgb(to);
+  return "#" + rgb(from).map((v, i) => Math.round(v + (t[i] - v) * k).toString(16).padStart(2, "0")).join("");
+}
+
+export interface Look {
+  dark: boolean;
+  text: string;
+  /** Second-line text. */
+  dim: string;
+  /** Panels and tool windows, solid. */
+  solid: string;
+  /** The same, see-through over the visualizer. */
+  pan: string;
+  line: string;
+  line2: string;
+  hov: string;
+  /** The accent, moved toward the text colour until it reads as text. */
+  acct: string;
+  /** Text on the accent. */
+  onacc: string;
+  /** The accent where only its shape has to show (the logo, stars). */
+  mark: string;
+}
+
+export function look(s: Skin): Look {
+  const dark = luminance(s.bg) < 0.2;
+  const end = dark ? "#ffffff" : "#0a0a0c";
+  const text = dark ? "#f2f2f4" : "#0f1013";
+  const solid = dark ? mix(s.bg, "#ffffff", 0.05) : mix(s.bg, "#ffffff", s.tex ? 0.3 : 0.75);
+  let acct = s.acc;
+  for (let n = 0; n < 40 && contrast(acct, solid) < 4.5; n++) acct = mix(acct, end, 0.04);
+  const [r, g, b] = rgb(solid);
+  const ink = dark ? "255,255,255" : "10,10,12";
+  return {
+    dark, text, solid, acct,
+    pan: `rgba(${r},${g},${b},${s.a / 100})`,
+    dim: mix(text, solid, 0.27),
+    line: `rgba(${ink},.13)`,
+    line2: `rgba(${ink},.32)`,
+    hov: `rgba(${ink},.09)`,
+    onacc: contrast("#ffffff", s.acc) >= 4.3 ? "#ffffff" : "#0a0a0c",
+    mark: contrast(s.acc, solid) >= 2.6 ? s.acc : acct,
+  };
+}
+
+const BRUSHED = "repeating-linear-gradient(90deg, rgba(255,255,255,.10) 0 1px, rgba(0,0,0,.035) 1px 3px)";
+
+/** The skin as CSS variables, set on every window's root. */
+export function skinVars(s: Skin): Record<string, string> {
+  const l = look(s);
+  return {
+    "--bg": s.bg, "--solid": l.solid, "--pan": l.pan, "--text": l.text, "--dim": l.dim,
+    "--line": l.line, "--line2": l.line2, "--hov": l.hov,
+    "--acc": s.acc, "--acct": l.acct, "--onacc": l.onacc, "--mark": l.mark,
+    "--r": `${s.r}px`, "--r2": `${Math.round(s.r * 0.55)}px`,
+    "--font": FONTS[s.font].css, "--tex": s.tex ? BRUSHED : "none",
+  };
+}
+
+// -------------------------------------------------------------------- files
+
+/** What a shared skin file holds, and what tells it apart from other JSON. */
+export const SKIN_EXT = "esyncskin";
+const KIND = "esync-skin";
+
+export function toFile(s: Skin): string {
+  const { id: _id, ...rest } = s;
+  return JSON.stringify({ kind: KIND, version: 1, ...rest }, null, 2);
+}
+
+export const newId = () => `my-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+const HEX = /^#[0-9a-f]{6}$/i;
+const num = (v: unknown, lo: number, hi: number, or: number) => (typeof v === "number" && isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : or);
+const pick = <T extends string>(v: unknown, of: readonly T[], or: T): T => (of.includes(v as T) ? (v as T) : or);
+
+/** A skin from anything (a file someone sent, or what was saved): every value is checked, null when it isn't a skin. */
+export function cleanSkin(v: unknown): Skin | null {
+  const o = v as Record<string, unknown> | null;
+  if (!o || typeof o !== "object" || typeof o.bg !== "string" || typeof o.acc !== "string" || !HEX.test(o.bg) || !HEX.test(o.acc)) return null;
+  const name = typeof o.name === "string" ? o.name.replace(/[\u0000-\u001f]/g, "").trim().slice(0, 40) : "";
+  return {
+    id: typeof o.id === "string" ? o.id.slice(0, 40) : newId(),
+    name: name || "Untitled skin",
+    bg: o.bg.toLowerCase(),
+    acc: o.acc.toLowerCase(),
+    a: num(o.a, 30, 100, base.a),
+    r: num(o.r, 0, 26, base.r),
+    font: pick(o.font, Object.keys(FONTS) as SkinFont[], base.font),
+    player: pick(o.player, ["top", "bottom"] as const, base.player),
+    queue: pick(o.queue, ["left", "right"] as const, base.queue),
+    tex: o.tex === true,
+    mini: pick(o.mini, ["e", "disc", "pill"] as const, base.mini),
+  };
+}
+
+/** Read a skin file. Throws a message fit to show. */
+export function fromFile(text: string): Skin {
+  let v: Record<string, unknown> | null = null;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    // not JSON: same answer as below
+  }
+  const s = v?.kind === KIND ? cleanSkin({ ...v, id: undefined }) : null;
+  if (!s) throw new Error("That file isn't an eSync skin.");
+  return s;
+}
+
+// ------------------------------------------------------------------ storage
+
+const KEY = "rbsync.skin";
+const EVENT = "esync-skin";
+
+interface Stored {
+  /** The skin in use; null = the standard look, light or dark as Settings says. */
+  active: Skin | null;
+  /** Skins made here or opened from a file. */
+  mine: Skin[];
+}
+
+export function loadSkins(): Stored {
+  try {
+    const v = JSON.parse(localStorage.getItem(KEY) || "{}");
+    const mine = Array.isArray(v.mine) ? v.mine.map(cleanSkin).filter((s: Skin | null): s is Skin => !!s) : [];
+    return { active: v.active ? cleanSkin(v.active) : null, mine };
+  } catch {
+    return { active: null, mine: [] };
+  }
+}
+
+export function saveSkins(patch: Partial<Stored>) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ ...loadSkins(), ...patch }));
+    window.dispatchEvent(new Event(EVENT));
+  } catch {
+    // not persisted
+  }
+}
+
+/** The stored skins, following changes made in any eSync window. */
+export function useSkins(): Stored {
+  const [v, setV] = useState(loadSkins);
+  useEffect(() => {
+    const again = () => setV(loadSkins());
+    const onStorage = (e: StorageEvent) => { if (e.key === KEY) again(); };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(EVENT, again);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(EVENT, again);
+    };
+  }, []);
+  return v;
+}

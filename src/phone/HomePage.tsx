@@ -2,7 +2,7 @@
 // the phone; on a tablet or the computer the cards pair up side by side and
 // the album shelves widen.
 import { useEffect, useMemo, useState } from "react";
-import { Box, Button, ButtonBase, CircularProgress, Stack, Typography, useMediaQuery } from "@mui/material";
+import { Box, Button, ButtonBase, CircularProgress, Stack, Typography } from "@mui/material";
 import PlayArrowIcon from "@mui/icons-material/PlayArrowRounded";
 import StarIcon from "@mui/icons-material/StarRounded";
 import { api, formatTime, PodcastsView, Track } from "../api";
@@ -13,7 +13,8 @@ import type { Notify } from "../App";
 import { startDj } from "./dj";
 import { PhoneCheckNotice } from "./PhoneCheck";
 import { isPhone } from "../platform";
-import { DISPLAY, ink, kicker, MONO, pageTitle, sectionTitle } from "./look";
+import { CARD_R, DISPLAY, ink, kicker, MONO, pageTitle, sectionTitle, SMALL_R } from "./look";
+import { useWide } from "./wide";
 
 interface AlbumTile {
   key: string;
@@ -102,7 +103,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
   const paused = status?.state === "paused" && !!status.path;
   const halfHeard = (pods?.shows ?? []).flatMap((s) => s.episodes.filter((e) => e.pos_ms > 0 && !e.played && e.downloaded).slice(0, 1).map((e) => ({ show: s, ep: e }))).slice(0, 2);
   const now = new Date();
-  const wide = useMediaQuery("(min-width: 900px)");
+  const wide = useWide();
   // Wide: two columns. Headings and shelves span both; the cards pair up
   // DJ beside the news, then continue listening beside your top rated.
   const span = { gridColumn: "1 / -1" };
@@ -121,7 +122,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
 
       {/* Start the DJ */}
       <ButtonBase onClick={() => (djOn ? openDj() : run("dj", () => startDj()))} disabled={busy === "dj"}
-        sx={{ position: "relative", overflow: "hidden", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.75, p: wide ? 3.5 : 2.5, textAlign: "left", bgcolor: "#D90429", color: "#fff",
+        sx={{ position: "relative", overflow: "hidden", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.75, p: wide ? 3.5 : 2.5, textAlign: "left", bgcolor: "var(--acc, #D90429)", color: "var(--onacc, #fff)", borderRadius: CARD_R,
           ...at(1), ...(wide && !(pods && pods.shows.length > 0) ? span : {}), ...(wide ? { minHeight: 268, justifyContent: "flex-end" } : {}) }}>
         <Box aria-hidden sx={{ position: "absolute", right: -20, top: wide ? -50 : -34, fontFamily: DISPLAY, fontWeight: 700, fontSize: wide ? 230 : 150, lineHeight: 1, color: "rgba(10,10,12,.18)" }}>DJ</Box>
         <Typography sx={{ fontFamily: MONO, fontSize: 11, letterSpacing: "1.5px" }}>AI DJ · YOUR LIBRARY ONLY</Typography>
@@ -129,7 +130,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
         <Typography sx={{ fontSize: 13, lineHeight: 1.4, maxWidth: wide ? 360 : 260 }}>
           {djOn ? "Tap to see the show and what's coming up." : `${/^[aeiou]/.test(partOfDay(now)) ? "An" : "A"} ${partOfDay(now)} set picked from your own listening, with spoken intros. Shuffle and repeat stay off while it plays.`}
         </Typography>
-        <Box sx={{ mt: 1, display: "flex", alignItems: "center", gap: 1, bgcolor: "#0A0A0C", px: 1.75, py: 1.25, fontWeight: 600, fontSize: 13 }}>
+        <Box sx={{ mt: 1, display: "flex", alignItems: "center", gap: 1, bgcolor: "#0A0A0C", color: "#fff", borderRadius: SMALL_R, px: 1.75, py: 1.25, fontWeight: 600, fontSize: 13 }}>
           {busy === "dj" ? <CircularProgress size={14} color="inherit" /> : <PlayArrowIcon sx={{ fontSize: 16 }} />}
           {busy === "dj" ? "DJ warming up…" : djOn ? "Open the DJ" : "Start DJ"}
         </Box>
@@ -138,7 +139,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
       {(paused && (cur || status?.podcast)) || halfHeard.length > 0 ? (
         <Stack spacing={1.25} component="section" sx={at(3)}>
           <Typography component="h2" sx={sectionTitle}>Continue listening</Typography>
-          <Box sx={{ bgcolor: "background.paper" }}>
+          <Box sx={{ bgcolor: "background.paper", borderRadius: CARD_R, overflow: "hidden" }}>
             {paused && (cur || status?.podcast) && (
               <PausedRow rel={cur?.rel} title={cur?.title ?? status?.podcast?.title ?? ""} artist={cur?.artist} show={status?.podcast?.show} onPlay={() => player.command("play")} />
             )}
@@ -152,7 +153,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
 
       {/* The news */}
       {pods && pods.shows.length > 0 && (
-        <Stack component="section" spacing={1.5} sx={{ p: 1.75, bgcolor: "background.paper", borderTop: "3px solid", borderColor: "primary.main", ...at(2), ...(wide ? { alignSelf: "stretch", justifyContent: "space-between" } : {}) }}>
+        <Stack component="section" spacing={1.5} sx={{ p: 1.75, bgcolor: "background.paper", borderRadius: CARD_R, borderTop: "3px solid", borderColor: "primary.main", ...at(2), ...(wide ? { alignSelf: "stretch", justifyContent: "space-between" } : {}) }}>
           <Stack direction="row" justifyContent="space-between" alignItems="baseline">
             <Typography component="h2" sx={sectionTitle}>News</Typography>
             <Typography sx={kicker}>{pods.shows.length} {pods.shows.length === 1 ? "show" : "shows"}</Typography>
@@ -162,7 +163,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
               const ep = s.episodes[0];
               return (
                 <ButtonBase key={s.id} disabled={!ep} onClick={() => ep && run("pod", () => api.podcastPlay(s.id, ep.guid))}
-                  sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.5, p: 1.25, minHeight: 72, textAlign: "left", bgcolor: ink(0.06) }}>
+                  sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.5, p: 1.25, minHeight: 72, textAlign: "left", bgcolor: ink(0.06), borderRadius: SMALL_R }}>
                   <Typography variant="body2" sx={{ fontWeight: 600 }}>{s.title}</Typography>
                   <Typography variant="caption" color="text.secondary">
                     {ep ? `${new Date(ep.at * 1000).toLocaleDateString(undefined, { weekday: "short" })}${ep.secs ? ` · ${Math.round(ep.secs / 60)} min` : ""}${ep.played ? " · heard" : ""}` : "No episodes yet"}
@@ -171,7 +172,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
               );
             })}
           </Box>
-          <Button variant="outlined" color="inherit" disabled={busy === "news"} sx={{ borderRadius: 0, minHeight: 44, borderColor: ink(0.3) }}
+          <Button variant="outlined" color="inherit" disabled={busy === "news"} sx={{ borderRadius: SMALL_R, minHeight: 44, borderColor: ink(0.3) }}
             startIcon={busy === "news" ? <CircularProgress size={16} color="inherit" /> : undefined}
             onClick={() => run("news", async () => {
               const n = await api.podcastPlayLatest("now");
@@ -187,7 +188,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
       {rated.length > 0 && (
         <Stack spacing={1.25} component="section" sx={at(4)}>
           <Typography component="h2" sx={sectionTitle}>You rated these highly lately</Typography>
-          <Box sx={{ bgcolor: "background.paper" }}>
+          <Box sx={{ bgcolor: "background.paper", borderRadius: CARD_R, overflow: "hidden" }}>
             {rated.map((t, i) => (
               <ButtonBase key={t.rel} onClick={() => player.play(rated.map((x) => x.rel), i)}
                 sx={{ width: "100%", display: "flex", alignItems: "center", gap: 1.5, px: 1.5, height: 56, justifyContent: "flex-start", textAlign: "left", borderBottom: 1, borderColor: "divider" }}>

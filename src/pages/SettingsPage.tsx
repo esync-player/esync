@@ -1,6 +1,6 @@
 import { Box, Card, CardContent, FormControlLabel, Stack, Switch, MenuItem, TextField, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
 import type { ThemePref } from "../App";
-import { useEffect, useRef, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { Alert, Button } from "@mui/material";
 import { api } from "../api";
 import { invoke } from "@tauri-apps/api/core";
@@ -15,16 +15,14 @@ import { setKeyboardLighting } from "../vis/keyboard";
 import { KEY_SHOWS } from "../vis/keys/shows";
 import { PhoneCheckList } from "../phone/PhoneCheck";
 
-/** The visualizer behind the menus (phone) or the window (desktop). */
+/** Phone: the visualizer behind the menus. */
 function BackgroundVisSection() {
   const [prefs, setPrefs] = useVisPrefs();
   return (
-    <Section title={isPhone ? "Visualizer behind the menus" : "Visualizer behind the window"}>
-      <Toggle label={isPhone ? "Run the visualizer dimmed behind the menus" : "Run the visualizer dimmed behind eSync's pages"} checked={prefs.background} onChange={(v) => setPrefs({ background: v })} />
+    <Section title="Visualizer behind the menus">
+      <Toggle label="Run the visualizer dimmed behind the menus" checked={prefs.background} onChange={(v) => setPrefs({ background: v })} />
       <Typography variant="body2" color="text.secondary">
-        {isPhone
-          ? "It draws small and slowly back there, and stops when nothing is playing or the screen is off. Tap Visualizer for full quality."
-          : "It draws small and slowly back there, and stops when nothing is playing or the window is minimized. Open Visualizer and the pages dissolve away for full quality."}
+        It draws small and slowly back there, and stops when nothing is playing or the screen is off. Tap Visualizer for full quality.
       </Typography>
       <Stack direction="row" alignItems="center" spacing={1.5}>
         <Typography variant="body2">Frames a second</Typography>
@@ -91,25 +89,27 @@ const KB_STYLES: [KeyboardStyle, string, string][] = [
   ["mix", "Mix", "Changes look on each drop and every 40 seconds or so."],
 ];
 
-export default function SettingsPage({ settings, onChange, themePref, onThemeChange }: {
+export default function SettingsPage({ settings, onChange, themePref, onThemeChange, windows }: {
   settings: Settings;
   onChange: (s: Settings) => void;
   themePref: ThemePref;
   onThemeChange: (p: ThemePref) => void;
+  /** The computer: its Windows section. */
+  windows?: ReactNode;
 }) {
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => onChange({ ...settings, [k]: v });
   return (
     <Stack spacing={isPhone ? 2 : 3} sx={{ maxWidth: 760 }}>
-      {/* (On the phone, Settings opens under its own header.) */}
-      {!isPhone && <Typography variant="h4">Settings</Typography>}
-
       <Section title="Appearance">
         <ToggleButtonGroup exclusive value={themePref} onChange={(_, v) => v && onThemeChange(v)} aria-label="Theme" size="small">
           <ToggleButton value="light" sx={{ px: 3 }}>Light</ToggleButton>
           <ToggleButton value="dark" sx={{ px: 3 }}>Dark</ToggleButton>
           <ToggleButton value="system" sx={{ px: 3 }}>{isPhone ? "Match phone" : navigator.userAgent.includes("Mac") ? "Match macOS" : "Match Windows"}</ToggleButton>
         </ToggleButtonGroup>
+        {!isPhone && <Typography variant="body2" color="text.secondary">For eSync's standard look. Skins have colours of their own.</Typography>}
       </Section>
+
+      {windows}
 
       {isPhone && (
         <Section title="This phone">
@@ -117,7 +117,7 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
         </Section>
       )}
 
-      <BackgroundVisSection />
+      {isPhone && <BackgroundVisSection />}
 
       {!isPhone && <KeyboardSection />}
 
@@ -143,7 +143,7 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
       <Section title="Library">
         <FolderField label="Music library folder" value={settings.library_root} onChange={(v) => set("library_root", v)}
           helperText="Everything in here is mirrored to the iPod's Music folder." />
-        <Toggle label="I have an iPod running Rockbox (shows the Device, Sync and Themes pages)" checked={settings.ipod} onChange={(v) => set("ipod", v)} />
+        <Toggle label="I have an iPod running Rockbox (adds the iPod window)" checked={settings.ipod} onChange={(v) => set("ipod", v)} />
         <Toggle label="Remove songs from the iPod when they're deleted from the library" checked={settings.delete_removed} onChange={(v) => set("delete_removed", v)} />
         <Toggle label="Verify every copy with a checksum (slower)" checked={settings.verify_hash} onChange={(v) => set("verify_hash", v)} />
         <Toggle label="Update the Rockbox database after each sync (keeps play counts and ratings)" checked={settings.rebuild_database} onChange={(v) => set("rebuild_database", v)} />

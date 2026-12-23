@@ -1,12 +1,10 @@
-// "Send to TV": the visualizer (and the music) on the Roku TVs, one per room.
+// The visualizer (and the music) on the Roku TVs, one per room: what they're
+// doing, and the dialog that finds and sets them up.
 import { useEffect, useState } from "react";
 import {
-  Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, List, ListItemButton,
-  ListItemIcon, ListItemText, Checkbox, FormControlLabel, Slider, Stack, Switch, TextField, Typography,
+  Alert, Box, Button, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, List, ListItemButton,
+  ListItemIcon, ListItemText, Slider, Stack, TextField, Typography,
 } from "@mui/material";
-import TvIcon from "@mui/icons-material/TvRounded";
-import StopIcon from "@mui/icons-material/StopRounded";
-import SettingsIcon from "@mui/icons-material/SettingsRounded";
 import SearchIcon from "@mui/icons-material/SearchRounded";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -37,87 +35,81 @@ interface RokuDevice {
   power: string;
 }
 
-export default function TvPanel({ notify }: { notify: Notify }) {
+export interface Tv {
+  settings: TvSettings | null;
+  status: TvStatus;
+  /** Starting or stopping. */
+  busy: boolean;
+  /** Play on these TVs (by address), and only these. */
+  send: (ips: string[]) => Promise<void>;
+  stop: () => Promise<void>;
+  setSound: (v: boolean) => void;
+  /** Look the settings up again (after the setup dialog). */
+  reload: () => void;
+}
+
+/** The Roku TVs, and what's playing on them. */
+export function useTv(notify: Notify): Tv {
   const [settings, setSettings] = useState<TvSettings | null>(null);
   const [status, setStatus] = useState<TvStatus>({ active: false, message: null, error: null });
-  const [delay, setDelay] = useState(4000);
   const [busy, setBusy] = useState(false);
-  const [setup, setSetup] = useState(false);
-
-  const reload = () =>
-    invoke<TvSettings>("tv_settings").then((s) => {
-      setSettings(s);
-      setDelay(s.delay_ms);
-    });
+  const reload = () => {
+    invoke<TvSettings>("tv_settings").then(setSettings).catch(() => {});
+  };
 
   useEffect(() => {
     reload();
-    invoke<TvStatus>("tv_status").then(setStatus);
-    const un = listen<TvStatus>("tv-status", (e) => setStatus(e.payload));
-    const unDelay = listen<number>("tv-delay", (e) => setDelay(e.payload));
-    return () => {
-      un.then((f) => f());
-      unDelay.then((f) => f());
-    };
+    invoke<TvStatus>("tv_status").then(setStatus).catch(() => {});
+    const subs = [
+      listen<TvStatus>("tv-status", (e) => setStatus(e.payload)),
+      listen<number>("tv-delay", (e) => setSettings((s) => s && { ...s, delay_ms: e.payload })),
+    ];
+    return () => subs.forEach((p) => p.then((f) => f()));
   }, []);
 
-  const send = async () => {
+  const run = async (f: () => Promise<unknown>) => {
     setBusy(true);
     try {
-      await invoke("tv_send");
+      await f();
     } catch (e) {
       notify(String(e), "error");
     } finally {
       setBusy(false);
     }
   };
-  const stop = () => invoke("tv_stop").catch((e) => notify(String(e), "error"));
-
-  const on = (settings?.tvs ?? []).filter((t) => t.on);
-  const ready = on.length > 0;
-  const many = on.length > 1;
-  const setSound = (v: boolean) => {
-    setSettings((s) => (s ? { ...s, sound: v } : s));
-    invoke("tv_set_settings", { sound: v }).catch((e) => notify(String(e), "error"));
+  return {
+    settings, status, busy, reload,
+    send: (ips) => run(async () => {
+      for (const t of settings?.tvs ?? []) {
+        const on = ips.includes(t.ip);
+        if (on !== t.on) await invoke("tv_set_settings", { ip: t.ip, name: t.name, on });
+      }
+      reload();
+      await invoke("tv_send");
+    }),
+    stop: () => run(() => invoke("tv_stop")),
+    setSound: (sound) => {
+      setSettings((s) => s && { ...s, sound });
+      invoke("tv_set_settings", { sound }).catch((e) => notify(String(e), "error"));
+    },
   };
+}
+
+/** How far behind the music the TV's picture is, for fixing by hand. */
+export function TvDelay({ value, notify }: { value: number; notify: Notify }) {
+  const [delay, setDelay] = useState(value);
+  useEffect(() => setDelay(value), [value]);
   return (
-    <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap" useFlexGap sx={{ p: 1.5, borderRadius: 3, bgcolor: "action.hover" }}>
-      <TvIcon color={status.active ? "primary" : "action"} />
-      <Typography sx={{ minWidth: 140 }}>
-        {ready ? on.map((t) => t.name || t.ip).join(", ") : "No TV set up yet"}
-      </Typography>
-      {status.active ? (
-        <Button variant="outlined" startIcon={<StopIcon />} onClick={stop}>{many ? "Stop TVs" : "Stop TV"}</Button>
-      ) : (
-        <Button variant="contained" startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <TvIcon />} disabled={!ready || busy} onClick={send}>
-          {many ? "Send to TVs" : "Send to TV"}
-        </Button>
-      )}
-      <FormControlLabel
-        control={<Switch checked={settings?.sound ?? true} onChange={(e) => setSound(e.target.checked)} disabled={status.active} />}
-        label={<Typography variant="body2">Music on the TVs too</Typography>}
-        title={status.active ? "Stop and send again to change this" : "The TVs play the music in step with this computer's speakers"}
-      />
-      <Box sx={{ width: 280 }}>
-        <Typography variant="caption" color="text.secondary">
-          TV delay: {(delay / 1000).toFixed(1)} s (measured automatically once the TV is playing)
-        </Typography>
-        <Slider size="small" min={0} max={10000} step={100} value={delay}
-          onChange={(_, v) => setDelay(v as number)}
-          onChangeCommitted={(_, v) => invoke("tv_set_settings", { delayMs: v as number }).catch((e) => notify(String(e), "error"))} />
-      </Box>
-      <Button startIcon={<SettingsIcon />} onClick={() => setSetup(true)}>TV setup</Button>
-      {(status.error || status.message) && (
-        <Typography variant="body2" color={status.error ? "error" : "text.secondary"} sx={{ flexBasis: "100%" }}>
-          {status.error ?? status.message}
-        </Typography>
-      )}
-      <TvSetup open={setup} settings={settings} onClose={() => { setSetup(false); reload(); }} notify={notify} />
-    </Stack>
+    <Box>
+      <Typography variant="caption" color="text.secondary">TV delay: {(delay / 1000).toFixed(1)} s (measured automatically once the TV is playing)</Typography>
+      <Slider size="small" min={0} max={10000} step={100} value={delay} aria-label="TV delay"
+        onChange={(_, v) => setDelay(v as number)}
+        onChangeCommitted={(_, v) => invoke("tv_set_settings", { delayMs: v as number }).catch((e) => notify(String(e), "error"))} />
+    </Box>
   );
 }
 
-function TvSetup({ open, settings, onClose, notify }: { open: boolean; settings: TvSettings | null; onClose: () => void; notify: Notify }) {
+export function TvSetup({ open, settings, onClose, notify }: { open: boolean; settings: TvSettings | null; onClose: () => void; notify: Notify }) {
   const [devices, setDevices] = useState<RokuDevice[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [password, setPassword] = useState("");
@@ -198,7 +190,7 @@ function TvSetup({ open, settings, onClose, notify }: { open: boolean; settings:
           <TextField label="TV developer password" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
             helperText={settings?.tvs.some((t) => t.has_password) ? "Saved on this PC. Type a new one only to change it (it's used for every TV)." : "The password you chose when turning on developer mode. Kept only on this PC."} />
           <Typography variant="body2" color="text.secondary">
-            "Send to TV" installs the app the first time on its own, and updates it when eSync needs a newer one. With several TVs,
+            The first time a TV plays, eSync installs its app there on its own, and updates it when eSync needs a newer one. With several TVs,
             eSync measures how far behind each one is and holds the quicker ones back, so every room hears the same beat as this computer.
           </Typography>
         </Stack>
