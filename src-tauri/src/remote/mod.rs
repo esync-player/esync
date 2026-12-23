@@ -286,6 +286,8 @@ pub fn save_account(app: &AppHandle, a: &Account) -> CmdResult<()> {
     std::fs::write(&p, serde_json::to_string_pretty(a).map_err(crate::err)?).map_err(crate::err)?;
     *ACCOUNT.lock().unwrap() = Some(a.clone());
     *BACKEND.lock().unwrap() = None;
+    #[cfg(target_os = "ios")]
+    gdrive::forget_token();
     Ok(())
 }
 
@@ -321,7 +323,9 @@ pub fn backend(app: &AppHandle) -> Arc<dyn Backend> {
 pub fn signed_in(app: &AppHandle) -> bool {
     let a = account(app);
     match a.kind {
-        Kind::Google if cfg!(target_os = "ios") => !a.refresh_token.is_empty(),
+        #[cfg(target_os = "ios")]
+        Kind::Google => !a.refresh_token.is_empty(),
+        #[cfg(not(target_os = "ios"))]
         Kind::Google => gdrive::signed_in(),
         Kind::Dropbox | Kind::Onedrive => !a.refresh_token.is_empty(),
         Kind::Webdav => !a.url.is_empty(),
@@ -477,6 +481,17 @@ pub fn now() -> i64 {
 pub struct TokenCache(Mutex<Option<(String, std::time::Instant, std::time::Instant)>>);
 
 impl TokenCache {
+    #[cfg(target_os = "ios")]
+    pub const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// Someone else signed in, or signed out: the next request asks again.
+    #[cfg(target_os = "ios")]
+    pub fn clear(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+
     pub fn get(&self, fresh: bool, refresh: impl FnOnce() -> Result<(String, u64), String>) -> Result<String, String> {
         let asked = std::time::Instant::now();
         let mut g = self.0.lock().unwrap();

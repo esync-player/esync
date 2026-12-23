@@ -28,6 +28,25 @@ pub fn init() {
     let _ = music_folder();
 }
 
+/// A path saved earlier, in the app's folder as it is now.
+pub fn here(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) => crate::rebase_container(path, &home),
+        Err(_) => path.to_string(),
+    }
+}
+
+/// Songs from the cloud can be fetched again: keep them out of the device's
+/// iCloud backup, which they would fill.
+pub fn keep_out_of_backup(folder: &Path) {
+    use objc2_foundation::{NSNumber, NSString, NSURLIsExcludedFromBackupKey, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&folder.to_string_lossy()));
+    let yes = NSNumber::new_bool(true);
+    if let Err(e) = unsafe { url.setResourceValue_forKey_error(Some(&yes), NSURLIsExcludedFromBackupKey) } {
+        eprintln!("[ios] keeping songs out of the backup: {e:?}");
+    }
+}
+
 fn set_audio_session() {
     use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryPlayback};
     unsafe {

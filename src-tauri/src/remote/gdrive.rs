@@ -7,9 +7,6 @@ use super::{enc, send, unix, Auth, Backend, FolderChoice, Index, Item, Kind, Req
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex};
-use std::time::{Duration, Instant};
 
 const API: &str = "https://www.googleapis.com/drive/v3";
 const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3";
@@ -45,78 +42,93 @@ pub static IOS_PROVIDER: super::oauth::Provider = super::oauth::Provider {
     redirect: Some(|| ios_redirect_for(IOS_CLIENT_ID)),
 };
 
-/// iPhone and iPad: keep a fresh access token from the saved sign-in
-/// whenever Drive asks for one (Android's side does this on Android).
+/// iPhone and iPad: access tokens come straight from the saved sign-in,
+/// whenever a request needs one.
 #[cfg(target_os = "ios")]
-pub fn keep_token_fresh(app: tauri::AppHandle) {
-    std::thread::spawn(move || {
-        let mut failed_at: Option<Instant> = None;
+mod ios_token {
+    use crate::remote::{oauth, TokenCache};
+    use std::sync::OnceLock;
+    use tauri::AppHandle;
+
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+    static CACHE: TokenCache = TokenCache::new();
+
+    pub fn init(app: &AppHandle) {
+        let _ = APP.set(app.clone());
+    }
+
+    pub fn get(fresh: bool) -> Result<String, String> {
+        let app = APP.get().ok_or("eSync is still starting. Try again in a moment.")?;
+        CACHE.get(fresh, || oauth::refresh(app, &super::IOS_PROVIDER))
+    }
+
+    pub fn forget() {
+        CACHE.clear();
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub use ios_token::{forget as forget_token, init as init_ios};
+
+#[cfg(target_os = "ios")]
+use ios_token::get as token;
+
+/// Everywhere else the token is handed in from outside (`set_token`).
+#[cfg(not(target_os = "ios"))]
+pub use handed_in::{needs_token, set_token, signed_in};
+#[cfg(not(target_os = "ios"))]
+use handed_in::token;
+
+#[cfg(not(target_os = "ios"))]
+mod handed_in {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    struct Token {
+        value: String,
+        until: Instant,
+    }
+
+    static TOKEN: Mutex<Option<Token>> = Mutex::new(None);
+    static TOKEN_CV: Condvar = Condvar::new();
+    static NEED_TOKEN: AtomicBool = AtomicBool::new(false);
+
+    /// From the Android side: a fresh access token, good for `secs` seconds.
+    pub fn set_token(value: String, secs: u64) {
+        let until = Instant::now() + Duration::from_secs(secs.saturating_sub(120).max(60));
+        *TOKEN.lock().unwrap() = Some(Token { value, until });
+        NEED_TOKEN.store(false, Ordering::SeqCst);
+        TOKEN_CV.notify_all();
+    }
+
+    /// The Android side asks for a new token when this is true.
+    pub fn needs_token() -> bool {
+        NEED_TOKEN.load(Ordering::SeqCst)
+    }
+
+    pub fn token(fresh: bool) -> Result<String, String> {
+        let mut t = TOKEN.lock().unwrap();
+        if fresh {
+            *t = None;
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            std::thread::sleep(Duration::from_millis(300));
-            if !needs_token() || failed_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
-                continue;
+            if let Some(tok) = t.as_ref().filter(|t| t.until > Instant::now()) {
+                return Ok(tok.value.clone());
             }
-            let a = super::account(&app);
-            if a.kind != Kind::Google || a.refresh_token.is_empty() {
-                continue;
+            NEED_TOKEN.store(true, Ordering::SeqCst);
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err("eSync isn't signed in to Google Drive. Open eSync and sign in under Settings.".into());
             }
-            match super::oauth::refresh(&app, &IOS_PROVIDER) {
-                Ok((t, secs)) => {
-                    failed_at = None;
-                    set_token(t, secs);
-                }
-                Err(e) => {
-                    eprintln!("[drive] {e}");
-                    failed_at = Some(Instant::now());
-                }
-            }
+            t = TOKEN_CV.wait_timeout(t, left).unwrap().0;
         }
-    });
-}
-
-struct Token {
-    value: String,
-    until: Instant,
-}
-
-static TOKEN: Mutex<Option<Token>> = Mutex::new(None);
-static TOKEN_CV: Condvar = Condvar::new();
-static NEED_TOKEN: AtomicBool = AtomicBool::new(false);
-
-/// From the Android side: a fresh access token, good for `secs` seconds.
-pub fn set_token(value: String, secs: u64) {
-    let until = Instant::now() + Duration::from_secs(secs.saturating_sub(120).max(60));
-    *TOKEN.lock().unwrap() = Some(Token { value, until });
-    NEED_TOKEN.store(false, Ordering::SeqCst);
-    TOKEN_CV.notify_all();
-}
-
-/// The Android side asks for a new token when this is true.
-pub fn needs_token() -> bool {
-    NEED_TOKEN.load(Ordering::SeqCst)
-}
-
-fn token(fresh: bool) -> Result<String, String> {
-    let mut t = TOKEN.lock().unwrap();
-    if fresh {
-        *t = None;
     }
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(tok) = t.as_ref().filter(|t| t.until > Instant::now()) {
-            return Ok(tok.value.clone());
-        }
-        NEED_TOKEN.store(true, Ordering::SeqCst);
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err("eSync isn't signed in to Google Drive. Open eSync and sign in under Settings.".into());
-        }
-        t = TOKEN_CV.wait_timeout(t, left).unwrap().0;
-    }
-}
 
-pub fn signed_in() -> bool {
-    TOKEN.lock().unwrap().as_ref().is_some_and(|t| t.until > Instant::now())
+    pub fn signed_in() -> bool {
+        TOKEN.lock().unwrap().as_ref().is_some_and(|t| t.until > Instant::now())
+    }
 }
 
 // ---------------------------------------------------------------------- http

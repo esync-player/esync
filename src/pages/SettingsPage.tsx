@@ -399,7 +399,7 @@ function DriveSection({ onLibraryMoved }: { onLibraryMoved: () => void }) {
               Sign in with {serviceName}
             </Button>
           )}
-          {service !== "webdav" && service !== "google" && (
+          {service !== "webdav" && (service !== "google" || isIOS) && (
             <Typography variant="body2" color="text.secondary">
               {st.signing_in ? `Finish signing in to ${serviceName} in the browser, then come back here.` : `${serviceName}'s sign-in page opens in your browser.`}
             </Typography>
@@ -489,7 +489,7 @@ function DriveSection({ onLibraryMoved }: { onLibraryMoved: () => void }) {
       {!choosing && (st.signed_in || st.enabled) && (
         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
           <Button size="small" color="inherit" disabled={!!busy} onClick={() => { setPick(st.service); setFound(null); autoFound.current = false; }}>Use another service</Button>
-          {st.service !== "google" && (
+          {(st.service !== "google" || isIOS) && (
             <Button size="small" color="inherit" disabled={!!busy} onClick={() => run("", async () => {
               await api.cloudSignOut();
               onLibraryMoved();

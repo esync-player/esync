@@ -314,9 +314,8 @@ jobs:
   # lasts 7 days. Optional, like the Mac build.
   #
   # Google Drive sign-in on the iPhone needs the "iOS" OAuth client id of
-  # the eSync Google Cloud project in the GOOGLE_IOS_CLIENT_ID repository
-  # variable (not secret). Without it the app still plays its own folder and
-  # WebDAV, and says Google Drive isn't set up.
+  # the eSync Google Cloud project (not secret). A GOOGLE_IOS_CLIENT_ID
+  # repository variable replaces the one below, for a fork's own project.
   ios:
     if: github.repository == 'esync-player/esync'
     runs-on: macos-latest
@@ -347,7 +346,7 @@ jobs:
 
       - name: Google Drive sign-in
         env:
-          GID: ${{ vars.GOOGLE_IOS_CLIENT_ID }}
+          GID: ${{ vars.GOOGLE_IOS_CLIENT_ID || '1047919717602-b5u4h0tke4nh1l4u2qv5af9dnmkqmimp.apps.googleusercontent.com' }}
         run: |
           if [ -z "$GID" ]; then
             echo "::warning::No GOOGLE_IOS_CLIENT_ID variable: this iPhone app can't sign in to Google Drive."
@@ -355,7 +354,13 @@ jobs:
           fi
           echo "ESYNC_GOOGLE_IOS_CLIENT_ID=$GID" >> "$GITHUB_ENV"
           # Google sends its answer to com.googleusercontent.apps.<id>:/...
+          # The deep-link plugin writes this address into the app (and takes
+          # out any that isn't in its own settings).
           scheme="com.googleusercontent.apps.${GID%.apps.googleusercontent.com}"
+          echo "GOOGLE_SCHEME=$scheme" >> "$GITHUB_ENV"
+          SCHEME="$scheme" node -e "const f='src-tauri/tauri.ios.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.plugins['deep-link'].mobile=[{scheme:[process.env.SCHEME]}];fs.writeFileSync(f,JSON.stringify(c,null,2))"
+          # The same in the app's own list, for a cached build that doesn't
+          # run the plugin's step again.
           /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" \
             -c "Add :CFBundleURLTypes:0 dict" \
             -c "Add :CFBundleURLTypes:0:CFBundleURLName string google" \
@@ -386,6 +391,12 @@ jobs:
           mkdir out
           ipa=$(find src-tauri/gen/apple/build -name '*.ipa' | head -1)
           test -n "$ipa"
+          if [ -n "$GOOGLE_SCHEME" ]; then
+            # Without its address in the app, Google's sign-in never comes back.
+            rm -rf ipa-check && mkdir ipa-check && unzip -q "$ipa" 'Payload/*/Info.plist' -d ipa-check
+            plutil -extract CFBundleURLTypes json -o - ipa-check/Payload/*.app/Info.plist | grep -qF "$GOOGLE_SCHEME" ||
+              { echo "::error title=iOS build::Google's sign-in address is missing from the app"; exit 1; }
+          fi
           cp "$ipa" out/esync-ios.ipa
           ls -l out
 

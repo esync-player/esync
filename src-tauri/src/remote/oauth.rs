@@ -59,6 +59,13 @@ fn random(n: usize) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
 }
 
+/// `n` random bytes, spelled in hex.
+pub fn random_hex(n: usize) -> String {
+    let mut b = vec![0u8; n];
+    getrandom::getrandom(&mut b).expect("the system gives random bytes");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 /// Start signing in; returns the page to open in the browser.
 pub fn begin(app: &AppHandle, p: &'static Provider) -> Result<String, String> {
     if p.client_id.is_empty() {

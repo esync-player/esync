@@ -446,6 +446,10 @@ fn restore_queue(app: &AppHandle, player: &Player) {
     if saved.paths.is_empty() {
         return;
     }
+    #[cfg(target_os = "ios")]
+    for p in &mut saved.paths {
+        *p = crate::ios::here(&p.to_string_lossy()).into();
+    }
     // Only drop files missing from a folder that's there (an unplugged
     // drive comes back). The phone streams Drive songs it hasn't stored, so
     // it keeps everything.

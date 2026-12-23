@@ -195,7 +195,43 @@ fn load_settings(app: &AppHandle) -> Settings {
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
+        .map(settle_in)
         .unwrap_or_default()
+}
+
+/// iPhone and iPad: point saved folders at where the app lives now (see
+/// `rebase_container`). Nothing to do elsewhere.
+fn settle_in(s: Settings) -> Settings {
+    #[cfg(target_os = "ios")]
+    let s = Settings { library_root: ios::here(&s.library_root), extra_playlist_dir: ios::here(&s.extra_playlist_dir), ..s };
+    s
+}
+
+/// iOS gives an app a new folder (.../Containers/Data/Application/<id>/)
+/// every time it is updated or installed again, and moves its files there.
+/// A path saved before that points at the old folder: put it under `home`,
+/// the current one. Other paths stay as they are.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+fn rebase_container(path: &str, home: &str) -> String {
+    const MARK: &str = "/Containers/Data/Application/";
+    let Some((_, rest)) = path.split_once(MARK) else { return path.to_string() };
+    let inside = rest.split_once('/').map_or("", |x| x.1);
+    format!("{}/{inside}", home.trim_end_matches('/')).trim_end_matches('/').to_string()
+}
+
+#[cfg(test)]
+mod container_tests {
+    use super::rebase_container;
+
+    #[test]
+    fn saved_paths_follow_the_app() {
+        let home = "/var/mobile/Containers/Data/Application/NEW";
+        let old = "/private/var/mobile/Containers/Data/Application/OLD/Library/Application Support/dev.rbsync.app/drive-music/A/B/01 - C.flac";
+        assert_eq!(rebase_container(old, home), format!("{home}/Library/Application Support/dev.rbsync.app/drive-music/A/B/01 - C.flac"));
+        assert_eq!(rebase_container("/var/mobile/Containers/Data/Application/OLD", home), home);
+        assert_eq!(rebase_container("", home), "");
+        assert_eq!(rebase_container("/elsewhere/Music", home), "/elsewhere/Music");
+    }
 }
 
 /// Each device gets a random id in `.rockbox/rbsync-id`, so manifests follow
@@ -348,7 +384,7 @@ fn require_paths(s: &Settings) -> CmdResult<()> {
 
 /// First-run guess at the music library: a `Music` folder on a drive that
 /// isn't the iPod, else the user's Music folder.
-fn guess_library() -> Option<String> {
+pub(crate) fn guess_library() -> Option<String> {
     // A phone's Music folder. It may not be readable until the listener
     // allows access, so don't check it.
     if cfg!(target_os = "android") {
@@ -1042,15 +1078,20 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             {
                 ios::init();
-                remote::gdrive::keep_token_fresh(app.handle().clone());
+                remote::gdrive::init_ios(app.handle());
                 // Google's sign-in page hands its answer back through
                 // eSync's own address (com.googleusercontent.apps...).
                 use tauri_plugin_deep_link::DeepLinkExt;
                 let h = app.handle().clone();
                 app.deep_link().on_open_url(move |e| {
-                    for u in e.urls() {
-                        remote::oauth::answer(&h, u.as_str());
-                    }
+                    // Not on the screen's thread: this asks Google for the
+                    // lasting sign-in, which can take a while.
+                    let (h, urls) = (h.clone(), e.urls());
+                    std::thread::spawn(move || {
+                        for u in urls {
+                            remote::oauth::answer(&h, u.as_str());
+                        }
+                    });
                 });
             }
             #[cfg(desktop)]

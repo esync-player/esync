@@ -28,11 +28,18 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::remote::{self, Backend, Entry, FolderChoice, Index, Kind};
+#[cfg(not(target_os = "ios"))]
 #[allow(unused_imports)]
 pub use crate::remote::gdrive::{needs_token, set_token};
 pub use crate::remote::SHARE_DIR;
 pub const PC_DB: &str = "pc-library.db";
 pub const PHONE_DB: &str = "phone-library.db";
+
+/// The name of this device's own file for the PC. An iPhone and an iPad each
+/// have one, so they don't overwrite each other's (or the Android phone's).
+fn my_db_name(s: &DriveSettings) -> String {
+    if s.device.is_empty() { PHONE_DB.to_string() } else { format!("phone-library-{}.db", s.device) }
+}
 
 // ------------------------------------------------------------------ settings
 
@@ -50,11 +57,14 @@ pub struct DriveSettings {
     /// When the PC's shared library last changed, as last brought in.
     #[serde(default)]
     pub pc_db_mtime: i64,
+    /// iPhone and iPad: a random name for this device (see `my_db_name`).
+    #[serde(default)]
+    pub device: String,
 }
 
 impl Default for DriveSettings {
     fn default() -> Self {
-        Self { enabled: false, root_id: String::new(), root_name: String::new(), cache_gb: 10, last_sync: 0, pc_db_mtime: 0 }
+        Self { enabled: false, root_id: String::new(), root_name: String::new(), cache_gb: 10, last_sync: 0, pc_db_mtime: 0, device: String::new() }
     }
 }
 
@@ -708,7 +718,12 @@ fn sync_locked(app: &AppHandle) -> CmdResult<()> {
         Some(id) => id.clone(),
         None => b.create_folder(&s.root_id, SHARE_DIR)?,
     };
-    b.upload(&share, PHONE_DB, idx.share_files.get(PHONE_DB).map(|e| e.id.as_str()), &bytes)?;
+    if cfg!(target_os = "ios") && s.device.is_empty() {
+        s.device = remote::oauth::random_hex(4);
+        save(app, &s)?;
+    }
+    let mine = my_db_name(&s);
+    b.upload(&share, &mine, idx.share_files.get(&mine).map(|e| e.id.as_str()), &bytes)?;
     let _ = app.emit("drive-sync", SyncProgress { songs: idx.songs.len(), step: "Bringing down the DJ's shows from the PC".into() });
     if let Err(e) = fetch_pc_shows(app, &*b, &idx) {
         dlog(&format!("drive: DJ shows from the PC: {e}"));
@@ -820,7 +835,13 @@ pub fn cloud_sign_in(app: AppHandle, service: Kind) -> CmdResult<Option<String>>
             // Safari shows Google's page, then hands the answer back to eSync.
             use tauri_plugin_opener::OpenerExt;
             let url = remote::oauth::begin(&app, &remote::gdrive::IOS_PROVIDER)?;
-            app.opener().open_url(&url, None::<&str>).map_err(err)?;
+            // Not from this (the screen's) thread: it would wait for an
+            // answer that needs the screen's thread itself.
+            std::thread::spawn(move || {
+                if let Err(e) = app.opener().open_url(&url, None::<&str>) {
+                    dlog(&format!("drive: opening Google's sign-in page: {e}"));
+                }
+            });
             Ok(None)
         }
         #[cfg(not(target_os = "ios"))]
@@ -866,7 +887,7 @@ fn leave_service(app: &AppHandle) -> CmdResult<()> {
         s.root_name.clear();
         save(app, &s)?;
         let mut settings = load_settings(app);
-        settings.library_root = "/storage/emulated/0/Music".into();
+        settings.library_root = crate::guess_library().unwrap_or_default();
         crate::save_settings_inner(app, &settings)?;
     }
     Ok(())
@@ -889,11 +910,13 @@ pub async fn drive_use_folder(app: AppHandle, id: Option<String>, name: Option<S
             s.root_name = name.unwrap_or_default();
             let root = mirror_root(&app)?;
             std::fs::create_dir_all(&root).map_err(err)?;
+            #[cfg(target_os = "ios")]
+            crate::ios::keep_out_of_backup(&root);
             settings.library_root = root.display().to_string();
         }
         None => {
             s.enabled = false;
-            settings.library_root = "/storage/emulated/0/Music".into();
+            settings.library_root = crate::guess_library().unwrap_or_default();
         }
     }
     save(&app, &s)?;
