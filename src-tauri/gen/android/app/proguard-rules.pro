@@ -34,3 +34,6 @@
 -keep class dev.rbsync.app.EsyncNative {
     public static java.lang.String speakToFile(java.lang.String, java.lang.String);
 }
+
+# Made by class, not by name in the manifest (see Engine.kt).
+-keep class dev.rbsync.app.EngineHost { <init>(); }

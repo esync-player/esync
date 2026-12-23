@@ -75,6 +75,41 @@ pub fn speak_to_file(text: &str, out: &Path) -> Result<(), String> {
 
 pub fn init(app: &AppHandle) {
     let _ = APP.set(app.clone());
+    // The car and the lock screen need the library too, and the page that
+    // normally loads it may not be open.
+    let app = app.clone();
+    std::thread::spawn(move || crate::car::warm_up(&app));
+}
+
+/// Make the window for a screen that just opened. When the screen before it
+/// is still closing, wait for that. (A screen that's only being redrawn,
+/// after a rotation say, keeps its window, and this gives up quietly.)
+fn open_window() {
+    let wait = std::time::Duration::from_millis(50);
+    let mut app = APP.get();
+    for _ in 0..400 {
+        if app.is_some() {
+            break;
+        }
+        std::thread::sleep(wait);
+        app = APP.get();
+    }
+    let Some(app) = app else { return log("the player didn't start, so there's no window") };
+    for _ in 0..200 {
+        if app.get_webview_window("main").is_none() {
+            let Some(cfg) = app.config().app.windows.first() else { return };
+            match tauri::WebviewWindowBuilder::from_config(app, cfg).and_then(|b| b.build()) {
+                Ok(_) => return,
+                Err(e) => log(&format!("window: {e}")),
+            }
+        }
+        std::thread::sleep(wait);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeOpenWindow<'l>(_: JNIEnv<'l>, _: JClass<'l>) {
+    let _ = std::panic::catch_unwind(open_window);
 }
 
 fn status_json(app: &AppHandle) -> String {
@@ -122,12 +157,27 @@ fn status_json(app: &AppHandle) -> String {
         "needDriveToken": crate::drive::needs_token(),
         "rating": rel.as_ref().and_then(|r| st.ratings.lock().unwrap().get(&r.to_lowercase()).copied()).unwrap_or(0),
         "queueVersion": s.queue_version,
+        "shuffle": s.settings.shuffle,
+        "dj": crate::player::dj_mode(st.clone()),
     })
     .to_string()
 }
 
 fn send(app: &AppHandle, cmd: &str, arg: i64) {
     let st = app.state::<PlayerState>();
+    if cmd == "shuffle" {
+        return crate::car::toggle_shuffle(app);
+    }
+    // Play with nothing to play: a driver pressing it wants music, so the DJ starts.
+    if matches!(cmd, "play" | "toggle") && st.player().queue().0.is_empty() {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = crate::car::play(&app, "show") {
+                log(&format!("play with an empty queue: {e}"));
+            }
+        });
+        return;
+    }
     if cmd == "next" {
         crate::dj::note_next(app, &st);
     }

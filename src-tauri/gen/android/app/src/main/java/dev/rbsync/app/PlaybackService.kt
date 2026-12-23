@@ -13,11 +13,13 @@ import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.MediaDescriptionCompat
 import android.support.v4.media.MediaMetadataCompat
@@ -27,6 +29,7 @@ import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.media.MediaBrowserServiceCompat
+import androidx.media.utils.MediaConstants
 import androidx.media.session.MediaButtonReceiver
 import org.json.JSONArray
 import org.json.JSONObject
@@ -61,6 +64,19 @@ class PlaybackService : MediaBrowserServiceCompat() {
   private var started = false
   @Volatile private var commandAt = 0L
   @Volatile private var alive = true
+
+  /** The phone is running Android Auto (or is in a car dock's mode). */
+  private var car = false
+  /** Work that may take a while before music plays (a DJ show being made). */
+  private var busy = 0
+  /** What went wrong, shown on the car's screen for a few seconds. */
+  private var problem = ""
+  private var problemUntil = 0L
+  private var lastDj = false
+
+  private val carWatch = object : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) = checkCar()
+  }
 
   private val noisy = object : BroadcastReceiver() {
     // Headphones unplugged or Bluetooth disconnected: pause, don't blast the speaker.
@@ -128,12 +144,18 @@ class PlaybackService : MediaBrowserServiceCompat() {
         override fun onSkipToQueueItem(id: Long) = EsyncNative.send("jumpid", id)
         override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
           val id = mediaId ?: return
-          commandAt = System.currentTimeMillis()
-          background { if (ensureReady()) report(EsyncNative.playItem(id)) else report("eSync is still starting up. Try again in a moment.") }
+          work { EsyncNative.playItem(id) }
         }
         override fun onPlayFromSearch(query: String?, extras: Bundle?) {
-          commandAt = System.currentTimeMillis()
-          background { if (ensureReady()) report(EsyncNative.playSearch(query ?: "")) else report("eSync is still starting up. Try again in a moment.") }
+          val asks = spokenAsks(query, extras)
+          work {
+            var answer = ""
+            for (a in asks) {
+              answer = EsyncNative.playSearch(a)
+              if (answer.isEmpty()) break
+            }
+            answer
+          }
         }
         override fun onSetRating(rating: RatingCompat?) {
           val r = rating ?: return
@@ -145,6 +167,10 @@ class PlaybackService : MediaBrowserServiceCompat() {
           if (action == ACTION_STAR) background { EsyncNative.rate(if (lastRating >= 5) 0 else 5) }
           // "Rate": the star slider card (Android's media controls have no long press).
           if (action == ACTION_RATE) openRating()
+          // The car's buttons.
+          if (action == ACTION_SHUFFLE) EsyncNative.send("shuffle")
+          if (action == ACTION_ARTIST) work { EsyncNative.playItem("artistnow") }
+          if (action == ACTION_DJ) work { EsyncNative.playItem("show") }
         }
       })
       setSessionActivity(openApp())
@@ -156,6 +182,8 @@ class PlaybackService : MediaBrowserServiceCompat() {
         .createNotificationChannel(NotificationChannel(CHANNEL, "Playing music", NotificationManager.IMPORTANCE_LOW))
     }
     ContextCompat.registerReceiver(this, noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
+    ContextCompat.registerReceiver(this, carWatch, IntentFilter("androidx.car.app.connection.action.CAR_CONNECTION_UPDATED"), ContextCompat.RECEIVER_EXPORTED)
+    checkCar()
     // Follow the player: wake on every change (and a few times a second while
     // playing, for the position), sleep while it's quiet.
     // Calls into the player never run on the main thread (it may need that
@@ -190,6 +218,72 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
   private fun background(f: () -> Unit) = Thread(f, "esync-command").start()
 
+  /**
+   * Something the listener asked for. Android only lets the service go to
+   * the foreground (which keeps music alive with the phone locked) in the
+   * first seconds after the car's request, so that comes first, before
+   * eSync starts or the DJ writes a show.
+   */
+  private fun work(f: () -> String) {
+    commandAt = System.currentTimeMillis()
+    busy++
+    problem = ""
+    ensureStarted()
+    update()
+    background {
+      val answer = try { if (ensureReady()) f() else "eSync couldn't start. Open it on your phone once you're parked." } catch (e: Throwable) { e.toString() }
+      handler.post {
+        busy--
+        commandAt = System.currentTimeMillis()
+        if (answer.isEmpty()) {
+          ensureStarted()
+          // What was just picked is now at the top of Recent.
+          notifyChildrenChanged("recent")
+        } else {
+          problem = answer
+          problemUntil = System.currentTimeMillis() + 8000
+          handler.postDelayed({ update() }, 8200)
+        }
+        update()
+      }
+    }
+  }
+
+  /**
+   * What the Assistant heard, best reading first: it often works out the
+   * artist, album or song by itself, and the plain words are the fallback.
+   */
+  private fun spokenAsks(query: String?, extras: Bundle?): List<String> {
+    fun get(k: String) = extras?.getString(k)?.trim().orEmpty()
+    val artist = get(MediaStore.EXTRA_MEDIA_ARTIST)
+    val album = get(MediaStore.EXTRA_MEDIA_ALBUM)
+    val title = get(MediaStore.EXTRA_MEDIA_TITLE)
+    val by = if (artist.isEmpty()) "" else " by $artist"
+    val read = when (extras?.getString(MediaStore.EXTRA_MEDIA_FOCUS)) {
+      MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE -> artist
+      MediaStore.Audio.Albums.ENTRY_CONTENT_TYPE -> if (album.isEmpty()) "" else album + by
+      "vnd.android.cursor.item/audio" -> if (title.isEmpty()) "" else title + by
+      else -> ""
+    }
+    return listOf(read, query.orEmpty()).filter { it.isNotBlank() }.distinct().ifEmpty { listOf("") }
+  }
+
+  /** Ask Android whether Android Auto is running, off the main thread. */
+  private fun checkCar() = background {
+    val connected = try {
+      contentResolver.query(Uri.parse("content://androidx.car.app.connection"), arrayOf("CarConnectionState"), null, null, null)?.use {
+        it.moveToFirst() && it.getInt(0) != 0
+      } ?: false
+    } catch (e: Exception) { false }
+    val dock = (getSystemService(Context.UI_MODE_SERVICE) as android.app.UiModeManager).currentModeType == android.content.res.Configuration.UI_MODE_TYPE_CAR
+    handler.post {
+      if (alive && car != (connected || dock)) {
+        car = connected || dock
+        update()
+      }
+    }
+  }
+
   private fun queueItems(a: JSONArray): List<MediaSessionCompat.QueueItem> = (0 until a.length()).map { i ->
     val o = a.getJSONObject(i)
     val d = MediaDescriptionCompat.Builder()
@@ -206,20 +300,6 @@ class PlaybackService : MediaBrowserServiceCompat() {
     ensureStarted()
     if (EsyncNative.ready()) EsyncNative.send(cmd)
     else background { if (ensureReady()) EsyncNative.send(cmd) }
-  }
-
-  private fun report(error: String) {
-    if (error.isEmpty()) {
-      handler.post { ensureStarted() }
-      return
-    }
-    handler.post {
-      session.setPlaybackState(
-        PlaybackStateCompat.Builder(session.controller.playbackState ?: PlaybackStateCompat.Builder().build())
-          .setErrorMessage(PlaybackStateCompat.ERROR_CODE_APP_ERROR, error)
-          .build()
-      )
-    }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -250,10 +330,14 @@ class PlaybackService : MediaBrowserServiceCompat() {
     } catch (e: Exception) { }
   }
 
-  /** Ask MainActivity to warm up the Rust engine headlessly if Android Auto or a media button woke this process cold. */
-  private fun ensureReady(waitMs: Long = 5000L): Boolean {
+  /** Start the player if Android Auto or a media button woke eSync with nothing running. Not for the main thread. */
+  private fun ensureReady(waitMs: Long = 20_000L): Boolean {
     if (EsyncNative.ready()) return true
-    try {
+    val start = java.util.concurrent.FutureTask { Engine.startWithoutScreen(application) }
+    handler.post(start)
+    val started = try { start.get(10, java.util.concurrent.TimeUnit.SECONDS) } catch (e: Exception) { false }
+    // This phone won't start it that way: try with the screen (Android may refuse).
+    if (!started) try {
       startActivity(
         Intent(this, MainActivity::class.java)
           .setAction(MainActivity.ACTION_WARM_ENGINE)
@@ -272,10 +356,15 @@ class PlaybackService : MediaBrowserServiceCompat() {
   // ------------------------------------------------------------ media browser
 
   override fun onGetRoot(clientPackageName: String, clientUid: Int, rootHints: Bundle?): BrowserRoot {
+    // The car is asking: start the player now, so the lists are there when they're wanted.
+    if (clientPackageName == "com.google.android.projection.gearhead") {
+      checkCar()
+      background { ensureReady() }
+    }
     val extras = Bundle().apply {
-      putBoolean("android.media.browse.SEARCH_SUPPORTED", true)
-      putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", 1)
-      putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1)
+      putBoolean(MediaConstants.BROWSER_SERVICE_EXTRAS_KEY_SEARCH_SUPPORTED, true)
+      putInt(MediaConstants.DESCRIPTION_EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, LIST)
+      putInt(MediaConstants.DESCRIPTION_EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, LIST)
     }
     return BrowserRoot("root", extras)
   }
@@ -295,7 +384,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
   private fun notRunning(): MutableList<MediaBrowserCompat.MediaItem> = mutableListOf(
     MediaBrowserCompat.MediaItem(
-      MediaDescriptionCompat.Builder().setMediaId("none").setTitle("Open eSync on your phone").setSubtitle("Your music shows up here once eSync has started").build(),
+      MediaDescriptionCompat.Builder().setMediaId("none").setTitle("eSync couldn't start").setSubtitle("Open it on your phone once you're parked").build(),
       MediaBrowserCompat.MediaItem.FLAG_BROWSABLE
     )
   )
@@ -312,16 +401,37 @@ class PlaybackService : MediaBrowserServiceCompat() {
         .setTitle(o.optString("title"))
         .setSubtitle(o.optString("subtitle"))
       val art = o.optString("art", "")
+      val icon = icon(o.optString("icon"))
       if (art.isNotEmpty() && art != "null") d.setIconUri(ArtProvider.uriFor(packageName, art))
-      if (o.optBoolean("grid")) {
-        d.setExtras(Bundle().apply {
-          putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", 2)
-          putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 2)
-        })
-      }
+      else if (icon != 0) d.setIconUri(Uri.parse("android.resource://$packageName/drawable/${resources.getResourceEntryName(icon)}"))
+      d.setExtras(Bundle().apply {
+        if (o.optBoolean("grid")) {
+          putInt(MediaConstants.DESCRIPTION_EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, GRID)
+          putInt(MediaConstants.DESCRIPTION_EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, GRID)
+        }
+        val group = o.optString("group")
+        if (group.isNotEmpty()) putString(MediaConstants.DESCRIPTION_EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, group)
+      })
       out.add(MediaBrowserCompat.MediaItem(d.build(), flags))
     }
     return out
+  }
+
+  /** The built-in pictures car.rs names. */
+  private fun icon(name: String): Int = when (name) {
+    "recent" -> R.drawable.ic_recent
+    "dj" -> R.drawable.ic_dj
+    "playlist" -> R.drawable.ic_playlist
+    "library" -> R.drawable.ic_library
+    "artist" -> R.drawable.ic_artist
+    "album" -> R.drawable.ic_album
+    "genre" -> R.drawable.ic_genre
+    "folder" -> R.drawable.ic_folder
+    "podcast" -> R.drawable.ic_podcast
+    "shuffle" -> R.drawable.ic_shuffle
+    "star" -> R.drawable.ic_star
+    "star_outline" -> R.drawable.ic_star_outline
+    else -> 0
   }
 
   // ---------------------------------------------------------- now playing
@@ -337,7 +447,12 @@ class PlaybackService : MediaBrowserServiceCompat() {
     val rel = s.optString("rel", "")
     val rating = s.optInt("rating", 0)
     val playing = state == "playing"
+    val shuffle = s.optBoolean("shuffle")
+    val dj = s.optBoolean("dj")
     if (rel != lastRel || rating != lastRating) {
+      // The car's menus about the song playing.
+      notifyChildrenChanged("now")
+      notifyChildrenChanged("library")
       lastRel = rel
       lastRating = rating
       session.setMetadata(
@@ -354,6 +469,9 @@ class PlaybackService : MediaBrowserServiceCompat() {
       )
       lastState = ""
     }
+    if (dj != lastDj) notifyChildrenChanged("dj")
+    lastDj = dj
+    val now = System.currentTimeMillis()
     session.setPlaybackState(
       PlaybackStateCompat.Builder()
         .setActions(
@@ -369,13 +487,26 @@ class PlaybackService : MediaBrowserServiceCompat() {
             if (rating >= 5) R.drawable.ic_star else R.drawable.ic_star_outline).build()
         )
         .apply {
-          // Not in the car: the slider opens on the phone's screen.
-          if (!inCar()) addCustomAction(
-            PlaybackStateCompat.CustomAction.Builder(ACTION_RATE, if (rating > 0) "Rate ($rating)" else "Rate", R.drawable.ic_star_half).build()
-          )
+          val add = { action: String, label: String, icon: Int -> addCustomAction(PlaybackStateCompat.CustomAction.Builder(action, label, icon).build()) }
+          if (car) {
+            // A DJ show is a running order, so there's nothing to shuffle.
+            if (!dj) add(ACTION_SHUFFLE, if (shuffle) "Shuffle is on" else "Shuffle is off", if (shuffle) R.drawable.ic_shuffle_on else R.drawable.ic_shuffle)
+            if (rel.isNotEmpty() && rel != "null" && !rel.startsWith("podcast:")) add(ACTION_ARTIST, "More by this artist", R.drawable.ic_artist)
+            add(ACTION_DJ, if (dj) "New DJ show" else "Start the DJ", R.drawable.ic_dj)
+          } else {
+            // The slider opens on the phone's screen, so not in the car.
+            add(ACTION_RATE, if (rating > 0) "Rate ($rating)" else "Rate", R.drawable.ic_star_half)
+          }
+          if (problem.isNotEmpty() && now < problemUntil) setErrorMessage(PlaybackStateCompat.ERROR_CODE_APP_ERROR, problem)
         }
         .setState(
-          when (state) { "playing" -> PlaybackStateCompat.STATE_PLAYING; "paused" -> PlaybackStateCompat.STATE_PAUSED; else -> PlaybackStateCompat.STATE_STOPPED },
+          when {
+            state == "playing" -> PlaybackStateCompat.STATE_PLAYING
+            busy > 0 -> PlaybackStateCompat.STATE_BUFFERING
+            state == "paused" -> PlaybackStateCompat.STATE_PAUSED
+            problem.isNotEmpty() && now < problemUntil -> PlaybackStateCompat.STATE_ERROR
+            else -> PlaybackStateCompat.STATE_STOPPED
+          },
           s.optLong("position"), if (playing) 1f else 0f
         )
         .build()
@@ -398,13 +529,10 @@ class PlaybackService : MediaBrowserServiceCompat() {
     // Nothing playing for 10 minutes (or nothing at all): get out of the way.
     // (Android Auto keeps the browser part going while it's connected.)
     // A long call still gets the music back afterwards.
-    if (started && !playing && !force && !resumeAfterFocus && System.currentTimeMillis() - commandAt > 15_000 && (state == "stopped" || System.currentTimeMillis() - pausedSince > 10 * 60 * 1000)) {
+    if (started && !playing && !force && busy == 0 && !resumeAfterFocus && System.currentTimeMillis() - commandAt > 15_000 && (state == "stopped" || System.currentTimeMillis() - pausedSince > 10 * 60 * 1000)) {
       leaveForeground()
     }
   }
-
-  private fun inCar(): Boolean =
-    (getSystemService(Context.UI_MODE_SERVICE) as android.app.UiModeManager).currentModeType == android.content.res.Configuration.UI_MODE_TYPE_CAR
 
   private fun ratingIntent(): PendingIntent = PendingIntent.getActivity(
     this, 8, Intent(this, RatingActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -532,6 +660,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
   override fun onDestroy() {
     alive = false
     try { unregisterReceiver(noisy) } catch (e: Exception) { }
+    try { unregisterReceiver(carWatch) } catch (e: Exception) { }
     dropFocus()
     holdWake(false)
     session.isActive = false
@@ -544,6 +673,11 @@ class PlaybackService : MediaBrowserServiceCompat() {
     private const val ID = 1
     const val ACTION_STAR = "dev.rbsync.app.STAR"
     const val ACTION_RATE = "dev.rbsync.app.RATE"
+    private const val ACTION_SHUFFLE = "dev.rbsync.app.SHUFFLE"
+    private const val ACTION_ARTIST = "dev.rbsync.app.ARTIST"
+    private const val ACTION_DJ = "dev.rbsync.app.DJ"
+    private const val LIST = MediaConstants.DESCRIPTION_EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
+    private const val GRID = MediaConstants.DESCRIPTION_EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM
     private const val RATE_CHANNEL = "rate"
     private const val RATE_ID = 2
 

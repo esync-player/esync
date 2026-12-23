@@ -30,7 +30,9 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
+    Engine.screenOpened = true
     super.onCreate(savedInstanceState)
+    Thread({ EsyncNative.openWindow() }, "esync-window").start()
     Speech.init(this) // the DJ's voice warms up in the background
     // Keep the app clear of the status bar, the navigation bar and the keyboard.
     val content = findViewById<View>(android.R.id.content)

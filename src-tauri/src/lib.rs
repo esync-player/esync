@@ -27,8 +27,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 mod android;
 #[cfg(target_os = "ios")]
 mod ios;
-// Android Auto.
-#[cfg(target_os = "android")]
+// Android Auto. Only the phone uses it, but every build compiles it, so a
+// mistake shows up without an Android build.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod car;
 // Ripping CDs happens on a computer.
 #[cfg(desktop)]
@@ -1056,6 +1057,18 @@ fn apply_rockbox_settings(app: AppHandle) -> CmdResult<Option<String>> {
     Ok(cfg.save(root).map_err(err)?.map(|p| p.display().to_string()))
 }
 
+fn context() -> tauri::Context {
+    #[allow(unused_mut)]
+    let mut c = tauri::generate_context!();
+    // On Android the screen comes and goes while the player runs, so its
+    // window is made each time a screen opens (see android::open_window).
+    #[cfg(target_os = "android")]
+    for w in &mut c.config_mut().app.windows {
+        w.create = false;
+    }
+    c
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -1094,8 +1107,6 @@ pub fn run() {
             let st = player::init(app.handle());
             app.manage(st);
             player::start_sleep_timer(app.handle());
-            #[cfg(target_os = "android")]
-            android::init(app.handle());
             #[cfg(target_os = "ios")]
             {
                 ios::init();
@@ -1131,6 +1142,9 @@ pub fn run() {
             app.manage(heal::HealState::default());
             #[cfg(not(target_os = "android"))]
             heal::start(app.handle());
+            // Last: from here on the car and the lock screen can use everything above.
+            #[cfg(target_os = "android")]
+            android::init(app.handle());
             // Testing aid: RBSYNC_TV_TEST=1 presses "Send to TV" after start-up.
             // RBSYNC_TV_CALIBRATE=<wav> then also plays that file with the TV
             // in flash-on-beep mode (see TvWindow), for camera calibration.
@@ -1342,9 +1356,15 @@ pub fn run() {
             updates::check_for_update,
             updates::install_update
         ])
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while running eSync")
         .run(|app, event| {
+            // The phone's player outlives its screen: Android closes screens to
+            // save memory, and the car can run eSync without one.
+            #[cfg(target_os = "android")]
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &event {
+                api.prevent_exit();
+            }
             if let tauri::RunEvent::Exit = event {
                 // Free the graphics card: the DJ's AI server is ours to stop.
                 voice::stop_server(app);

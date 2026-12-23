@@ -27,6 +27,7 @@ object EsyncNative {
   @JvmStatic private external fun nativeRate(stars: Long)
   @JvmStatic private external fun nativeRateSong(rel: String, stars: Long)
   @JvmStatic private external fun nativeQueue(): String
+  @JvmStatic private external fun nativeOpenWindow()
 
   /** Called from Rust (android.rs): the DJ's line, spoken into a WAV. "" when it worked. */
   @JvmStatic fun speakToFile(text: String, path: String): String = Speech.toFile(text, path)
@@ -34,13 +35,18 @@ object EsyncNative {
   /** The player is running (the app has started at least once in this process). */
   fun ready(): Boolean = status().has("state")
 
+  /** Gives the screen that just opened its page. Waits for the player to start; not for the main thread. */
+  fun openWindow() {
+    if (loaded) try { nativeOpenWindow() } catch (e: Throwable) { android.util.Log.e("eSync", "no window", e) }
+  }
+
   /** Blocks until the player changes (or the timeout, 0 = none); returns the new change number. */
   fun waitChange(seen: Long, timeoutMs: Long): Long =
     if (!loaded) { Thread.sleep(1000); seen } else try { nativeWaitChange(seen, timeoutMs) } catch (e: Throwable) { Thread.sleep(1000); seen }
 
   private fun list(json: String): org.json.JSONArray = try { org.json.JSONArray(json) } catch (e: Throwable) { org.json.JSONArray() }
 
-  /** Media browser items: id, title, subtitle, playable, browsable, art (a song path), grid. */
+  /** Media browser items: id, title, subtitle, playable, browsable, art (a song path), grid, group (heading), icon. */
   fun browse(parent: String): org.json.JSONArray = if (!loaded) org.json.JSONArray() else try { list(nativeBrowse(parent)) } catch (e: Throwable) { org.json.JSONArray() }
 
   fun search(query: String): org.json.JSONArray = if (!loaded) org.json.JSONArray() else try { list(nativeSearch(query)) } catch (e: Throwable) { org.json.JSONArray() }

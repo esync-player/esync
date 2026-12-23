@@ -4,6 +4,7 @@
 //! from a CLI. The Tauri shell in `src-tauri` is a thin command layer on top.
 
 pub mod art;
+pub mod car;
 pub mod cd;
 pub mod ctdb;
 pub mod device;

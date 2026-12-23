@@ -386,6 +386,9 @@ pub fn player_play(app: AppHandle, st: State<'_, PlayerState>, rels: Vec<String>
     let root = library_root(&app)?;
     // Other music: the DJ is done.
     dj_mode_off(&app, &st);
+    crate::voice::drop_rest_of_show(&app);
+    #[cfg(target_os = "android")]
+    crate::car::note_pick(&app, rels.clone());
     let mut paths: Vec<PathBuf> = rels.iter().map(|r| abs(&root, r)).collect();
     let start = match start {
         Some(i) => i,

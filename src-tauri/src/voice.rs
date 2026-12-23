@@ -696,6 +696,14 @@ fn prune_clips(l: &Layout) {
     }
 }
 
+/// Other music replaced the show: the sets still waiting for their spoken
+/// intros mustn't be added behind it.
+pub(crate) fn drop_rest_of_show(app: &AppHandle) {
+    if let Some(vs) = app.try_state::<VoiceState>() {
+        vs.show_generation.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 /// Play a show. With the voice set up and turned on, the opener and each
 /// set's intro are spoken before the set: the first set starts as soon as
 /// its intro is ready, and the rest are added to the queue as their intros

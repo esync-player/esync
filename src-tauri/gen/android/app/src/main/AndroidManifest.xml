@@ -22,6 +22,8 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- Whether the phone is running Android Auto right now. -->
+        <provider android:authorities="androidx.car.app.connection" />
     </queries>
 
     <application
