@@ -80,6 +80,8 @@ export interface PingPong {
 interface Program {
   p: WebGLProgram;
   loc: Record<string, { l: WebGLUniformLocation; t: number; s: number }>;
+  /** Geometry programs (see draw): their vertex array and buffer. */
+  geo: { vao: WebGLVertexArrayObject; vbo: WebGLBuffer; stride: number } | null;
 }
 type Uniform = number | number[];
 
@@ -94,7 +96,7 @@ export class Engine {
   bufs: Record<string, PingPong> = {};
   audioTex: WebGLTexture | null = null;
   private U: Record<string, Uniform> = {};
-  private owned: { tex: WebGLTexture[]; fb: WebGLFramebuffer[]; prog: WebGLProgram[]; sh: WebGLShader[] } = { tex: [], fb: [], prog: [], sh: [] };
+  private owned: { tex: WebGLTexture[]; fb: WebGLFramebuffer[]; prog: WebGLProgram[]; sh: WebGLShader[]; vao: WebGLVertexArrayObject[]; vbo: WebGLBuffer[] } = { tex: [], fb: [], prog: [], sh: [], vao: [], vbo: [] };
   private specBytes = new Uint8Array(64);
 
   constructor(gl: WebGL2RenderingContext, tier: Tier, w: number, h: number) {
@@ -106,7 +108,8 @@ export class Engine {
     this.H = h;
   }
 
-  program(name: string, body: string) {
+  /** vs: optional vertex shader body for geometry programs (see draw); attrs: [[name, size], ...]. */
+  program(name: string, body: string, vs?: string, attrs?: [string, number][]) {
     const gl = this.gl;
     const mk = (type: number, src: string) => {
       const o = gl.createShader(type)!;
@@ -117,7 +120,7 @@ export class Engine {
       return o;
     };
     const p = gl.createProgram()!;
-    gl.attachShader(p, mk(gl.VERTEX_SHADER, VS));
+    gl.attachShader(p, mk(gl.VERTEX_SHADER, vs ? GLSL_HEAD.replace("out vec4 O;", "") + vs : VS));
     gl.attachShader(p, mk(gl.FRAGMENT_SHADER, GLSL_HEAD + body));
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`${name}: ${gl.getProgramInfoLog(p)}`);
@@ -129,7 +132,27 @@ export class Engine {
       const l = u && gl.getUniformLocation(p, u.name);
       if (u && l) loc[u.name.replace("[0]", "")] = { l, t: u.type, s: u.size };
     }
-    this.progs[name] = { p, loc };
+    let geo: Program["geo"] = null;
+    if (attrs) {
+      const vao = gl.createVertexArray()!;
+      const vbo = gl.createBuffer()!;
+      this.owned.vao.push(vao);
+      this.owned.vbo.push(vbo);
+      geo = { vao, vbo, stride: attrs.reduce((n, a) => n + a[1], 0) };
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      let off = 0;
+      for (const [an, sz] of attrs) {
+        const l = gl.getAttribLocation(p, an);
+        if (l >= 0) {
+          gl.enableVertexAttribArray(l);
+          gl.vertexAttribPointer(l, sz, gl.FLOAT, false, geo.stride * 4, off * 4);
+        }
+        off += sz;
+      }
+      gl.bindVertexArray(null);
+    }
+    this.progs[name] = { p, loc, geo };
   }
 
   private tex(w: number, h: number, half: boolean): Target {
@@ -180,21 +203,41 @@ export class Engine {
   /** Draw a full-screen pass. target: buffer name (written then swapped) or null (the screen).
    *  inputs: { samplerName: bufferName | texture }. */
   pass(prog: string, target: string | null, inputs: Record<string, string | WebGLTexture | null> = {}, uni: Record<string, Uniform> = {}) {
+    const b = target ? this.bufs[target] : null;
+    this.bind(prog, b ? b.write : null, inputs, uni);
+    this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
+    if (b) b.swap();
+  }
+
+  /** Draw triangles from an interleaved Float32Array over what the target already holds
+   *  (its last result). blend: "over" (premultiplied), "add", or none. The target can't
+   *  also be an input. */
+  draw(prog: string, target: string | null, data: Float32Array, inputs: Record<string, string | WebGLTexture | null> = {}, uni: Record<string, Uniform> = {}, blend: "over" | "add" | null = "over") {
+    const gl = this.gl;
+    const g = this.progs[prog].geo;
+    if (!g) throw new Error(`${prog} has no geometry`);
+    const n = data.length / g.stride;
+    if (!n) return;
+    this.bind(prog, target ? this.bufs[target].read : null, inputs, uni);
+    gl.bindVertexArray(g.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, g.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+    if (blend) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, blend === "add" ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+    }
+    gl.drawArrays(gl.TRIANGLES, 0, n);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(null);
+  }
+
+  private bind(prog: string, tgt: Target | null, inputs: Record<string, string | WebGLTexture | null>, uni: Record<string, Uniform>) {
     const gl = this.gl;
     const P = this.progs[prog];
     gl.useProgram(P.p);
-    let w: number;
-    let h: number;
-    if (target) {
-      const b = this.bufs[target];
-      gl.bindFramebuffer(gl.FRAMEBUFFER, b.write.fb);
-      w = b.w;
-      h = b.h;
-    } else {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      w = this.W;
-      h = this.H;
-    }
+    const w = tgt ? tgt.w : this.W;
+    const h = tgt ? tgt.h : this.H;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt ? tgt.fb : null);
     gl.viewport(0, 0, w, h);
     let unit = 0;
     for (const [k, v] of Object.entries(inputs)) {
@@ -214,8 +257,6 @@ export class Engine {
       else if (L.t === gl.FLOAT_VEC4) gl.uniform4fv(L.l, v);
       else if (L.t === gl.FLOAT) gl.uniform1fv(L.l, v);
     }
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    if (target) this.bufs[target].swap();
   }
 
   /** The audio block for this frame (uniforms + the 64-band spectrum texture). */
@@ -244,7 +285,9 @@ export class Engine {
     this.owned.tex.forEach((t) => gl.deleteTexture(t));
     this.owned.prog.forEach((p) => gl.deleteProgram(p));
     this.owned.sh.forEach((s) => gl.deleteShader(s));
-    this.owned = { tex: [], fb: [], prog: [], sh: [] };
+    this.owned.vao.forEach((v) => gl.deleteVertexArray(v));
+    this.owned.vbo.forEach((b) => gl.deleteBuffer(b));
+    this.owned = { tex: [], fb: [], prog: [], sh: [], vao: [], vbo: [] };
     this.progs = {};
     this.bufs = {};
     this.audioTex = null;

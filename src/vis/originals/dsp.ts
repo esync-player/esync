@@ -85,6 +85,8 @@ export class LiveDsp {
   private prevK: Float32Array | null = null;
   private flux: { t: number; v: number }[] = [];
   private hits: number[] = [];
+  /** Loudness at recent onsets (for slam: log flux saturates on big hits, level doesn't). */
+  private hitLevels: number[] = [];
   private beatTimes: number[] = [];
   private lastHit = -1;
   private peaks = { sub: 1e-6, mid: 1e-6, high: 1e-6 };
@@ -147,8 +149,11 @@ export class LiveDsp {
     if (flux > th && this.time - this.lastHit > 0.25 && sub > 1e-3) {
       this.lastHit = this.time;
       const past = this.hits.length ? this.hits : [flux];
-      const typ = median(past);
-      slam = this.hits.length >= 8 ? Math.min(1, Math.max(0, flux / typ - 1.25)) : 0;
+      const level = Math.sqrt(sq / N);
+      const typ = median(this.hitLevels);
+      slam = this.hitLevels.length >= 8 && typ > 0 ? Math.min(1, Math.max(0, (level / typ - 1.2) / 0.5)) : 0;
+      this.hitLevels.push(level);
+      if (this.hitLevels.length > 64) this.hitLevels.shift();
       const p90 = [...past].sort((a, b) => a - b)[Math.floor(past.length * 0.9)] ?? flux;
       hit = Math.min(1, flux / Math.max(p90, 1e-6));
       this.hits.push(flux);
