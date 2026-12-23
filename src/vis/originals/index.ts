@@ -11,6 +11,11 @@ export const ORIGINALS: Record<string, () => Promise<{ default: OriginalViz }>> 
   "eSync · Ink Marbling": () => import("./marbling"),
   "eSync · Time Smear": () => import("./timesmear"),
   "eSync · Calligraphy Scroll": () => import("./calligraphy"),
+  "eSync · Soap Film": () => import("./soapfilm"),
+  "eSync · Pixel Sort": () => import("./pixelsort"),
+  "eSync · Slime Mold": () => import("./slime"),
+  "eSync · Living Cells": () => import("./lenia"),
+  "eSync · Moiré Silk": () => import("./moire"),
 };
 
 export const isOriginal = (name: string) => name in ORIGINALS;
