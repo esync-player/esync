@@ -24,7 +24,7 @@ import { isOriginal } from "../vis/originals";
 import { setKeyboardLighting } from "../vis/keyboard";
 import { useVisPrefs } from "../vis/prefs";
 import { TvDelay, TvSetup, useTv } from "../vis/Tv";
-import { stillOf } from "../vis/stills";
+import { shortName, stillOf } from "../vis/stills";
 
 interface Monitor {
   index: number;
@@ -41,7 +41,6 @@ type Target = { kind: "screen"; index: number } | { kind: "tv"; ips: string[] };
 interface Spot { key: string; name: string; sub: string; target: Target; live: boolean }
 
 const control = (c: VisControl) => emit("vis-control", c);
-const shortName = (n: string) => n.replace(/^eSync · /, "");
 
 export default function VisTool({ notify }: { notify: Notify }) {
   const [info, setInfo] = useState<VisPresetInfo | null>(null);

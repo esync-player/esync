@@ -89,6 +89,8 @@ export interface VisCanvasProps {
   /** While paused, still move to the next visualizer when it's time (this
    *  canvas can't be seen, but others follow it). */
   changing?: boolean;
+  /** Start with this one, and stay on it until another is picked (a skin's own). */
+  own?: string;
 }
 
 /** How canvases in different windows find out who is choosing the presets. */
@@ -101,7 +103,7 @@ interface Lead {
 const LEAD_EVERY_MS = 1000;
 const LEAD_GONE_MS = 2600;
 
-export default function VisCanvas({ showName = true, role = "normal", fixedSize, leadMs, onFrame, power = "full", fps = 15, detail = 0.5, paused = false, changing = false }: VisCanvasProps) {
+export default function VisCanvas({ showName = true, role = "normal", fixedSize, leadMs, onFrame, power = "full", fps = 15, detail = 0.5, paused = false, changing = false, own }: VisCanvasProps) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   // eSync's own visualizers draw into their own canvas (their own WebGL2 context).
@@ -109,12 +111,14 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
   const [label, setLabel] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   // Read by the render loop without restarting it.
-  const live = useRef({ leadMs, onFrame, label: null as string | null, power, fps, paused, changing, resize: null as (() => void) | null });
+  const live = useRef({ leadMs, onFrame, label: null as string | null, power, fps, paused, changing, own, resize: null as (() => void) | null, toOwn: null as (() => void) | null });
   live.current.leadMs = leadMs;
   live.current.onFrame = onFrame;
   live.current.fps = fps;
   live.current.paused = paused;
   live.current.changing = changing;
+  live.current.own = own;
+  useEffect(() => { live.current.toOwn?.(); }, [own]);
   // Power changes the drawing size: resize once it's running.
   useEffect(() => {
     live.current.power = power;
@@ -302,7 +306,13 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         select(n, blend);
       };
       const blend = () => loadVisPrefs().blendSeconds;
-      const last = loadVisPrefs().lastPreset;
+      const toOwn = (b: number) => {
+        const o = live.current.own;
+        if (o && !following && o !== current) select(o, b);
+      };
+      live.current.toOwn = () => toOwn(blend());
+      const staying = () => locked || (!!current && current === live.current.own);
+      const last = live.current.own ?? loadVisPrefs().lastPreset;
       if (last && last in presets) select(last, 0, false);
       else random(0);
 
@@ -376,13 +386,13 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         // now and then.
         if (live.current.paused || document.hidden) {
           const { autoSeconds } = loadPrefsCached();
-          if (live.current.changing && !following && !locked && autoSeconds > 0 && performance.now() - changedAt > autoSeconds * 1000) random(0);
+          if (live.current.changing && !following && !staying() && autoSeconds > 0 && performance.now() - changedAt > autoSeconds * 1000) random(0);
           timer = window.setTimeout(frame, 300);
           return;
         }
         fetchAudio();
         const p = loadPrefsCached();
-        if (!following && !locked && p.autoSeconds > 0 && performance.now() - changedAt > p.autoSeconds * 1000) random(p.blendSeconds);
+        if (!following && !staying() && p.autoSeconds > 0 && performance.now() - changedAt > p.autoSeconds * 1000) random(p.blendSeconds);
         if (origOn && orig) {
           orig.render(L, R);
           // Its own keyboard show, if it has one. (The TV's picture runs ahead of the speakers.)
@@ -414,7 +424,7 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       cleanup.push(
         () => ro.disconnect(),
         () => orig?.dispose(),
-        () => { live.current.resize = null; },
+        () => { live.current.resize = null; live.current.toOwn = null; },
         () => {
           const gl = el.getContext("webgl2") ?? el.getContext("webgl");
           gl?.getExtension("WEBGL_lose_context")?.loseContext();

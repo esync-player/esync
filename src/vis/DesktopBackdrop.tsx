@@ -8,7 +8,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import VisCanvas from "./VisCanvas";
 import { useVisPrefs } from "./prefs";
 
-export default function DesktopBackdrop({ playing, hidden, poppedOut, bright }: {
+export default function DesktopBackdrop({ playing, hidden, poppedOut, bright, own }: {
   playing: boolean;
   /** The main window is put away (the mini player stands in for it). */
   hidden: boolean;
@@ -16,6 +16,8 @@ export default function DesktopBackdrop({ playing, hidden, poppedOut, bright }: 
   poppedOut: boolean;
   /** Percent. */
   bright: number;
+  /** The visualizer that goes with the skin. */
+  own?: string;
 }) {
   const [prefs] = useVisPrefs();
   const [minimized, setMinimized] = useState(false);
@@ -38,7 +40,7 @@ export default function DesktopBackdrop({ playing, hidden, poppedOut, bright }: 
   if (poppedOut) return null;
   return (
     <Box aria-hidden sx={{ position: "fixed", inset: 0, zIndex: 0, pointerEvents: "none" }}>
-      <VisCanvas showName={false} power="low" fps={prefs.backgroundFps} paused={!playing || minimized || hidden} changing={playing} />
+      <VisCanvas showName={false} power="low" fps={prefs.backgroundFps} paused={!playing || minimized || hidden} changing={playing} own={own} />
       <Box sx={{ position: "absolute", inset: 0, bgcolor: "var(--bg)", opacity: 1 - bright / 100 }} />
     </Box>
   );

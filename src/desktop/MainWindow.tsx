@@ -110,7 +110,7 @@ function Main({ settings, updateSettings, notify }: ShellApi) {
 
   return (
     <>
-      <Backdrop hidden={hidden} bright={layout.bright} />
+      <Backdrop hidden={hidden} bright={layout.bright} own={skin.vis} />
       <Box sx={{ position: "relative", zIndex: 1, height: "100%", display: "flex", flexDirection: "column", overflow: "hidden", userSelect: "none", border: "1px solid var(--line2)" }}>
         <TitleStrip onDoubleClick={fillWin} title={<Box component="span" sx={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 16, letterSpacing: "-.02em" }}>eSync</Box>}
           sx={{ pl: "94px", background: "linear-gradient(color-mix(in srgb, var(--bg) 88%, transparent), color-mix(in srgb, var(--bg) 60%, transparent))" }}>
@@ -252,14 +252,15 @@ function Library({ settings, updateSettings, notify, width, indent }: {
 /** One see-through section over the visualizer. */
 function Panel({ order, grow, width, height, children }: { order: number; grow?: boolean; width?: number; height?: number; children: ReactNode }) {
   return (
-    <Box component="section" sx={{ order, minWidth: 0, minHeight: 0, overflow: "hidden", bgcolor: "var(--pan)", backgroundImage: "var(--tex)", border: "1px solid var(--line)", borderRadius: "var(--r)",
+    <Box component="section" sx={{ order, minWidth: 0, minHeight: 0, overflow: "hidden", bgcolor: "var(--pan)", backgroundImage: "var(--tex)", borderStyle: "solid", borderWidth: "var(--edge)", borderColor: "var(--edgec)", borderRadius: "var(--r)",
+      outline: "var(--stitch)", outlineOffset: "-6px", boxShadow: "var(--shadow)",
       ...(grow ? { flex: 1 } : { flexShrink: 0, width, height }) }}>
       {children}
     </Box>
   );
 }
 
-function Backdrop({ hidden, bright }: { hidden: boolean; bright: number }) {
+function Backdrop({ hidden, bright, own }: { hidden: boolean; bright: number; own?: string }) {
   const player = usePlayer();
   const [prefs] = useVisPrefs();
   const [poppedOut, setPoppedOut] = useState(false);
@@ -270,7 +271,7 @@ function Backdrop({ hidden, bright }: { hidden: boolean; bright: number }) {
   if (!prefs.background) return null;
   return (
     <Suspense fallback={null}>
-      <DesktopBackdrop playing={player.status?.state === "playing"} hidden={hidden} poppedOut={poppedOut} bright={bright} />
+      <DesktopBackdrop playing={player.status?.state === "playing"} hidden={hidden} poppedOut={poppedOut} bright={bright} own={own} />
     </Suspense>
   );
 }

@@ -4,6 +4,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
 import { MARK_PATH } from "../components/BrandMark";
+import { useSkin } from "../Shell";
+import { SURFACES } from "../skins/surfaces";
 import { LineIcon } from "./TitleStrip";
 import { useOpenWins, WinId } from "./windows";
 
@@ -99,6 +101,7 @@ export default function EMenu({ hidden, onPick }: {
   const [over, setOver] = useState<WinId | null>(null);
   const timer = useRef(0);
   const gear = useGear(out);
+  const sewn = SURFACES[useSkin().tex].sewn;
   const enter = () => {
     window.clearTimeout(timer.current);
     setOut(true);
@@ -152,7 +155,18 @@ export default function EMenu({ hidden, onPick }: {
         {/* The circle and the "e" are one drawing, so they can't drift apart. */}
         <svg viewBox="-4 -4 520 520" width={BADGE} height={BADGE} aria-hidden style={{ display: "block" }}>
           <circle cx="256" cy="256" r="256" fill="var(--bg)" stroke="var(--line2)" strokeWidth="6" />
-          <path ref={gear} fill="currentColor" d={MARK_PATH} />
+          {sewn && (
+            <>
+              {/* Satin stitch: slanted threads, each lit along one side. */}
+              <pattern id="es-satin" width="24" height="24" patternUnits="userSpaceOnUse" patternTransform="rotate(-38)">
+                <rect width="24" height="24" fill="currentColor" />
+                <rect width="24" height="7" fill="#fff" opacity=".3" />
+                <rect y="18" width="24" height="6" fill="#000" opacity=".4" />
+              </pattern>
+              <circle cx="256" cy="256" r="236" fill="none" stroke="currentColor" strokeWidth="9" strokeDasharray="25 16.2" strokeLinecap="round" opacity=".75" />
+            </>
+          )}
+          <path ref={gear} fill={sewn ? "url(#es-satin)" : "currentColor"} d={MARK_PATH} />
         </svg>
       </ButtonBase>
     </Box>

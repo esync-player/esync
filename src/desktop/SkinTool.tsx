@@ -1,7 +1,8 @@
 // Skins: pick one, or make one and share it as a small file. Changes show
 // in every eSync window right away.
 import { useState } from "react";
-import { Box, Button, ButtonBase, Slider, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
+import { Box, Button, ButtonBase, MenuItem, Slider, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
+import { alpha } from "@mui/material/styles";
 import CloseIcon from "@mui/icons-material/CloseRounded";
 import FileOpenIcon from "@mui/icons-material/FileOpenOutlined";
 import ShareIcon from "@mui/icons-material/IosShareRounded";
@@ -10,6 +11,9 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { Notify, useSkin, useThemePref } from "../Shell";
 import { DISPLAY, sectionTitle, SMALL_R } from "../phone/look";
 import { FONTS, fromFile, look, mix, newId, saveSkins, Skin, SKIN_EXT, SkinFont, STARTERS, toFile, useSkins } from "../skins/skin";
+import { Surface, SURFACES } from "../skins/surfaces";
+import { isOriginal, ORIGINALS } from "../vis/originals";
+import { shortName, stillOf } from "../vis/stills";
 import { useLayout } from "./layout";
 import { SHAPES } from "./mini";
 
@@ -121,7 +125,14 @@ export default function SkinTool({ notify }: { notify: Notify }) {
         {range("Rounded corners", skin.r, 26, (r) => edit({ r }))}
         {choice("Player", skin.player, [["top", "Top"], ["bottom", "Bottom"]], (player) => edit({ player }))}
         {choice("Queue", skin.queue, [["left", "Left"], ["right", "Right"]], (queue) => edit({ queue }))}
-        {choice("Surface", skin.tex ? "brushed" : "smooth", [["smooth", "Smooth"], ["brushed", "Brushed"]], (v) => edit({ tex: v === "brushed" }))}
+        <TextField select label="Made of" value={skin.tex} onChange={(e) => edit({ tex: e.target.value as Surface })}>
+          {(Object.keys(SURFACES) as Surface[]).map((t) => <MenuItem key={t} value={t}>{SURFACES[t].label}</MenuItem>)}
+        </TextField>
+        <TextField select label="Visualizer behind it" value={skin.vis && isOriginal(skin.vis) ? skin.vis : ""} onChange={(e) => edit({ vis: e.target.value || undefined })}
+          SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }}>
+          <MenuItem value="">Any, changing as usual</MenuItem>
+          {Object.keys(ORIGINALS).map((n) => <MenuItem key={n} value={n}>{shortName(n)}</MenuItem>)}
+        </TextField>
         {choice("Font", skin.font, (Object.keys(FONTS) as SkinFont[]).map((f) => [f, FONTS[f].label, FONTS[f].css]), (font) => edit({ font }))}
         {/* Only the shape changed: that's the listener's choice, not a new skin. */}
         {choice("Mini player", layout.mini ?? skin.mini, [["e", SHAPES.e.label], ["disc", SHAPES.disc.label], ["pill", SHAPES.pill.label]], (mini) => (skin.id === DRAFT ? edit({ mini }) : setLayout({ mini })))}
@@ -140,19 +151,27 @@ function SkinCard({ skin: s, on, onUse, onRemove }: { skin: Skin; on: boolean; o
   const l = look(s);
   const panel = mix(l.solid, l.text, 0.07);
   const r = Math.min(12, s.r), r2 = Math.min(7, Math.round(s.r / 2));
+  const m = SURFACES[s.tex];
+  // Like the real thing: the visualizer at the back, the panels over it.
+  const behind = s.vis && stillOf(s.vis);
+  const piece = {
+    bgcolor: behind ? alpha(l.solid, Math.max(0.5, s.a / 100)) : panel, backgroundImage: m.tex, borderRadius: `${r2}px`,
+    ...(m.edge ? { border: `${Math.min(2, m.edge[0])}px solid`, borderColor: m.edge[1] } : {}),
+    ...(m.sewn ? { outline: `1px dashed ${s.acc}`, outlineOffset: "-3px" } : {}),
+  };
   return (
     <Box sx={{ position: "relative", minWidth: 0, "&:hover .rm": { opacity: 1 } }}>
       <ButtonBase onClick={onUse} aria-pressed={on} sx={{ display: "block", width: "100%", textAlign: "left" }}>
-        <Box sx={{ display: "flex", flexDirection: "column", gap: "4px", aspectRatio: "16 / 10", p: "6px", bgcolor: s.bg, borderRadius: `${r}px`, outline: `3px solid ${on ? "var(--acc)" : "var(--line)"}`, outlineOffset: 1 }}>
+        <Box sx={{ display: "flex", flexDirection: "column", gap: "4px", aspectRatio: "16 / 10", p: "6px", bgcolor: s.bg, backgroundImage: behind ? `linear-gradient(${alpha(s.bg, 0.3)}, ${alpha(s.bg, 0.3)}), url("${behind}")` : undefined, backgroundSize: "cover", borderRadius: `${r}px`, outline: `3px solid ${on ? "var(--acc)" : "var(--line)"}`, outlineOffset: 1 }}>
           <Box sx={{ display: "flex", alignItems: "center", gap: "5px", height: "14%" }}>
             <Box sx={{ height: "100%", aspectRatio: "1", borderRadius: "50%", bgcolor: s.acc }} />
-            <Box sx={{ fontFamily: FONTS[s.font].css, fontWeight: 700, fontSize: 11, color: l.text }}>eSync</Box>
+            <Box sx={{ fontFamily: FONTS[s.font].css, fontWeight: 700, fontSize: 11, color: l.text, ...(behind ? { px: 0.5, bgcolor: alpha(s.bg, 0.75), borderRadius: "3px" } : {}) }}>eSync</Box>
           </Box>
           <Box sx={{ order: 2, flex: 1, display: "flex", gap: "4px" }}>
-            <Box sx={{ order: 2, flex: 1, bgcolor: panel, borderRadius: `${r2}px` }} />
-            <Box sx={{ order: s.queue === "left" ? 1 : 3, width: "30%", bgcolor: panel, borderRadius: `${r2}px` }} />
+            <Box sx={{ order: 2, flex: 1, ...piece }} />
+            <Box sx={{ order: s.queue === "left" ? 1 : 3, width: "30%", ...piece }} />
           </Box>
-          <Box sx={{ order: s.player === "top" ? 1 : 3, height: "20%", px: 1, display: "flex", alignItems: "center", gap: 1, bgcolor: panel, borderRadius: `${r2}px` }}>
+          <Box sx={{ order: s.player === "top" ? 1 : 3, height: "20%", px: 1, display: "flex", alignItems: "center", gap: 1, ...piece }}>
             <Box sx={{ width: 12, height: 12, bgcolor: l.text, borderRadius: `${r2}px` }} />
             <Box sx={{ flex: 1, height: 3, background: `linear-gradient(to right, ${s.acc} 45%, ${l.line2} 45%)` }} />
           </Box>

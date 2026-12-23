@@ -122,7 +122,7 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
 
       {/* Start the DJ */}
       <ButtonBase onClick={() => (djOn ? openDj() : run("dj", () => startDj()))} disabled={busy === "dj"}
-        sx={{ position: "relative", overflow: "hidden", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.75, p: wide ? 3.5 : 2.5, textAlign: "left", bgcolor: "var(--acc, #D90429)", color: "var(--onacc, #fff)", borderRadius: CARD_R,
+        sx={{ position: "relative", overflow: "hidden", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.75, p: wide ? 3.5 : 2.5, textAlign: "left", bgcolor: "var(--acc, #D90429)", color: "var(--onacc, #fff)", borderRadius: CARD_R, backgroundImage: "var(--texc, none)", outline: "var(--sewn, none)", outlineOffset: "-9px",
           ...at(1), ...(wide && !(pods && pods.shows.length > 0) ? span : {}), ...(wide ? { minHeight: 268, justifyContent: "flex-end" } : {}) }}>
         <Box aria-hidden sx={{ position: "absolute", right: -20, top: wide ? -50 : -34, fontFamily: DISPLAY, fontWeight: 700, fontSize: wide ? 230 : 150, lineHeight: 1, color: "rgba(10,10,12,.18)" }}>DJ</Box>
         <Typography sx={{ fontFamily: MONO, fontSize: 11, letterSpacing: "1.5px" }}>AI DJ · YOUR LIBRARY ONLY</Typography>

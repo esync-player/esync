@@ -1,9 +1,12 @@
 // Skins for the computer: a small file of choices (two colours, corners, a
 // font, where the player and queue sit) that every window draws itself from.
+// What the panels are made of is in surfaces.ts. The visualizer always plays
+// behind the panels: a skin may name the one that suits it, never move it.
 // This file turns those choices into colours that stay readable, and keeps
 // the chosen skin in step across eSync's windows (same localStorage).
 import { useEffect, useState } from "react";
 import { WINDOW_BG, BRAND } from "../brand";
+import { Surface, SURFACES } from "./surfaces";
 
 export type SkinFont = "space" | "barlow" | "bricolage" | "plain";
 export type MiniShape = "e" | "disc" | "pill";
@@ -22,10 +25,12 @@ export interface Skin {
   font: SkinFont;
   player: "top" | "bottom";
   queue: "left" | "right";
-  /** Brushed-metal lines over the panels. */
-  tex: boolean;
+  /** What the panels are made of. */
+  tex: Surface;
   /** The mini player shape that goes with it (the listener can change it). */
   mini: MiniShape;
+  /** The eSync visualizer that stays behind the main window; none = they change as usual. */
+  vis?: string;
 }
 
 export const FONTS: Record<SkinFont, { label: string; css: string }> = {
@@ -35,14 +40,19 @@ export const FONTS: Record<SkinFont, { label: string; css: string }> = {
   plain: { label: "Plain", css: '"Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif' },
 };
 
-const base = { a: 68, r: 0, font: "space", player: "bottom", queue: "right", tex: false, mini: "e" } as const;
+const base = { a: 68, r: 0, font: "space", player: "bottom", queue: "right", tex: "none", mini: "e" } as const;
 
 /** The first two are the standard look, dark and light. */
 export const STARTERS: Skin[] = [
   { ...base, id: "std", name: "eSync Standard", bg: WINDOW_BG.dark.toLowerCase(), acc: BRAND.crimsonOled.toLowerCase() },
   { ...base, id: "light", name: "eSync Standard Light", bg: WINDOW_BG.light.toLowerCase(), acc: BRAND.crimson.toLowerCase(), a: 82 },
-  { ...base, id: "deck", name: "Silver Deck", bg: "#c3c6ca", acc: "#174f8f", a: 90, r: 5, font: "barlow", player: "top", tex: true, mini: "pill" },
+  { ...base, id: "deck", name: "Silver Deck", bg: "#c3c6ca", acc: "#174f8f", a: 90, r: 5, font: "barlow", player: "top", tex: "brushed", mini: "pill" },
   { ...base, id: "cabin", name: "Cabin Radio", bg: "#12241d", acc: "#f0b23c", a: 74, r: 16, font: "bricolage", player: "top", queue: "left", mini: "disc" },
+  { ...base, id: "thread", name: "Thread Garden", bg: "#1b1747", acc: "#ff9a76", a: 66, r: 14, font: "bricolage", tex: "linen", mini: "pill", vis: "eSync · Thread Garden" },
+  { ...base, id: "jeans", name: "Blue Jeans", bg: "#142744", acc: "#eda63a", a: 80, r: 8, font: "barlow", player: "top", tex: "denim", mini: "pill", vis: "eSync · Living Loom" },
+  { ...base, id: "gallery", name: "Oil Painting", bg: "#20123a", acc: "#ffc64a", a: 76, queue: "left", tex: "canvas", mini: "pill", vis: "eSync · Wet Oil" },
+  { ...base, id: "chapel", name: "Cathedral Glass", bg: "#10101c", acc: "#ffb21e", a: 66, r: 4, tex: "glass", mini: "disc", vis: "eSync · Cathedral Glass" },
+  { ...base, id: "cutout", name: "Cut Paper", bg: "#f4e6cf", acc: "#d6246e", a: 88, r: 18, font: "bricolage", player: "top", queue: "left", tex: "paper", mini: "disc", vis: "eSync · Cut Paper" },
 ];
 
 // ------------------------------------------------------------------ colours
@@ -91,7 +101,7 @@ export function look(s: Skin): Look {
   const dark = luminance(s.bg) < 0.2;
   const end = dark ? "#ffffff" : "#0a0a0c";
   const text = dark ? "#f2f2f4" : "#0f1013";
-  const solid = dark ? mix(s.bg, "#ffffff", 0.05) : mix(s.bg, "#ffffff", s.tex ? 0.3 : 0.75);
+  const solid = dark ? mix(s.bg, "#ffffff", 0.05) : mix(s.bg, "#ffffff", s.tex === "brushed" ? 0.3 : 0.75);
   let acct = s.acc;
   for (let n = 0; n < 40 && contrast(acct, solid) < 4.5; n++) acct = mix(acct, end, 0.04);
   const [r, g, b] = rgb(solid);
@@ -108,17 +118,19 @@ export function look(s: Skin): Look {
   };
 }
 
-const BRUSHED = "repeating-linear-gradient(90deg, rgba(255,255,255,.10) 0 1px, rgba(0,0,0,.035) 1px 3px)";
-
 /** The skin as CSS variables, set on every window's root. */
 export function skinVars(s: Skin): Record<string, string> {
   const l = look(s);
+  const m = SURFACES[s.tex];
   return {
     "--bg": s.bg, "--solid": l.solid, "--pan": l.pan, "--text": l.text, "--dim": l.dim,
     "--line": l.line, "--line2": l.line2, "--hov": l.hov,
     "--acc": s.acc, "--acct": l.acct, "--onacc": l.onacc, "--mark": l.mark,
     "--r": `${s.r}px`, "--r2": `${Math.round(s.r * 0.55)}px`,
-    "--font": FONTS[s.font].css, "--tex": s.tex ? BRUSHED : "none",
+    "--font": FONTS[s.font].css, "--tex": m.tex, "--texc": m.cards ? m.tex : "none",
+    "--edge": `${m.edge?.[0] ?? 1}px`, "--edgec": m.edge?.[1] ?? l.line,
+    "--stitch": m.stitch ?? "none", "--shadow": m.shadow ?? "none",
+    "--sewn": m.sewn ? `2px dashed color-mix(in srgb, ${l.onacc} 60%, transparent)` : "none",
   };
 }
 
@@ -154,8 +166,10 @@ export function cleanSkin(v: unknown): Skin | null {
     font: pick(o.font, Object.keys(FONTS) as SkinFont[], base.font),
     player: pick(o.player, ["top", "bottom"] as const, base.player),
     queue: pick(o.queue, ["left", "right"] as const, base.queue),
-    tex: o.tex === true,
+    // (The first skin files said true for brushed metal.)
+    tex: o.tex === true ? "brushed" : pick(o.tex, Object.keys(SURFACES) as Surface[], base.tex),
     mini: pick(o.mini, ["e", "disc", "pill"] as const, base.mini),
+    ...(typeof o.vis === "string" && o.vis.startsWith("eSync · ") ? { vis: o.vis.slice(0, 60) } : {}),
   };
 }
 

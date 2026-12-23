@@ -68,7 +68,7 @@ function Mini() {
     <Box {...drag} onDoubleClick={(e: React.MouseEvent) => { if (!(e.target as HTMLElement).closest("button")) showMain(); }}
       sx={{ position: "relative", height: "100%", p: `${MINI_PAD}px`, userSelect: "none", touchAction: "none", cursor: "grab", overflow: "hidden", "&:hover .es-close": { opacity: 1 } }}>
       {shape === "pill" ? (
-        <Box sx={{ width: s.w, height: s.h, borderRadius: 999, bgcolor: "var(--solid)", backgroundImage: "var(--tex)", border: "1px solid var(--line2)", boxShadow: "0 6px 16px rgba(0,0,0,.45)", display: "flex", alignItems: "center", gap: 0.25, p: "8px 14px 8px 8px" }}>
+        <Box sx={{ width: s.w, height: s.h, borderRadius: 999, bgcolor: "var(--solid)", backgroundImage: "var(--tex)", border: "1px solid var(--line2)", outline: "var(--stitch)", outlineOffset: "-5px", boxShadow: "0 6px 16px rgba(0,0,0,.45)", display: "flex", alignItems: "center", gap: 0.25, p: "8px 14px 8px 8px" }}>
           <Box sx={{ width: 58, height: 58, borderRadius: "50%", flexShrink: 0, mr: 1, bgcolor: "action.hover", background: art ? `center/cover url("${art}")` : undefined }} />
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <Line sx={{ fontWeight: 600, fontSize: 14.5 }}>{title}</Line>
