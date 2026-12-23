@@ -342,7 +342,10 @@ pub fn sync(cfg: &StatsConfig, pm: &PathMap, manifest: &mut Manifest) -> Result<
             let lower = src.to_lowercase();
             let ipod = rockbox_to_stars(e.stats.rating);
             let (pc_stars, pc_time) = pc.get(&lower).map_or((0, None), |&(s, t)| (s, Some(t).filter(|&t| t > 0)));
-            let base = bases.get(&lower).map(|b| b.1);
+            // No plays, no stars, nothing: a song the iPod's database has only
+            // just met (copied again, or the database was rebuilt), not one
+            // whose stars were taken off there. The app's rating stands.
+            let base = bases.get(&lower).map(|b| b.1).filter(|_| !e.stats.is_empty());
             let ipod_time = plays.get(&key_for(&e.path)).map(|t| t + cfg.ipod_clock_to_utc);
             let d = decide_rating(ipod, pc_stars, base, ipod_time, pc_time);
             if d.conflict {
@@ -688,8 +691,15 @@ mod tests {
         assert_eq!(ipod(), vec![5, 1]);
         assert!(r.app_ratings.is_empty());
 
-        // Unrated on the iPod: the app follows.
+        // Copied to the iPod again, so its database starts from nothing: the
+        // stars go back to the iPod instead of being cleared in the app.
         testdb::install(d.path(), &[("/<HDD0>/Music/A/1.flac", Stats::default(), 0), ("/<HDD0>/Music/B/2.flac", Stats { rating: 2, ..Default::default() }, 0)], 20);
+        let r = sync(&cfg(app.clone()), &pm, &mut m).unwrap();
+        assert_eq!(ipod(), vec![5, 1]);
+        assert!(r.app_ratings.is_empty());
+
+        // Unrated on the iPod: the app follows.
+        testdb::install(d.path(), &[("/<HDD0>/Music/A/1.flac", Stats { playcount: 1, ..Default::default() }, 0), ("/<HDD0>/Music/B/2.flac", Stats { rating: 2, ..Default::default() }, 0)], 20);
         let r = sync(&cfg(app), &pm, &mut m).unwrap();
         assert_eq!(r.app_ratings.iter().map(|(p, s, _)| (p.as_str(), *s)).collect::<Vec<_>>(), vec![("A/1.flac", 0)]);
 
