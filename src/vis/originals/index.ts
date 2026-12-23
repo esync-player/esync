@@ -36,6 +36,7 @@ export const ORIGINALS: Record<string, () => Promise<{ default: OriginalViz }>> 
   "eSync · Koi in Oil": () => import("./koi"),
   "eSync · Supercell": () => import("./storm"),
   "eSync · Blue Fire": () => import("./lava"),
+  "eSync · The Mix That Unmixes": () => import("./unmix"),
 };
 
 export const isOriginal = (name: string) => name in ORIGINALS;
