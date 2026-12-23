@@ -1,0 +1,107 @@
+// eSync's own visualizers, shown in the preset list beside the MilkDrop-style presets.
+// Each one is a separate GPU simulation (not a reskin of one engine); all of them share
+// the engine in engine.ts and the audio analysis in dsp.ts.
+import { Engine, OriginalViz, TIERS } from "./engine";
+import { LiveDsp } from "./dsp";
+
+/** Names as they appear in the preset list. The prefix sorts them together. */
+export const ORIGINALS: Record<string, () => Promise<{ default: OriginalViz }>> = {
+  "eSync · Ferrofluid Altar": () => import("./ferrofluid"),
+  "eSync · Chladni Sand": () => import("./chladni"),
+  "eSync · Ink Marbling": () => import("./marbling"),
+  "eSync · Time Smear": () => import("./timesmear"),
+  "eSync · Calligraphy Scroll": () => import("./calligraphy"),
+};
+
+export const isOriginal = (name: string) => name in ORIGINALS;
+
+/** Draws one of the originals into its own canvas, from the player's audio bytes. */
+export class OriginalRenderer {
+  private gl: WebGL2RenderingContext;
+  private engine: Engine | null = null;
+  private viz: OriginalViz | null = null;
+  private proto: OriginalViz | null = null;
+  private dsp = new LiveDsp();
+  private t = 0;
+  private last = 0;
+  private name = "";
+  private loading = 0;
+  private w: number;
+  private h: number;
+
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private mobile: boolean,
+  ) {
+    const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: true });
+    if (!gl) throw new Error("This device has no WebGL2, which eSync's own visualizers need.");
+    this.gl = gl;
+    this.w = canvas.width;
+    this.h = canvas.height;
+  }
+
+  get current() {
+    return this.name;
+  }
+
+  /** Switch to `name` (loads its code the first time). */
+  async select(name: string) {
+    const load = ORIGINALS[name];
+    if (!load) return;
+    this.name = name;
+    const ticket = ++this.loading;
+    const mod = await load();
+    if (ticket !== this.loading) return; // another choice came in meanwhile
+    this.proto = mod.default;
+    this.start();
+  }
+
+  private start() {
+    this.engine?.dispose();
+    this.engine = null;
+    this.viz = null;
+    if (!this.proto) return;
+    const E = new Engine(this.gl, TIERS[this.mobile ? "mobile" : "desktop"], this.w, this.h);
+    const v = Object.create(this.proto) as OriginalViz;
+    v.setup(E);
+    this.engine = E;
+    this.viz = v;
+    this.t = 0;
+  }
+
+  /** New drawing size: the simulations are sized from it, so they restart. */
+  resize(w: number, h: number) {
+    if (w === this.w && h === this.h) return;
+    this.w = w;
+    this.h = h;
+    this.canvas.width = w;
+    this.canvas.height = h;
+    this.start();
+  }
+
+  /** Low power (phone background): the lighter tier. Restarts the simulation. */
+  setMobile(mobile: boolean) {
+    if (mobile === this.mobile) return;
+    this.mobile = mobile;
+    this.start();
+  }
+
+  /** Analyse this block of audio and draw a frame. fixedDt: seconds per frame (tests). */
+  render(l: Uint8Array, r: Uint8Array, fixedDt?: number) {
+    const now = performance.now();
+    const dt = fixedDt ?? (this.last ? Math.min((now - this.last) / 1000, 0.1) : 1 / 60);
+    this.last = now;
+    const a = this.dsp.feed(l, r, dt);
+    if (!this.engine || !this.viz) return;
+    this.t += dt;
+    this.engine.setAudio(a, this.t, dt);
+    this.viz.frame(this.engine, a, this.t, dt);
+  }
+
+  dispose() {
+    this.loading++;
+    this.engine?.dispose();
+    this.engine = null;
+    this.gl.getExtension("WEBGL_lose_context")?.loseContext();
+  }
+}

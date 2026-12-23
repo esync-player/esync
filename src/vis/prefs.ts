@@ -9,6 +9,8 @@ export interface VisPrefs {
   blendSeconds: number;
   favorites: string[];
   favoritesOnly: boolean;
+  /** Auto-change picks only eSync's own visualizers. */
+  originalsOnly: boolean;
   /** Draw this far ahead of what's heard (ms), for displays that lag. */
   leadMs: number;
   /** Render resolution as a fraction of the window (1, 0.75, 0.5). */
@@ -32,6 +34,7 @@ const DEFAULTS: VisPrefs = {
   blendSeconds: 2.7,
   favorites: [],
   favoritesOnly: false,
+  originalsOnly: false,
   leadMs: 0,
   renderScale: 1,
   monitor: null,

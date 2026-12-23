@@ -131,6 +131,8 @@ export default function VisualizerPage({ notify, backdrop = false }: { notify: N
         </TextField>
         <FormControlLabel control={<Switch checked={prefs.favoritesOnly} onChange={(e) => setPrefs({ favoritesOnly: e.target.checked })} />}
           label={`Favorites only (${prefs.favorites.length})`} />
+        <FormControlLabel control={<Switch checked={prefs.originalsOnly} onChange={(e) => setPrefs({ originalsOnly: e.target.checked })} />}
+          label="eSync originals only" />
         {!isPhone && <>
         <TextField select label="Pop-out monitor" value={prefs.monitor ?? -1} sx={{ width: 260 }}
           onChange={(e) => {

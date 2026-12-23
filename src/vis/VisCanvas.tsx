@@ -5,6 +5,8 @@ import { Box, Typography } from "@mui/material";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { loadVisPrefs, saveVisPrefs } from "./prefs";
+import { ORIGINALS, OriginalRenderer, isOriginal } from "./originals";
+import { isPhone } from "../platform";
 
 export type VisControl =
   | { action: "next" }
@@ -84,6 +86,8 @@ export interface VisCanvasProps {
 export default function VisCanvas({ showName = true, role = "normal", fixedSize, leadMs, onFrame, power = "full", fps = 15, paused = false }: VisCanvasProps) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  // eSync's own visualizers draw into their own canvas (their own WebGL2 context).
+  const origCanvas = useRef<HTMLCanvasElement>(null);
   const [label, setLabel] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   // Read by the render loop without restarting it.
@@ -122,8 +126,20 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       const [{ default: butterchurn }, primary] = await Promise.all([import("butterchurn"), loadPrimaryPresets()]);
       if (!alive || !canvas.current || !box.current) return;
       const presets: Record<string, object> = { ...primary };
-      let names = Object.keys(presets).sort((a, b) => a.localeCompare(b));
+      // eSync's own visualizers come first in the list.
+      for (const n of Object.keys(ORIGINALS)) presets[n] = {};
+      const sortNames = () => [...Object.keys(ORIGINALS), ...Object.keys(presets).filter((n) => !isOriginal(n)).sort((a, b) => a.localeCompare(b))];
+      let names = sortNames();
       const el = canvas.current;
+      const origEl = origCanvas.current!;
+      let orig: OriginalRenderer | null = null;
+      let origOn = false;
+      const lowTier = () => isPhone || live.current.power === "low";
+      const showOrig = (on: boolean) => {
+        origOn = on;
+        origEl.style.display = on ? "block" : "none";
+        el.style.display = on ? "none" : "block";
+      };
       let scale = live.current.power === "low" ? 1 : loadVisPrefs().renderScale;
       const size = () => {
         if (fixedSize) return { w: fixedSize.w, h: fixedSize.h };
@@ -149,7 +165,7 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       const R = new Uint8Array(1024);
       const M = new Uint8Array(1024);
       const renderStatic = () => {
-        if (!alive) return;
+        if (!alive || origOn) return;
         viz.render({ audioLevels: { timeByteArray: M, timeByteArrayL: L, timeByteArrayR: R } });
         live.current.onFrame?.(el, live.current.label);
       };
@@ -161,6 +177,10 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         el.width = w;
         el.height = h;
         viz.setRendererSize(w, h);
+        if (orig) {
+          orig.setMobile(lowTier());
+          orig.resize(w, h);
+        }
         if (live.current.paused) renderStatic();
       };
       live.current.resize = resize;
@@ -185,7 +205,12 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       const pool = () => {
         const p = loadVisPrefs();
         const favs = p.favorites.filter((f) => f in presets);
-        return p.favoritesOnly && favs.length ? favs : names;
+        let list = p.favoritesOnly && favs.length ? favs : names;
+        if (p.originalsOnly) {
+          const own = list.filter(isOriginal);
+          list = own.length ? own : Object.keys(ORIGINALS);
+        }
+        return list;
       };
       const announce = () => {
         const info: VisPresetInfo = { name: current, locked, names };
@@ -196,7 +221,22 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         if (remember && current) history.push(current);
         if (history.length > 100) history.shift();
         current = name;
-        viz.loadPreset(presets[name], blend);
+        if (isOriginal(name)) {
+          try {
+            if (!orig) {
+              origEl.width = w;
+              origEl.height = h;
+              orig = new OriginalRenderer(origEl, lowTier());
+            }
+            orig.select(name).catch((e) => setFailed(`${name} couldn't start: ${e}`));
+            showOrig(true);
+          } catch (e) {
+            setFailed(String(e));
+          }
+        } else {
+          viz.loadPreset(presets[name], blend);
+          showOrig(false);
+        }
         changedAt = performance.now();
         const p = loadVisPrefs();
         saveVisPrefs({ ...p, lastPreset: name });
@@ -226,8 +266,8 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         .then((extra) => {
           if (!alive) return;
           Object.assign(presets, extra);
-          presetCache = { ...presets };
-          names = Object.keys(presets).sort((a, b) => a.localeCompare(b));
+          presetCache = Object.fromEntries(Object.entries(presets).filter(([n]) => !isOriginal(n)));
+          names = sortNames();
           if (!following) announce();
         })
         .catch(() => {});
@@ -296,8 +336,13 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         fetchAudio();
         const p = loadPrefsCached();
         if (!following && !locked && p.autoSeconds > 0 && performance.now() - changedAt > p.autoSeconds * 1000) random(p.blendSeconds);
-        viz.render({ audioLevels: { timeByteArray: M, timeByteArrayL: L, timeByteArrayR: R } });
-        live.current.onFrame?.(el, live.current.label);
+        if (origOn && orig) {
+          orig.render(L, R);
+          live.current.onFrame?.(origEl, live.current.label);
+        } else {
+          viz.render({ audioLevels: { timeByteArray: M, timeByteArrayL: L, timeByteArrayR: R } });
+          live.current.onFrame?.(el, live.current.label);
+        }
         next();
       };
       // The TV renderer lives in an off-screen window, where the browser
@@ -316,6 +361,7 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       next();
       cleanup.push(
         () => ro.disconnect(),
+        () => orig?.dispose(),
         () => { live.current.resize = null; },
         () => {
           const gl = el.getContext("webgl2") ?? el.getContext("webgl");
@@ -338,6 +384,7 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
   return (
     <Box ref={box} sx={{ position: "relative", width: "100%", height: "100%", bgcolor: "#000", overflow: "hidden" }}>
       <canvas ref={canvas} style={{ width: "100%", height: "100%", display: "block" }} />
+      <canvas ref={origCanvas} style={{ width: "100%", height: "100%", display: "none", position: "absolute", inset: 0 }} />
       {showName && label && (
         <Typography sx={{ position: "absolute", left: 16, bottom: 12, color: "#fff", textShadow: "0 1px 4px #000", fontSize: 14, opacity: 0.85, pointerEvents: "none" }}>
           {label}
