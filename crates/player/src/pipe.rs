@@ -101,6 +101,11 @@ impl Pipe {
         self.lock().buffered_ms < self.capacity()
     }
 
+    /// Index just after the audio the output has taken.
+    pub fn popped_end(&self) -> u64 {
+        self.lock().popped_end
+    }
+
     /// Index the next pushed chunk will get.
     pub fn next_pidx(&self) -> u64 {
         self.lock().next_pidx

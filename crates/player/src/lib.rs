@@ -10,8 +10,10 @@
 //!   exclusive (bit-perfect, at the file's own rate and bit depth).
 //! - [`engine`]: ties them together. Tracks are decoded back to back into one
 //!   stream, so albums play without gaps.
+//! - [`blend`]: crossfades, and the DJ talking over the ends of songs.
 
 pub mod analyze;
+pub mod blend;
 pub mod decode;
 pub mod dsp;
 pub mod engine;

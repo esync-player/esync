@@ -1,6 +1,8 @@
 //! The player: a decoder thread that keeps the buffer full, one track after
 //! another, and an output thread that feeds the device and keeps the clock.
+//! Songs run back to back, or into each other (see [`crate::blend`]).
 
+use crate::blend::{self, Converter, Crossfade, Shape, Sort};
 use crate::decode::Decoder;
 use crate::dsp::{self, EqSettings, Equalizer, ReplayGainMode};
 use crate::output::{Backend, DeviceError, OpenRequest, Opened};
@@ -11,7 +13,7 @@ use crate::Format;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -30,6 +32,11 @@ pub struct PlayerSettings {
     pub exclusive: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
+    /// When songs run into each other (never in exclusive mode, which plays
+    /// files untouched).
+    pub crossfade: Crossfade,
+    /// How long songs overlap, in seconds.
+    pub crossfade_secs: f32,
 }
 
 impl Default for PlayerSettings {
@@ -42,6 +49,8 @@ impl Default for PlayerSettings {
             exclusive: false,
             shuffle: false,
             repeat: Repeat::Off,
+            crossfade: Crossfade::Dj,
+            crossfade_secs: 6.0,
         }
     }
 }
@@ -134,6 +143,9 @@ struct TrackInfo {
     path: PathBuf,
     duration_ms: Option<u64>,
     format: Format,
+    /// Frames a second in the stream (the file's own, unless it was
+    /// converted to blend with its neighbours).
+    rate: u32,
     codec: String,
 }
 
@@ -177,6 +189,10 @@ struct Shared {
     events: (Mutex<u64>, std::sync::Condvar),
     /// Says how shuffle treats queued songs.
     marks: Mutex<Option<MarkCheck>>,
+    /// A DJ show is playing (see [`Crossfade::Dj`]).
+    dj: AtomicBool,
+    /// Play the current song to its very end (the sleep timer waits for it).
+    to_the_end: AtomicBool,
 }
 
 /// Given songs about to be queued, how shuffle treats each: album filler
@@ -247,6 +263,8 @@ impl Player {
             vis: Mutex::new(crate::vis::VisRing::default()),
             events: (Mutex::new(0), std::sync::Condvar::new()),
             marks: Mutex::new(None),
+            dj: AtomicBool::new(false),
+            to_the_end: AtomicBool::new(false),
         });
         let (tx, rx) = channel();
         shared.pipe.set_notify(tx.clone());
@@ -298,6 +316,16 @@ impl Player {
     /// Set how shuffle treats songs (album filler, low ratings).
     pub fn set_mark_check(&self, check: MarkCheck) {
         *lock(&self.shared.marks) = Some(check);
+    }
+
+    /// Whether a DJ show is playing: its songs run into each other.
+    pub fn set_dj(&self, on: bool) {
+        self.shared.dj.store(on, Ordering::SeqCst);
+    }
+
+    /// While on, songs play to their very end instead of crossfading.
+    pub fn set_to_the_end(&self, on: bool) {
+        self.shared.to_the_end.store(on, Ordering::SeqCst);
     }
 
     pub fn queue(&self) -> (Vec<QueueEntry>, Option<usize>) {
@@ -397,7 +425,7 @@ impl Player {
         let queue_version = core.queue_version;
         let error = core.error.clone();
         drop(core);
-        let position_ms = info.as_ref().map_or(0, |t| frame * 1000 / t.format.rate.max(1) as u64);
+        let position_ms = info.as_ref().map_or(0, |t| frame * 1000 / t.rate.max(1) as u64);
         let bit_perfect = match (&clock.opened, &info) {
             (Some(o), Some(t)) => o.exclusive && t.format.bits > 0 && o.valid_bits >= t.format.bits && o.rate == t.format.rate,
             _ => false,
@@ -441,11 +469,81 @@ struct Engine {
     gain: f32,
     /// Open the queue's next song once the buffer has room.
     pending_advance: bool,
+    /// The song being decoded, for blending it with the next.
+    path: PathBuf,
+    sort: Sort,
+    /// Its length in stream frames, when known.
+    total: Option<u64>,
+    /// Format of the stream since the last seek or skip.
+    stream: Option<Format>,
+    conv: Option<Converter>,
+    /// The last seconds of the song, held back until its end is known.
+    held: Vec<f32>,
+    /// The end of the last song, waiting for the next one to open.
+    tail: Option<Tail>,
+    /// The blend into the song being decoded.
+    mix: Option<Mix>,
+    /// Silence that may still be dropped from the start of the song, in frames.
+    quiet_start: usize,
+    /// Ends of songs already mixed into the next one, kept until that is
+    /// heard: if the queue changes first, they're needed again.
+    mixed: VecDeque<Tail>,
 }
+
+/// The end of a song that has been decoded but not sent to the output.
+#[derive(Clone)]
+struct Tail {
+    seq: u64,
+    path: PathBuf,
+    sort: Sort,
+    fmt: Format,
+    gain: f32,
+    /// Length of the whole song, in seconds.
+    len: f64,
+    /// Track frame of the first sample.
+    start: u64,
+    samples: Vec<f32>,
+    /// Frames before the silence at the end.
+    audible: usize,
+    /// Stream index where it was mixed in (once it has been).
+    pidx: u64,
+}
+
+struct Mix {
+    shape: Shape,
+    tail: Vec<f32>,
+    /// The ending song's gain over the starting one's (the output applies
+    /// the starting one's to the mix).
+    level: f32,
+    /// Frames mixed so far.
+    pos: usize,
+}
+
+/// Decoded audio goes to the output in pieces of at most this many frames.
+const PIECE: usize = 8192;
 
 impl Engine {
     fn new(sh: Arc<Shared>, rx: Receiver<Msg>) -> Self {
-        Self { sh, rx, decoder: None, seq: 0, next_seq: 1, frame: 0, gain: 1.0, pending_advance: false }
+        Self {
+            sh,
+            rx,
+            decoder: None,
+            seq: 0,
+            next_seq: 1,
+            frame: 0,
+            gain: 1.0,
+            pending_advance: false,
+            path: PathBuf::new(),
+            sort: Sort::Song,
+            total: None,
+            stream: None,
+            conv: None,
+            held: Vec::new(),
+            tail: None,
+            mix: None,
+            quiet_start: 0,
+            mixed: VecDeque::new(),
+        }
     }
 
     fn state(&self) -> PlayState {
@@ -472,12 +570,12 @@ impl Engine {
     fn run(mut self) {
         loop {
             let busy = self.state() != PlayState::Stopped && (self.decoder.is_some() || self.pending_advance);
-            let msg = if busy && self.sh.pipe.room() {
+            let msg = if busy && self.room() {
                 self.rx.try_recv().ok()
             } else {
                 if busy {
                     self.sh.pipe.want_space.store(true, Ordering::Release);
-                    if self.sh.pipe.room() {
+                    if self.room() {
                         continue;
                     }
                 }
@@ -497,10 +595,41 @@ impl Engine {
                 }
                 Some(Msg::Space) | None => {}
             }
-            if self.state() != PlayState::Stopped && self.sh.pipe.room() {
+            if self.state() != PlayState::Stopped && self.room() {
                 self.fill_one();
             }
         }
+    }
+
+    /// Room to decode more. While a song's end is held back, the next song
+    /// is opened right away: it may take a while to arrive (Google Drive).
+    fn room(&self) -> bool {
+        (self.pending_advance && self.tail.is_some()) || self.sh.pipe.room()
+    }
+
+    /// Whether songs run into each other right now.
+    fn blending(&self) -> bool {
+        let s = lock(&self.sh.settings);
+        !s.exclusive
+            && !self.sh.to_the_end.load(Ordering::SeqCst)
+            && match s.crossfade {
+                Crossfade::Off => false,
+                Crossfade::Dj => self.sh.dj.load(Ordering::SeqCst),
+                Crossfade::All => true,
+            }
+    }
+
+    fn fade_secs(&self) -> f64 {
+        lock(&self.sh.settings).crossfade_secs.clamp(1.0, 12.0) as f64
+    }
+
+    /// Forget everything about blending (a seek or skip starts afresh).
+    fn drop_blend(&mut self) {
+        self.conv = None;
+        self.held.clear();
+        self.tail = None;
+        self.mix = None;
+        self.quiet_start = 0;
     }
 
     /// Decode one chunk, moving on to the next song at the end of a file.
@@ -512,6 +641,7 @@ impl Engine {
             match next {
                 Some(item) => self.open_item(item, 0),
                 None => {
+                    self.play_out_tail();
                     self.sh.core().decode_seq = None;
                     let gen = self.sh.pipe.gen();
                     self.sh.pipe.push(Item::End { gen });
@@ -523,25 +653,194 @@ impl Engine {
         let mut buf = Vec::with_capacity(8192);
         match dec.next_chunk(&mut buf) {
             Ok(true) => {
-                let frames = buf.len() as u64 / dec.format.channels.max(1) as u64;
-                let gen = self.sh.pipe.gen();
-                // The visualizer gets audio as it's decoded (ahead of the device).
-                let pidx = self.sh.pipe.next_pidx();
-                lock(&self.sh.vis).push(gen, pidx, dec.format.rate, &buf, dec.format.channels.max(1) as usize);
-                let chunk = Chunk { gen, seq: self.seq, start: self.frame, fmt: dec.format, gain: self.gain, pidx, samples: buf };
-                self.frame += frames;
-                self.sh.pipe.push(Item::Audio(chunk));
+                if let Some(c) = &mut self.conv {
+                    buf = c.push(&buf);
+                }
+                self.take(buf);
             }
-            Ok(false) => {
-                self.decoder = None;
-                self.pending_advance = true;
-            }
+            Ok(false) => self.end_song(),
             Err(e) => {
                 self.sh.core().error = Some(e.to_string());
                 self.sh.notify_change();
-                self.decoder = None;
-                self.pending_advance = true;
+                self.end_song();
             }
+        }
+    }
+
+    /// Send track audio to the output, starting at track frame `start`.
+    fn push(&self, seq: u64, start: u64, fmt: Format, gain: f32, samples: Vec<f32>) {
+        let ch = fmt.channels.max(1) as usize;
+        let send = |start: u64, samples: Vec<f32>| {
+            let gen = self.sh.pipe.gen();
+            // The visualizer gets audio as it's decoded (ahead of the device).
+            let pidx = self.sh.pipe.next_pidx();
+            lock(&self.sh.vis).push(gen, pidx, fmt.rate, &samples, ch);
+            self.sh.pipe.push(Item::Audio(Chunk { gen, seq, start, fmt, gain, pidx, samples }));
+        };
+        if samples.len() <= PIECE * ch {
+            if !samples.is_empty() {
+                send(start, samples);
+            }
+            return;
+        }
+        for (k, piece) in samples.chunks(PIECE * ch).enumerate() {
+            send(start + (k * PIECE) as u64, piece.to_vec());
+        }
+    }
+
+    /// Audio of the song being decoded: mix the last song's end into it, and
+    /// hold it back near its own end.
+    fn take(&mut self, mut buf: Vec<f32>) {
+        let Some(fmt) = self.stream else { return };
+        let ch = fmt.channels.max(1) as usize;
+        if self.quiet_start > 0 {
+            let quiet = buf.chunks_exact(ch).take(self.quiet_start).take_while(|f| f.iter().all(|x| x.abs() < 1e-3)).count();
+            self.frame += quiet as u64;
+            if quiet * ch < buf.len() {
+                self.quiet_start = 0;
+            } else {
+                self.quiet_start -= quiet;
+            }
+            buf.drain(..quiet * ch);
+        }
+        if buf.is_empty() {
+            return;
+        }
+        let frames = buf.len() / ch;
+        if let Some(m) = &mut self.mix {
+            for (k, f) in buf.chunks_exact_mut(ch).enumerate() {
+                let at = m.pos + k;
+                let (out, up) = m.shape.levels(at as f64 / fmt.rate as f64);
+                let end = m.tail.get(at * ch..(at + 1) * ch);
+                for (c, x) in f.iter_mut().enumerate() {
+                    *x = match end {
+                        Some(e) => blend::soft_limit(*x * up + e[c] * out * m.level),
+                        None => *x * up,
+                    };
+                }
+            }
+            m.pos += frames;
+            if m.pos as f64 >= m.shape.done() * fmt.rate as f64 {
+                self.mix = None;
+            }
+        }
+        let start = self.frame;
+        self.frame += frames as u64;
+        // Seconds of the end to hold back, once they're near.
+        let hold = ((blend::longest(self.fade_secs()) + blend::MAX_QUIET_END) * fmt.rate as f64) as u64;
+        let near = self.sort != Sort::Alone && ch == 2 && self.total.is_some_and(|t| self.frame + hold > t) && self.blending();
+        if !near {
+            let held = std::mem::take(&mut self.held);
+            self.push(self.seq, start - (held.len() / ch) as u64, fmt, self.gain, held);
+            self.push(self.seq, start, fmt, self.gain, buf);
+            return;
+        }
+        self.held.extend_from_slice(&buf);
+        // Longer than the file said: let the oldest go.
+        let have = self.held.len() / ch;
+        let extra = have.saturating_sub(hold as usize);
+        if extra > fmt.rate as usize / 2 {
+            let old: Vec<f32> = self.held.drain(..extra * ch).collect();
+            self.push(self.seq, self.frame - have as u64, fmt, self.gain, old);
+        }
+    }
+
+    /// The file has ended: send all but the part that may be blended.
+    fn end_song(&mut self) {
+        if let Some(mut c) = self.conv.take() {
+            let rest = c.finish();
+            self.take(rest);
+        }
+        self.decoder = None;
+        self.mix = None;
+        self.pending_advance = true;
+        let (Some(fmt), false) = (self.stream, self.held.is_empty()) else { return };
+        let ch = fmt.channels.max(1) as usize;
+        let mut samples = std::mem::take(&mut self.held);
+        let start = self.frame - (samples.len() / ch) as u64;
+        let audible = blend::audible_end(&samples, ch, fmt.rate);
+        let before = audible.saturating_sub((blend::longest(self.fade_secs()) * fmt.rate as f64) as usize);
+        let end = samples.split_off(before * ch);
+        self.push(self.seq, start, fmt, self.gain, samples);
+        self.tail = Some(Tail {
+            seq: self.seq,
+            path: self.path.clone(),
+            sort: self.sort,
+            fmt,
+            gain: self.gain,
+            len: self.frame as f64 / fmt.rate as f64,
+            start: start + before as u64,
+            samples: end,
+            audible: audible - before,
+            pidx: 0,
+        });
+    }
+
+    /// Send the held end of the last song as it is.
+    fn play_out_tail(&mut self) {
+        if let Some(t) = self.tail.take() {
+            self.push(t.seq, t.start, t.fmt, t.gain, t.samples);
+        }
+    }
+
+    /// The stream format for a song: its own, or while blending, one that
+    /// lets it run on from the song before (never fewer samples a second
+    /// than the file has).
+    fn stream_format(&self, src: Format, sort: Sort) -> Format {
+        if !self.blending() || src.channels > 2 || sort == Sort::Alone {
+            return src;
+        }
+        match self.stream {
+            Some(s) if s.channels == 2 && (s.rate >= src.rate || sort == Sort::Voice) => s,
+            // A DJ line first: the rate most music has.
+            _ if sort == Sort::Voice => Format { rate: src.rate.max(44_100), channels: 2, bits: src.bits },
+            _ => Format { channels: 2, ..src },
+        }
+    }
+
+    /// Run the last song's held end into the one just opened.
+    fn blend_in(&mut self) {
+        let Some(mut t) = self.tail.take() else { return };
+        let Some(fmt) = self.stream else { return };
+        let rate = t.fmt.rate as f64;
+        let to_len = self.total.map_or(0.0, |n| n as f64 / fmt.rate as f64);
+        let shape = if self.blending() && !(t.sort == self.sort && blend::album_neighbours(&t.path, &self.path)) {
+            let secs = self.fade_secs().min(t.audible as f64 / rate);
+            blend::shape(t.sort, self.sort, secs, t.len, to_len)
+        } else {
+            None
+        };
+        let Some(shape) = shape else {
+            self.push(t.seq, t.start, t.fmt, t.gain, t.samples);
+            return;
+        };
+        let over = ((shape.over() * rate) as usize).min(t.audible);
+        t.samples.truncate(t.audible * 2);
+        let mut end = t.samples.split_off((t.audible - over) * 2);
+        self.push(t.seq, t.start, t.fmt, t.gain, std::mem::take(&mut t.samples));
+        t.start += (t.audible - over) as u64;
+        t.audible = over;
+        if t.fmt != fmt {
+            // The output has to restart for a higher sample rate: fade out,
+            // so the short pause isn't a cut.
+            if t.sort == Sort::Song {
+                for (k, f) in end.chunks_exact_mut(2).enumerate() {
+                    let g = Shape::Cross { over: 1.0 }.levels(k as f64 / over as f64).0;
+                    f.iter_mut().for_each(|x| *x *= g);
+                }
+            }
+            self.push(t.seq, t.start, t.fmt, t.gain, end);
+            return;
+        }
+        t.samples = end.clone();
+        t.pidx = self.sh.pipe.next_pidx();
+        self.mix = Some(Mix { shape, tail: end, level: t.gain / self.gain.max(1e-4), pos: 0 });
+        if self.sort == Sort::Song {
+            self.quiet_start = (blend::MAX_QUIET_START * rate) as usize;
+        }
+        self.mixed.push_back(t);
+        if self.mixed.len() > 4 {
+            self.mixed.pop_front();
         }
     }
 
@@ -566,10 +865,18 @@ impl Engine {
                         (s.replay_gain, s.untagged_gain_db)
                     };
                     self.gain = dsp::replay_gain(mode, &dec.replay_gain, untagged);
+                    self.path = item.path.clone();
+                    self.sort = item.mark.sort;
+                    let fmt = self.stream_format(dec.format, self.sort);
+                    let scale = |n: u64| (n as u128 * fmt.rate as u128 / dec.format.rate.max(1) as u128) as u64;
+                    self.stream = Some(fmt);
+                    self.conv = Converter::new(dec.format, fmt);
+                    self.total = dec.total_frames.map(scale);
+                    let frame = scale(frame);
                     let mut core = self.sh.core();
                     core.tracks.insert(
                         self.seq,
-                        TrackInfo { item_id: item.id, path: item.path.clone(), duration_ms: dec.duration_ms(), format: dec.format, codec: dec.codec.clone() },
+                        TrackInfo { item_id: item.id, path: item.path.clone(), duration_ms: dec.duration_ms(), format: dec.format, rate: fmt.rate, codec: dec.codec.clone() },
                     );
                     // Forget tracks long gone.
                     let keep_from = self.seq.saturating_sub(8);
@@ -578,6 +885,7 @@ impl Engine {
                     drop(core);
                     self.frame = frame;
                     self.decoder = Some(dec);
+                    self.blend_in();
                     self.sh.notify_change();
                     return;
                 }
@@ -593,6 +901,7 @@ impl Engine {
                         None => {
                             self.decoder = None;
                             self.sh.core().decode_seq = None;
+                            self.tail = None;
                             self.set_state(PlayState::Stopped);
                             return;
                         }
@@ -614,7 +923,7 @@ impl Engine {
         let seq = seq?;
         let core = self.sh.core();
         let info = core.tracks.get(&seq)?;
-        Some((seq, info.item_id, frame * 1000 / info.format.rate.max(1) as u64))
+        Some((seq, info.item_id, frame * 1000 / info.rate.max(1) as u64))
     }
 
     /// If decoding has run ahead into the next song, drop that and point the
@@ -634,6 +943,17 @@ impl Engine {
                 drop(core);
                 self.decoder = None;
                 self.pending_advance = true;
+                self.drop_blend();
+                // Its end was already mixed into the song now dropped: hold
+                // it again, for whatever comes next instead.
+                if let Some(mut t) = self.mixed.iter().rfind(|t| t.seq == seq).cloned() {
+                    let gone = (end.saturating_sub(t.pidx) as usize).min(t.audible);
+                    t.samples.drain(..gone * 2);
+                    t.start += gone as u64;
+                    t.audible -= gone;
+                    self.stream = Some(t.fmt);
+                    self.tail = Some(t);
+                }
             }
         }
     }
@@ -642,6 +962,8 @@ impl Engine {
     fn start_current(&mut self, ms: u64) {
         self.sh.pipe.flush();
         self.pending_advance = false;
+        self.drop_blend();
+        self.stream = None;
         self.sh.core().error = None;
         let cur = self.sh.core().queue.current().cloned();
         self.bump_queue();
@@ -780,6 +1102,7 @@ impl Engine {
                 self.sh.core().queue.clear();
                 self.sh.pipe.flush();
                 self.decoder = None;
+                self.drop_blend();
                 self.pending_advance = false;
                 self.sh.core().decode_seq = None;
                 self.set_state(PlayState::Stopped);
@@ -808,6 +1131,7 @@ impl Engine {
                 self.queue_to_heard();
                 self.sh.pipe.flush();
                 self.decoder = None;
+                self.drop_blend();
                 self.pending_advance = false;
                 self.sh.core().decode_seq = None;
                 self.set_state(PlayState::Stopped);
@@ -1429,5 +1753,158 @@ mod tests {
             assert_ne!(next, seq);
             seq = next;
         }
+    }
+
+    /// A song at one steady level, `quiet` seconds of silence after it.
+    fn steady(path: &std::path::Path, rate: u32, secs: f64, quiet: f64, level: f32) {
+        let n = (secs * rate as f64) as usize * 2;
+        let mut s = vec![(level * 32768.0) as i32; n];
+        s.resize(n + (quiet * rate as f64) as usize * 2, 0);
+        write_wav(path, rate, 2, 16, &s);
+    }
+
+    fn fading(secs: f32) -> PlayerSettings {
+        PlayerSettings { volume: 1.0, crossfade: Crossfade::All, crossfade_secs: secs, ..Default::default() }
+    }
+
+    /// Play `entries` to the end as fast as possible; what the device got.
+    fn record(settings: PlayerSettings, dj: bool, entries: Vec<Entry>) -> crate::output::null::Recording {
+        let last = entries.last().unwrap().path.display().to_string();
+        let (null, rec) = Null::recorder();
+        let p = Player::with_backend(settings, Box::new(null));
+        p.set_dj(dj);
+        // Marks set by the test, not worked out from the path.
+        p.send(Cmd::Enqueue { entries, place: Place::Now });
+        wait_for(&p, |s| s.state == PlayState::Playing || s.path.as_deref() == Some(last.as_str()));
+        wait_for(&p, |s| s.state == PlayState::Stopped && s.path.as_deref() == Some(last.as_str()));
+        let r = rec.lock().unwrap().clone();
+        r
+    }
+
+    fn biggest_step(samples: &[f32]) -> f32 {
+        samples.chunks_exact(2).map(|f| f[0]).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn songs_crossfade_and_the_silence_between_them_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("03 a.wav"), dir.path().join("08 b.wav"));
+        steady(&a, 44_100, 12.0, 3.0, 0.5);
+        steady(&b, 44_100, 12.0, 0.0, 0.25);
+        let r = record(fading(2.0), false, vec![Entry::from(a.clone()), Entry::from(b.clone())]);
+        assert_eq!(r.opens.len(), 1);
+        let secs = r.samples.len() as f64 / 2.0 / 44_100.0;
+        assert!((secs - 22.0).abs() < 0.06, "12 + 12 - 2 seconds, without the silence: {secs}");
+        assert!(biggest_step(&r.samples) < 0.001, "no clicks: {}", biggest_step(&r.samples));
+        // Off, or for the DJ only with no DJ on: back to back, untouched.
+        for s in [PlayerSettings { crossfade: Crossfade::Off, ..fading(2.0) }, PlayerSettings { crossfade: Crossfade::Dj, ..fading(2.0) }] {
+            let r = record(s, false, vec![Entry::from(a.clone()), Entry::from(b.clone())]);
+            assert_eq!(r.samples.len(), 27 * 44_100 * 2);
+        }
+        // The DJ's show blends by default.
+        let r = record(PlayerSettings { crossfade: Crossfade::Dj, ..fading(2.0) }, true, vec![Entry::from(a), Entry::from(b)]);
+        assert!(r.samples.len() < 23 * 44_100 * 2);
+    }
+
+    #[test]
+    fn album_tracks_in_order_are_never_blended() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut want = Vec::new();
+        let mut entries = Vec::new();
+        for i in 0..2 {
+            let p = dir.path().join(format!("0{} - x.wav", i + 1));
+            let s = ramp(44_100 * 9 + 777, 2, 16, i);
+            write_wav(&p, 44_100, 2, 16, &s);
+            want.extend(s);
+            entries.push(Entry::from(p));
+        }
+        let r = record(fading(4.0), true, entries);
+        let got: Vec<i32> = r.samples.iter().map(|&x| crate::decode::to_int(x, 16) >> 16).collect();
+        assert!(got == want, "bit for bit, gapless");
+    }
+
+    #[test]
+    fn different_rates_blend_without_losing_quality() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n);
+        steady(&p("1 a.wav"), 48_000, 10.0, 0.0, 0.5);
+        steady(&p("5 b.wav"), 44_100, 10.0, 0.0, 0.25);
+        steady(&p("9 c.wav"), 96_000, 10.0, 0.0, 0.25);
+        let r = record(fading(2.0), false, vec![Entry::from(p("1 a.wav")), Entry::from(p("5 b.wav"))]);
+        // The 44.1 kHz song joins the 48 kHz stream.
+        assert_eq!(r.opens.iter().map(|o| o.rate).collect::<Vec<_>>(), [48_000]);
+        assert!((r.samples.len() as f64 / 96_000.0 - 18.0).abs() < 0.06);
+        // (The made-up song's hard stop at the very end aside.)
+        assert!(biggest_step(&r.samples[..r.samples.len() - 200]) < 0.001);
+        // A hi-res song isn't squeezed into it: fade out, then its own rate.
+        let r = record(fading(2.0), false, vec![Entry::from(p("1 a.wav")), Entry::from(p("9 c.wav"))]);
+        assert_eq!(r.opens.iter().map(|o| o.rate).collect::<Vec<_>>(), [48_000, 96_000]);
+        assert_eq!(r.samples.len(), (480_000 + 960_000) * 2);
+        assert!(r.samples[479_999 * 2].abs() < 0.001);
+    }
+
+    #[test]
+    fn the_dj_talks_over_the_end_and_the_next_song_lifts_under() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n);
+        steady(&p("a.wav"), 44_100, 20.0, 0.0, 0.5);
+        // The DJ's line: mono, at the voice's own rate.
+        write_wav(&p("line.wav"), 24_000, 1, 16, &vec![3277; 24_000 * 8]);
+        steady(&p("b.wav"), 44_100, 20.0, 0.0, 0.5);
+        let voice = Entry { mark: Mark { sort: Sort::Voice, ..Mark::default() }, ..Entry::from(p("line.wav")) };
+        let r = record(fading(6.0), true, vec![Entry::from(p("a.wav")), voice, Entry::from(p("b.wav"))]);
+        assert_eq!(r.opens.len(), 1);
+        let secs = r.samples.len() as f64 / 88_200.0;
+        assert!((secs - 40.0).abs() < 0.1, "20 + 8 + 20, overlapping by 6 and 2: {secs}");
+        let at = |t: f64| r.samples[(t * 44_100.0) as usize * 2];
+        assert!((at(13.0) - 0.5).abs() < 0.01);
+        assert!(at(16.0) < 0.22, "the song ducks under the voice: {}", at(16.0));
+        assert!((at(20.0) - 0.1).abs() < 0.01, "then the voice alone");
+        assert!(at(21.9) > 0.2 && at(21.9) < 0.3, "the next song under the last words: {}", at(21.9));
+        assert!((at(24.5) - 0.5).abs() < 0.01, "then at full level");
+    }
+
+    #[test]
+    fn changing_the_queue_mid_blend_keeps_the_end_of_the_song() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n);
+        steady(&p("a.wav"), 44_100, 7.0, 0.0, 0.5);
+        steady(&p("1 b.wav"), 44_100, 7.0, 0.0, 0.25);
+        steady(&p("7 c.wav"), 44_100, 7.0, 0.0, 0.25);
+        std::fs::create_dir(p("z")).unwrap();
+        std::fs::rename(p("a.wav"), p("z/a.wav")).unwrap();
+        let (null, rec) = Null::realtime_recorder();
+        let pl = Player::with_backend(fading(2.0), Box::new(null));
+        pl.send(Cmd::PlayQueue { paths: vec![p("z/a.wav"), p("1 b.wav")], start: 0 });
+        // The blend into b is decoded long before it's heard; a song added
+        // and one moved up in the meantime must not cut a short.
+        wait_for(&pl, |s| s.state == PlayState::Playing && s.position_ms > 1_000);
+        pl.send(Cmd::PlayNext(vec![p("7 c.wav")]));
+        wait_for(&pl, |s| s.position_ms > 4_200);
+        pl.send(Cmd::Append(vec![p("7 c.wav")]));
+        let c = p("7 c.wav").display().to_string();
+        let s = wait_for(&pl, |s| s.path.as_deref() == Some(c.as_str()) && s.position_ms > 2_500);
+        assert!(s.position_ms < 3_500);
+        pl.send(Cmd::Stop);
+        let r = rec.lock().unwrap();
+        let at = |t: f64| r.samples[(t * 44_100.0) as usize * 2];
+        assert!((at(4.8) - 0.5).abs() < 0.01, "a plays to where the blend starts");
+        assert!((at(7.2) - 0.25).abs() < 0.01, "then c is on its own: {}", at(7.2));
+        assert!(biggest_step(&r.samples[..(7.0 * 88_200.0) as usize]) < 0.01, "{}", biggest_step(&r.samples[..(7.0 * 88_200.0) as usize]));
+    }
+
+    #[test]
+    fn the_sleep_timer_lets_a_song_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("1 a.wav"), dir.path().join("8 b.wav"));
+        steady(&a, 44_100, 10.0, 0.0, 0.5);
+        steady(&b, 44_100, 10.0, 0.0, 0.25);
+        let (null, rec) = Null::recorder();
+        let p = Player::with_backend(fading(3.0), Box::new(null));
+        p.set_to_the_end(true);
+        p.send(Cmd::PlayQueue { paths: vec![a, b.clone()], start: 0 });
+        let b = b.display().to_string();
+        wait_for(&p, |s| s.state == PlayState::Stopped && s.path.as_deref() == Some(b.as_str()));
+        assert_eq!(rec.lock().unwrap().samples.len(), 20 * 88_200);
     }
 }

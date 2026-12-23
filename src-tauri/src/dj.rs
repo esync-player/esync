@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -223,6 +223,32 @@ pub async fn dj_show(app: AppHandle, st: State<'_, PlayerState>, minutes: Option
     let minutes = minutes.unwrap_or(cfg.show_minutes);
     refresh_news(&app, &p);
     Ok(dj::show(&p, &ShowOptions { minutes, seed: seed_value.unwrap_or_else(seed), history: load_history(&app), news: crate::news::load_news(&app), sounds: crate::sound::load_sounds(&app), ipod: false, sign: cfg.sign() }))
+}
+
+/// A show made to a request in plain words ("calm rainy night", "upbeat 80s,
+/// 45 minutes"). The word list works everywhere; a request it can't place
+/// goes to the DJ's writer, on this computer, when that's set up.
+#[tauri::command]
+pub async fn dj_ask(app: AppHandle, text: String) -> CmdResult<dj::Show> {
+    tauri::async_runtime::spawn_blocking(move || ask(&app, &text)).await.map_err(err)?
+}
+
+pub(crate) fn ask(app: &AppHandle, text: &str) -> CmdResult<dj::Show> {
+    use rbsync_core::dj_ask;
+    let inp = inputs(app, &app.state::<PlayerState>())?;
+    let p = inp.profile();
+    let cfg = load_dj_settings(app);
+    let mut ask = dj_ask::parse(text, &p);
+    if ask.is_empty() && !ask.missed.is_empty() && crate::voice::writer_ready(app) {
+        match crate::voice::chat_as(app, dj_ask::MODEL_SYSTEM, &dj_ask::model_prompt(&ask), 0.2) {
+            Ok(reply) => {
+                dj_ask::apply_model(&mut ask, &reply);
+            }
+            Err(e) => eprintln!("DJ request: {e}"),
+        }
+    }
+    let opts = ShowOptions { minutes: cfg.show_minutes, seed: seed(), history: load_history(app), news: Default::default(), sounds: crate::sound::load_sounds(app), ipod: false, sign: None };
+    dj_ask::show(&p, &opts, &ask)
 }
 
 /// Start fetching news for this library's artists, if it's due.

@@ -22,6 +22,9 @@
 //! on every track, two artists who worked together, one artist across the
 //! years, a sound from one moment, or one song title in different hands.
 //!
+//! Songs in a set are put next to ones they flow into: close in energy, tempo
+//! and key. [`crate::dj_ask`] builds shows from a request in plain words.
+//!
 //! Skips count. A song skipped 3 times since you last played it through is
 //! benched and never picked until you play it yourself; a song skipped in the
 //! last two weeks rests; every skip in the last year halves its chances.
@@ -180,6 +183,9 @@ pub struct Show {
     /// What the DJ says to open the show.
     pub opener: String,
     pub duration_ms: u64,
+    /// Something to tell the listener about a show they asked for.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 // ---------------------------------------------------------------- memory
@@ -473,12 +479,12 @@ impl<'a> Profile<'a> {
     }
 
     /// Played in the last `days` days.
-    fn played_within(&self, i: usize, days: i64) -> bool {
+    pub(crate) fn played_within(&self, i: usize, days: i64) -> bool {
         self.songs[i].last_played.is_some_and(|t| self.now - t < days * DAY)
     }
 
     /// How good a song is by your own standards, before randomness.
-    fn quality(&self, i: usize) -> f64 {
+    pub(crate) fn quality(&self, i: usize) -> f64 {
         let s = &self.songs[i];
         let stars = match s.rating {
             5 => 6.0,
@@ -491,7 +497,7 @@ impl<'a> Profile<'a> {
         w * 0.5f64.powi(s.skips.recent.min(10) as i32)
     }
 
-    fn artist_of(&self, i: usize) -> String {
+    pub(crate) fn artist_of(&self, i: usize) -> String {
         artist_key(self.songs[i].track)
     }
 
@@ -524,7 +530,7 @@ impl<'a> Profile<'a> {
         out.join(" · ")
     }
 
-    fn pick(&self, i: usize, lead: &str) -> Pick {
+    pub(crate) fn pick(&self, i: usize, lead: &str) -> Pick {
         let facts = self.facts(i);
         Pick { rel: self.songs[i].track.rel.clone(), why: if lead.is_empty() { facts } else { format!("{lead} · {facts}") } }
     }
@@ -565,7 +571,7 @@ impl<'a> Profile<'a> {
         (s.plays as f64 + stars + if s.liked { 4.0 } else { 0.0 }) * 0.5f64.powi(s.skips.recent.min(10) as i32)
     }
 
-    fn forgotten(&self, i: usize) -> bool {
+    pub(crate) fn forgotten(&self, i: usize) -> bool {
         let s = &self.songs[i];
         let loved = s.rating >= 4 || s.liked || (s.plays >= self.plays_p90 && s.rating != 1 && s.rating != 2);
         loved && s.last_played.is_some_and(|t| self.now - t > 120 * DAY)
@@ -889,6 +895,8 @@ pub struct Sound {
     pub onset_rate: f32,
     pub brightness: f32,
     pub mode: f32,
+    /// The key's tonic, 0 = C.
+    pub key: u8,
     pub build_db: f32,
 }
 
@@ -957,22 +965,22 @@ pub struct ShowOptions {
     pub sign: Option<Sign>,
 }
 
-struct Builder<'p, 'a> {
+pub(crate) struct Builder<'p, 'a> {
     p: &'p Profile<'a>,
     rng: Rng,
-    used: HashSet<usize>,
+    pub(crate) used: HashSet<usize>,
     /// Artists of the last few songs, to keep them from coming back too soon.
     recent_artists: Vec<String>,
     /// Themes already used ("year:1997"), so none repeats in a show.
     themes: HashSet<String>,
     memory: Memory,
     news: &'p crate::dj_news::NewsCache,
-    mood: Vec<Option<(f64, f64)>>,
+    pub(crate) mood: Vec<Option<(f64, f64)>>,
     sounds: &'p HashMap<String, Sound>,
     sign: Option<Sign>,
 }
 
-const WORDS: [&str; 7] = ["zero", "one", "two", "three", "four", "five", "six"];
+pub(crate) const WORDS: [&str; 7] = ["zero", "one", "two", "three", "four", "five", "six"];
 
 fn rediscover_lead(a: &ArtistInfo) -> String {
     match a.plays {
@@ -984,7 +992,7 @@ fn rediscover_lead(a: &ArtistInfo) -> String {
 
 /// Fill `{name}` slots. A number word at the start of a sentence is capitalized,
 /// and a title ending in "." doesn't get a second one.
-fn fill(template: &str, vars: &[(&str, &str)]) -> String {
+pub(crate) fn fill(template: &str, vars: &[(&str, &str)]) -> String {
     let mut out = String::new();
     let mut rest = template;
     while let Some(open) = rest.find('{') {
@@ -1003,7 +1011,48 @@ fn fill(template: &str, vars: &[(&str, &str)]) -> String {
     out
 }
 
-impl Builder<'_, '_> {
+impl<'p, 'a> Builder<'p, 'a> {
+    pub(crate) fn new(p: &'p Profile<'a>, opts: &'p ShowOptions) -> Self {
+        Builder {
+            p,
+            rng: Rng::new(opts.seed),
+            used: HashSet::new(),
+            recent_artists: Vec::new(),
+            themes: HashSet::new(),
+            memory: Memory::new(&opts.history, p),
+            news: &opts.news,
+            mood: mood_map(p, &opts.sounds),
+            sounds: &opts.sounds,
+            sign: opts.sign,
+        }
+    }
+
+    /// Put a set's songs in an order that flows: each next to one close in
+    /// energy, tempo and key, carrying on from `last`. `toward` (energy,
+    /// brightness) sorts them along a journey instead. Songs not listened
+    /// to keep their order.
+    pub(crate) fn flow(&self, last: Option<usize>, mut v: Vec<usize>, toward: Option<(f64, f64)>) -> Vec<usize> {
+        if v.iter().any(|&i| self.mood[i].is_none()) {
+            return spread_artists(self.p, v);
+        }
+        if let Some((e, b)) = toward {
+            let along = |i: &usize| self.mood[*i].map_or(0.0, |(v, a)| a * e + v * b);
+            v.sort_by(|x, y| along(x).total_cmp(&along(y)));
+            return v;
+        }
+        let of = |i: usize| (self.sounds.get(&self.p.songs[i].track.rel.to_lowercase()), self.mood[i]);
+        let mut out: Vec<usize> = Vec::with_capacity(v.len());
+        while !v.is_empty() {
+            let prev = out.last().copied().or(last);
+            let at = prev.map_or(0, |a| {
+                let cost = |i: usize| crate::dj_ask::jump(of(a), of(i)) + if self.p.artist_of(a) == self.p.artist_of(i) { 5.0 } else { 0.0 };
+                (0..v.len()).min_by(|&x, &y| cost(v[x]).total_cmp(&cost(v[y]))).unwrap_or(0)
+            });
+            out.push(v.remove(at));
+        }
+        out
+    }
+
     /// The library's key for an artist named elsewhere ("The Cure" or "Cure").
     fn lib_key(&self, name: &str) -> Option<String> {
         let f = fold(name.trim());
@@ -1019,7 +1068,7 @@ impl Builder<'_, '_> {
     }
 
     /// Played by a show too recently to come back yet.
-    fn resting(&self, i: usize) -> bool {
+    pub(crate) fn resting(&self, i: usize) -> bool {
         let s = &self.p.songs[i];
         self.memory.song_at.get(&s.track.rel.to_lowercase()).is_some_and(|&t| self.p.now - t < song_rest_days(s) * DAY)
     }
@@ -1030,7 +1079,7 @@ impl Builder<'_, '_> {
     }
 
     /// Artists heard in the last few days come up less.
-    fn lately(&self, i: usize, w: f64) -> f64 {
+    pub(crate) fn lately(&self, i: usize, w: f64) -> f64 {
         if self.memory.artists_lately.contains(&self.p.artist_of(i)) {
             w * 0.35
         } else {
@@ -1734,7 +1783,7 @@ impl Builder<'_, '_> {
         let picks = if matches!(kind, Kind::AlbumRun | Kind::Year | Kind::Arc | Kind::Collab | Kind::Scene | Kind::SameSong | Kind::NewAlbum | Kind::JustOut | Kind::InTheNews | Kind::Hopeful | Kind::Calm | Kind::Feelings | Kind::FeelGood | Kind::DarkIntense | Kind::SignMood | Kind::Roots | Kind::FamilyTree | Kind::Anniversary) {
             picks
         } else {
-            spread_artists(p, picks)
+            self.flow(None, spread_artists(p, picks), None)
         };
         self.themes.insert(theme.clone());
         for &i in &picks {
@@ -1774,7 +1823,7 @@ fn squeeze(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn cap(s: &str) -> String {
+pub(crate) fn cap(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
@@ -1989,8 +2038,7 @@ fn opener(p: &Profile, rng: &mut Rng) -> String {
 /// sign, and the songs to have been listened to or birthdays; empty otherwise.
 pub fn sign_daily(p: &Profile, opts: &ShowOptions, n: usize) -> Vec<Pick> {
     let Some(sign) = opts.sign else { return Vec::new() };
-    let memory = Memory::new(&opts.history, p);
-    let mut b = Builder { p, rng: Rng::new(opts.seed), used: HashSet::new(), recent_artists: Vec::new(), themes: HashSet::new(), memory, news: &opts.news, mood: mood_map(p, &opts.sounds), sounds: &opts.sounds, sign: opts.sign };
+    let mut b = Builder::new(p, opts);
     let born: HashSet<&String> = opts.news.born.iter().filter(|(_, d)| d.is_some_and(|md| sign.contains(md))).map(|(k, _)| k).collect();
     let minor_only = sign.mood().minor_only;
     let cand: Vec<(usize, f64)> = (0..p.songs.len())
@@ -2014,8 +2062,7 @@ pub fn sign_daily(p: &Profile, opts: &ShowOptions, n: usize) -> Vec<Pick> {
 
 /// Build a show: themed sets until it's about `minutes` long.
 pub fn show(p: &Profile, opts: &ShowOptions) -> Show {
-    let memory = Memory::new(&opts.history, p);
-    let mut b = Builder { p, rng: Rng::new(opts.seed), used: HashSet::new(), recent_artists: Vec::new(), themes: HashSet::new(), memory, news: &opts.news, mood: mood_map(p, &opts.sounds), sounds: &opts.sounds, sign: opts.sign };
+    let mut b = Builder::new(p, opts);
     let opener = opener(p, &mut b.rng);
     let target = opts.minutes.max(10) as u64 * 60_000;
     let mut sets: Vec<DjSet> = Vec::new();
@@ -2083,7 +2130,7 @@ pub fn show(p: &Profile, opts: &ShowOptions) -> Show {
             None => misses += 1,
         }
     }
-    Show { seed: opts.seed, sets, opener, duration_ms: total }
+    Show { seed: opts.seed, sets, opener, duration_ms: total, note: String::new() }
 }
 
 // ---------------------------------------------------------------- skips from the iPod
@@ -2442,7 +2489,7 @@ mod tests {
             let bright = a % 2 == 0;
             sounds.insert(
                 t.rel.to_lowercase(),
-                Sound { loudness_db: -30.0 + 3.0 * s as f32, onset_rate: 1.0 + s as f32 * 0.5, tempo: if bright { 128.0 } else { 80.0 }, beat_strength: 0.5, brightness: if bright { 2500.0 } else { 900.0 }, mode: if bright { 0.4 } else { -0.4 } + (a as f32) * 0.01, build_db: if s == 7 { 8.0 } else { 0.0 }, dynamics_db: 10.0 },
+                Sound { key: 0, loudness_db: -30.0 + 3.0 * s as f32, onset_rate: 1.0 + s as f32 * 0.5, tempo: if bright { 128.0 } else { 80.0 }, beat_strength: 0.5, brightness: if bright { 2500.0 } else { 900.0 }, mode: if bright { 0.4 } else { -0.4 } + (a as f32) * 0.01, build_db: if s == 7 { 8.0 } else { 0.0 }, dynamics_db: 10.0 },
             );
         }
         let mood = mood_map(&p, &sounds);

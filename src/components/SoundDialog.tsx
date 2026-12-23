@@ -1,6 +1,7 @@
 import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Slider, Stack, Switch, TextField, Typography } from "@mui/material";
 import { usePlayer } from "../player/PlayerContext";
 import { EqSettings } from "../api";
+import CrossfadeSetting from "./CrossfadeSetting";
 
 const BANDS = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
 
@@ -76,6 +77,8 @@ export default function SoundDialog({ open, onClose }: { open: boolean; onClose:
               disabled={s.replay_gain === "off"} inputProps={{ step: 0.5, min: -15, max: 15 }}
               onChange={(e) => player.updateSettings({ untagged_gain_db: Number(e.target.value) || 0 })} />
           </Stack>
+
+          <CrossfadeSetting />
         </Stack>
       </DialogContent>
       <DialogActions>

@@ -14,6 +14,7 @@ import { api, DjHeldBack, DjPick, DjSettings, DjShow, DjStation, formatTime, Tra
 import DjVoiceCard from "../components/DjVoiceCard";
 import DjNewsCard from "../components/DjNewsCard";
 import DjMoodCard from "../components/DjMoodCard";
+import CrossfadeSetting from "../components/CrossfadeSetting";
 import { usePlayer } from "../player/PlayerContext";
 import type { Notify } from "../App";
 
@@ -24,6 +25,9 @@ let lastPcMade: number | null = null;
 let lastStations: DjStation[] | null = null;
 
 const LENGTHS = [30, 60, 90, 120, 180];
+
+// Things to ask for, to show what works.
+const IDEAS = ["Calm rainy night", "Start mellow and build up", "Favorites I haven't heard in ages", "Upbeat road trip, 2 hours"];
 
 function SongRow({ pick, track, playing, onPlay, onBan }: {
   pick: DjPick; track: Track | undefined; playing: boolean; onPlay: () => void; onBan: () => void;
@@ -57,16 +61,18 @@ export default function DjPage({ notify }: { notify: Notify }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [heldOpen, setHeldOpen] = useState(false);
+  const [wish, setWish] = useState("");
   const voiceRef = useRef<VoiceStatus | null>(null);
   const settingsRef = useRef<DjSettings | null>(null);
   settingsRef.current = settings;
 
   const playingRel = status?.rel ?? null;
 
-  const newShow = useCallback(async (minutes?: number) => {
-    setBusy("show");
+  /** A fresh show, or one made to a request (which then starts playing). */
+  const newShow = useCallback(async (minutes?: number, request?: string) => {
+    setBusy(request ? "ask" : "show");
     try {
-      let s = await api.djShow(minutes);
+      let s = request ? await api.djAsk(request) : await api.djShow(minutes);
       lastShow = s;
       lastPcMade = null;
       setPcMade(null);
@@ -80,6 +86,10 @@ export default function DjPage({ notify }: { notify: Notify }) {
         } catch (e) {
           notify(`The DJ kept its own intros: ${e}`, "warning");
         }
+      }
+      if (request) {
+        setBusy("starting");
+        await api.djPlayShow(s);
       }
     } catch (e) {
       notify(String(e), "error");
@@ -183,6 +193,21 @@ export default function DjPage({ notify }: { notify: Notify }) {
         </Typography>
       </Box>
 
+      {/* Ask for something */}
+      <Box component="form" sx={{ bgcolor: "background.paper", borderRadius: 4, p: isPhone ? 2 : 3 }}
+        onSubmit={(e) => { e.preventDefault(); if (wish.trim() && !busy) newShow(undefined, wish.trim()); }}>
+        <Typography variant="h6" sx={{ fontWeight: 700, mb: 1.5 }}>Ask the DJ</Typography>
+        <Stack direction="row" spacing={1}>
+          <TextField fullWidth size="small" placeholder="What are you in the mood for?" value={wish} onChange={(e) => setWish(e.target.value)}
+            slotProps={{ htmlInput: { "aria-label": "Ask the DJ", maxLength: 300, enterKeyHint: "go" } }} />
+          <Button type="submit" variant="contained" disabled={!!busy || !wish.trim()} sx={{ flexShrink: 0 }}
+            startIcon={busy === "ask" ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}>Play</Button>
+        </Stack>
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mt: 1.5 }}>
+          {IDEAS.map((t) => <Chip key={t} size="small" variant="outlined" label={t} disabled={!!busy} onClick={() => { setWish(t); newShow(undefined, t); }} />)}
+        </Stack>
+      </Box>
+
       {/* The show */}
       <Box sx={{ bgcolor: "background.paper", borderRadius: 4, p: isPhone ? 2 : 3 }}>
         <Stack direction="row" alignItems="center" spacing={1.5} flexWrap="wrap" useFlexGap>
@@ -211,6 +236,7 @@ export default function DjPage({ notify }: { notify: Notify }) {
         {show && (
           <Typography sx={{ mt: 2, fontStyle: "italic" }} color="text.secondary">"{show.opener}"</Typography>
         )}
+        {show?.note && <Typography variant="body2" sx={{ mt: 1 }}>{show.note}</Typography>}
         {currentSet && (
           <Alert severity="info" icon={false} sx={{ mt: 2, borderRadius: 3 }}>
             <b>On now: {currentSet.title}.</b> "{currentSet.intro}"
@@ -242,6 +268,11 @@ export default function DjPage({ notify }: { notify: Notify }) {
       {settings && <DjNewsCard settings={settings} onSettings={saveSettings} />}
 
       {settings && <DjMoodCard settings={settings} onSettings={saveSettings} />}
+
+      <Box sx={{ bgcolor: "background.paper", borderRadius: 4, p: isPhone ? 2 : 3 }}>
+        <Typography variant="h6" sx={{ fontWeight: 700, mb: 1.5 }}>Between songs</Typography>
+        <CrossfadeSetting />
+      </Box>
 
       {/* On the phone the DJ speaks with the phone's own voice. */}
       {settings && isPhone && (

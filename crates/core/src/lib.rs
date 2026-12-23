@@ -8,6 +8,7 @@ pub mod cd;
 pub mod ctdb;
 pub mod device;
 pub mod dj;
+pub mod dj_ask;
 pub mod dj_news;
 pub mod dj_voice;
 pub mod eject;

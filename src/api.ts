@@ -272,6 +272,8 @@ export interface DjShow {
   opener: string;
   sets: DjSet[];
   duration_ms: number;
+  /** About a show you asked for ("That's everything that fits: 40 minutes."). */
+  note?: string;
 }
 
 export interface DjHeldBack {
@@ -636,6 +638,9 @@ export interface PlayerSettings {
   exclusive: boolean;
   shuffle: boolean;
   repeat: Repeat;
+  /** When songs run into each other: never, in DJ shows, or always (albums in order stay gapless). */
+  crossfade: "off" | "dj" | "all";
+  crossfade_secs: number;
 }
 
 export interface OutputInfo {
@@ -867,6 +872,8 @@ export const api = {
   djShow: (minutes?: number) => invoke<DjShow>("dj_show", { minutes: minutes ?? null, seedValue: null }),
   djHeldBack: () => invoke<DjHeldBack[]>("dj_held_back"),
   djBan: (rels: string[], banned: boolean) => invoke<void>("dj_ban", { rels, banned }),
+  /** A show made to a request in plain words. */
+  djAsk: (text: string) => invoke<DjShow>("dj_ask", { text }),
   djWriteIntros: (show: DjShow) => invoke<DjShow>("dj_write_intros", { show }),
   djPlayShow: (show: DjShow) => invoke<void>("dj_play_show", { show }),
   /** Whether a DJ show is playing (shuffle and repeat are off until it ends). */

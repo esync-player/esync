@@ -344,7 +344,11 @@ pub fn play_search(app: &AppHandle, query: &str) -> CmdResult<()> {
         // "Play music": today's DJ show.
         return play(app, "show");
     }
-    let best = search(app, query).into_iter().next().ok_or_else(|| format!("Nothing in your library matches \"{query}\"."))?;
+    let Some(best) = search(app, query).into_iter().next() else {
+        // Not a name: "something mellow for the drive home" is for the DJ.
+        let show = crate::dj::ask(app, query).map_err(|_| format!("Nothing in your library matches \"{query}\"."))?;
+        return crate::voice::play_show(app, show);
+    };
     play(app, &best.id)
 }
 

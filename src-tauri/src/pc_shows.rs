@@ -207,6 +207,11 @@ pub fn next_show(app: &AppHandle) -> Option<PcShow> {
     local_shows(app).into_iter().find(|s| !done.contains(&s.show.seed) && now() - s.made <= MAX_AGE_SECS)
 }
 
+/// Whether `p` is one of the PC's recorded lines.
+pub fn is_clip(app: &AppHandle, p: &Path) -> bool {
+    local_dir(app).is_ok_and(|d| p.starts_with(d))
+}
+
 /// The PC's recording of a line, if the phone has it.
 pub fn clip_for(app: &AppHandle, text: &str) -> Option<PathBuf> {
     let p = local_dir(app).ok()?.join(clip_file(text));

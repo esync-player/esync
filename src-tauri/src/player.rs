@@ -5,6 +5,7 @@ use base64::Engine;
 use rbsync_core::art::{self, ArtOptions};
 use rbsync_core::library::{LibraryDb, RefreshReport, Track};
 use rbsync_player::engine::{Cmd, Entry, Mark, Place, QueueEntry, Saved};
+use rbsync_player::blend::Sort;
 use rbsync_player::queue::Repeat;
 use rbsync_player::{Player, PlayerSettings, Status};
 use serde::Serialize;
@@ -91,9 +92,10 @@ pub fn init(app: &AppHandle) -> PlayerState {
         .unwrap_or_default();
     let player = Player::new(settings);
     player.set_mark_check(mark_check(app.clone()));
-    restore_queue(app, &player);
     // A DJ show was playing when eSync last closed: still the DJ's.
     let dj = dj_mode_path(app).ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<DjMode>(&b).ok());
+    player.set_dj(dj.is_some());
+    restore_queue(app, &player);
     PlayerState {
         player,
         tracks: Mutex::new(Vec::new()),
@@ -121,9 +123,6 @@ fn marks_for(app: &AppHandle, paths: &[PathBuf]) -> Vec<Mark> {
     let root = PathBuf::from(load_settings(app).library_root);
     let rels: Vec<Option<String>> = paths.iter().map(|p| rel_of(&root, &p.display().to_string()).map(|r| r.to_lowercase())).collect();
     let wanted: std::collections::HashSet<&str> = rels.iter().flatten().map(String::as_str).collect();
-    if wanted.is_empty() {
-        return Vec::new();
-    }
     let filler: std::collections::HashSet<String> = {
         let tracks = st.tracks.lock().unwrap();
         let mut set = std::collections::HashSet::new();
@@ -141,8 +140,13 @@ fn marks_for(app: &AppHandle, paths: &[PathBuf]) -> Vec<Mark> {
     };
     let ratings = st.ratings.lock().unwrap();
     rels.iter()
-        .map(|r| {
-            let Some(r) = r else { return Mark::default() };
+        .zip(paths)
+        .map(|(r, p)| {
+            let Some(r) = r else {
+                // Outside the library: the DJ talking, or a podcast.
+                let sort = if crate::voice::is_clip(app, p) { Sort::Voice } else { Sort::Alone };
+                return Mark { sort, ..Mark::default() };
+            };
             let stars = ratings.get(r).copied().unwrap_or(0);
             Mark {
                 filler: filler.contains(r) && stars < 4,
@@ -151,6 +155,7 @@ fn marks_for(app: &AppHandle, paths: &[PathBuf]) -> Vec<Mark> {
                     2 => TWO_STAR_WEIGHT,
                     _ => 100,
                 },
+                sort: Sort::Song,
             }
         })
         .collect()
@@ -551,6 +556,7 @@ pub(crate) fn dj_mode_on(app: &AppHandle, st: &PlayerState) {
     if let (Ok(p), Ok(json)) = (dj_mode_path(app), serde_json::to_vec(&mode)) {
         let _ = std::fs::write(p, json);
     }
+    st.player.set_dj(true);
     set_play_mode(app, st, false, Repeat::Off);
     let _ = app.emit("dj-mode", true);
 }
@@ -562,6 +568,7 @@ pub(crate) fn dj_mode_off(app: &AppHandle, st: &PlayerState) {
     if let Ok(p) = dj_mode_path(app) {
         let _ = std::fs::remove_file(p);
     }
+    st.player.set_dj(false);
     set_play_mode(app, st, mode.shuffle, mode.repeat);
     let _ = app.emit("dj-mode", false);
 }
@@ -772,6 +779,8 @@ pub fn player_sleep(st: State<'_, PlayerState>, minutes: Option<u32>, end_of_son
     } else {
         minutes.filter(|m| *m > 0).map(|m| Sleep::At(std::time::Instant::now() + std::time::Duration::from_secs(m as u64 * 60)))
     };
+    // Waiting for the end of the song: it plays out in full, no crossfade.
+    st.player.set_to_the_end(matches!(next, Some(Sleep::EndOf(_))));
     *SLEEP.lock().unwrap() = next;
     sleep_view()
 }
@@ -798,6 +807,7 @@ pub fn start_sleep_timer(app: &AppHandle) {
         if due {
             *SLEEP.lock().unwrap() = None;
             st.player.send(Cmd::Pause);
+            st.player.set_to_the_end(false);
         }
     });
 }

@@ -353,16 +353,25 @@ fn writer_style(app: &AppHandle) -> String {
 }
 
 fn chat(app: &AppHandle, user: &str) -> CmdResult<String> {
+    chat_as(app, &writer_style(app), user, 0.9)
+}
+
+/// The DJ's writer is downloaded and turned on.
+pub(crate) fn writer_ready(app: &AppHandle) -> bool {
+    load_dj_settings(app).ai_intros && layout(app).is_ok_and(|l| l.llm_server().is_some() && l.llm_model(dv::LLM_MODEL.dest).is_file())
+}
+
+/// Ask the local model something, told to behave as `system` says.
+pub(crate) fn chat_as(app: &AppHandle, system: &str, user: &str, temperature: f64) -> CmdResult<String> {
     let vs = app.state::<VoiceState>();
     let _gpu = vs.gpu.lock().unwrap();
     ensure_server(app, &layout(app)?.llm_model(dv::LLM_MODEL.dest))?;
-    let system = writer_style(app);
     let body = serde_json::json!({
         "messages": [
             { "role": "system", "content": system },
             { "role": "user", "content": user },
         ],
-        "temperature": 0.9,
+        "temperature": temperature,
         "top_p": 0.95,
         "max_tokens": 100,
     });
@@ -497,6 +506,11 @@ pub(crate) fn speak_show_with(app: &AppHandle, show: &Show, go: &mut dyn FnMut()
     let opener = if go() { render(app, &l, &voice, &show.opener, "Welcome").ok() } else { None };
     let intros = show.sets.iter().map(|s| if go() { render(app, &l, &voice, &s.intro, &s.title).ok() } else { None }).collect();
     Some((opener, intros))
+}
+
+/// Whether a file is the DJ talking (a recorded line), not music.
+pub(crate) fn is_clip(app: &AppHandle, p: &Path) -> bool {
+    layout(app).is_ok_and(|l| p.starts_with(l.clips())) || crate::pc_shows::is_clip(app, p)
 }
 
 /// The DJ's voice is set up and turned on.

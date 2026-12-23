@@ -12,6 +12,7 @@
 //! rated 1 or 2 stars): they still play, but a shuffled order tends to put
 //! them late, so in a long queue they come up less often.
 
+use crate::blend::Sort;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
@@ -50,16 +51,18 @@ pub struct Mark {
     /// Shuffle weight in percent: 100 is a normal song, lower comes up less
     /// often (later in a shuffled order).
     pub weight: u8,
+    /// Song, DJ line or podcast: how it runs into its neighbours.
+    pub sort: Sort,
 }
 
 impl Default for Mark {
     fn default() -> Self {
-        Self { filler: false, weight: 100 }
+        Self { filler: false, weight: 100, sort: Sort::Song }
     }
 }
 
 impl Mark {
-    pub const FILLER: Mark = Mark { filler: true, weight: 100 };
+    pub const FILLER: Mark = Mark { filler: true, weight: 100, sort: Sort::Song };
 }
 
 /// Something to add to the queue: a file, where to start it, and how
@@ -756,7 +759,7 @@ mod tests {
             paths(n)
                 .into_iter()
                 .enumerate()
-                .map(|(i, path)| Entry { path, start_ms: 0, mark: Mark { filler: false, weight: if i < 10 { 25 } else { 100 } } })
+                .map(|(i, path)| Entry { path, start_ms: 0, mark: Mark { weight: if i < 10 { 25 } else { 100 }, ..Mark::default() } })
                 .collect()
         };
         let (mut low, mut normal) = (0usize, 0usize);

@@ -1281,6 +1281,7 @@ pub fn run() {
             dj::dj_save_settings,
             dj::dj_stations,
             dj::dj_show,
+            dj::dj_ask,
             news::dj_news,
             podcasts::podcasts_list,
             podcasts::podcast_play,
