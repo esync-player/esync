@@ -684,7 +684,7 @@ fn base_title(title: &str) -> String {
 }
 
 /// A title for matching: base title, folded, letters and digits only.
-fn title_key(title: &str) -> String {
+pub(crate) fn title_key(title: &str) -> String {
     fold(&base_title(title)).chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -902,9 +902,11 @@ pub struct Sound {
 
 /// Where songs sit on a mood map, compared with the rest of the library:
 /// (valence, arousal), each 0-1. Valence leans on major vs minor, with a
-/// little from brightness and tempo; arousal on loudness, how busy it is,
-/// tempo and brightness. `None` for songs not analysed, or when too few are.
-fn mood_map(p: &Profile, sounds: &HashMap<String, Sound>) -> Vec<Option<(f64, f64)>> {
+/// little from brightness and tempo; arousal on loudness, how bright and how
+/// squashed it sounds (distorted guitars are both), tempo and how busy it is.
+/// The song's styles lean on both: a slow metal song measures as calm, but
+/// isn't. `None` for songs not analysed, or when too few are.
+fn mood_map(p: &Profile, sounds: &HashMap<String, Sound>, styles: &[crate::dj_style::Styles]) -> Vec<Option<(f64, f64)>> {
     let got: Vec<(usize, Sound)> = p.songs.iter().enumerate().filter_map(|(i, s)| sounds.get(&s.track.rel.to_lowercase()).filter(|x| x.loudness_db != 0.0).map(|x| (i, *x))).collect();
     let mut out = vec![None; p.songs.len()];
     if got.len() < 30 {
@@ -916,6 +918,7 @@ fn mood_map(p: &Profile, sounds: &HashMap<String, Sound>) -> Vec<Option<(f64, f6
         let sd = (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / v.len() as f64).sqrt().max(1e-9);
         v.iter().map(|x| (x - m) / sd).collect()
     };
+    let zd = z(&|s| s.dynamics_db);
     let (zl, zo, zt, zb, zm) = (z(&|s| s.loudness_db), z(&|s| s.onset_rate), z(&|s| if s.beat_strength > 0.15 { s.tempo } else { 100.0 }), z(&|s| s.brightness), z(&|s| s.mode));
     let pct = |raw: Vec<f64>| -> Vec<f64> {
         let mut order: Vec<usize> = (0..raw.len()).collect();
@@ -927,8 +930,9 @@ fn mood_map(p: &Profile, sounds: &HashMap<String, Sound>) -> Vec<Option<(f64, f6
         r
     };
     let n = got.len();
-    let val = pct((0..n).map(|k| 0.6 * zm[k] + 0.2 * zb[k] + 0.2 * zt[k]).collect());
-    let aro = pct((0..n).map(|k| 0.4 * zl[k] + 0.3 * zo[k] + 0.15 * zt[k] + 0.15 * zb[k]).collect());
+    let lean: Vec<(f64, f64)> = got.iter().map(|(i, _)| crate::dj_style::lean(styles[*i])).collect();
+    let val = pct((0..n).map(|k| 0.6 * zm[k] + 0.2 * zb[k] + 0.2 * zt[k] + lean[k].0).collect());
+    let aro = pct((0..n).map(|k| 0.3 * zl[k] + 0.12 * zo[k] + 0.13 * zt[k] + 0.25 * zb[k] - 0.2 * zd[k] + lean[k].1).collect());
     for (k, (i, _)) in got.iter().enumerate() {
         out[*i] = Some((val[k], aro[k]));
     }
@@ -976,6 +980,7 @@ pub(crate) struct Builder<'p, 'a> {
     memory: Memory,
     news: &'p crate::dj_news::NewsCache,
     pub(crate) mood: Vec<Option<(f64, f64)>>,
+    pub(crate) styles: Vec<crate::dj_style::Styles>,
     sounds: &'p HashMap<String, Sound>,
     sign: Option<Sign>,
 }
@@ -1013,6 +1018,7 @@ pub(crate) fn fill(template: &str, vars: &[(&str, &str)]) -> String {
 
 impl<'p, 'a> Builder<'p, 'a> {
     pub(crate) fn new(p: &'p Profile<'a>, opts: &'p ShowOptions) -> Self {
+        let styles = crate::dj_style::of_songs(p);
         Builder {
             p,
             rng: Rng::new(opts.seed),
@@ -1021,7 +1027,8 @@ impl<'p, 'a> Builder<'p, 'a> {
             themes: HashSet::new(),
             memory: Memory::new(&opts.history, p),
             news: &opts.news,
-            mood: mood_map(p, &opts.sounds),
+            mood: mood_map(p, &opts.sounds, &styles),
+            styles,
             sounds: &opts.sounds,
             sign: opts.sign,
         }
@@ -2479,20 +2486,22 @@ mod tests {
     #[test]
     fn mood_and_sign_sets() {
         use crate::dj_news::NewsCache;
-        let lib = library();
+        let mut lib = library();
+        // By what's heard alone: no genre that leans one way or the other.
+        lib.iter_mut().for_each(|t| t.genre = "Rock".into());
         let p = Profile::new(songs(&lib), NOW);
         // Even artists sound bright and lively; odd ones dark; loudness and
-        // busyness vary with the song number.
+        // busyness vary with the song number (louder songs sound brighter too).
         let mut sounds = HashMap::new();
         for (i, t) in lib.iter().enumerate() {
             let (a, s) = (i / 8, i % 8);
             let bright = a % 2 == 0;
             sounds.insert(
                 t.rel.to_lowercase(),
-                Sound { key: 0, loudness_db: -30.0 + 3.0 * s as f32, onset_rate: 1.0 + s as f32 * 0.5, tempo: if bright { 128.0 } else { 80.0 }, beat_strength: 0.5, brightness: if bright { 2500.0 } else { 900.0 }, mode: if bright { 0.4 } else { -0.4 } + (a as f32) * 0.01, build_db: if s == 7 { 8.0 } else { 0.0 }, dynamics_db: 10.0 },
+                Sound { key: 0, loudness_db: -30.0 + 3.0 * s as f32, onset_rate: 1.0 + s as f32 * 0.5, tempo: if bright { 128.0 } else { 80.0 }, beat_strength: 0.5, brightness: if bright { 1800.0 } else { 900.0 } + 200.0 * s as f32, mode: if bright { 0.4 } else { -0.4 } + (a as f32) * 0.01, build_db: if s == 7 { 8.0 } else { 0.0 }, dynamics_db: 10.0 },
             );
         }
-        let mood = mood_map(&p, &sounds);
+        let mood = mood_map(&p, &sounds, &crate::dj_style::of_songs(&p));
         assert!(mood.iter().all(Option::is_some));
         let bright_val = mood[0].unwrap().0;
         let dark_val = mood[8].unwrap().0;

@@ -27,7 +27,7 @@ let lastStations: DjStation[] | null = null;
 const LENGTHS = [30, 60, 90, 120, 180];
 
 // Things to ask for, to show what works.
-const IDEAS = ["Calm rainy night", "Start mellow and build up", "Favorites I haven't heard in ages", "Upbeat road trip, 2 hours"];
+const IDEAS = ["Snowy outside, warm inside", "Start mellow and build up", "Favorites I haven't heard in ages", "Upbeat road trip, 2 hours"];
 
 function SongRow({ pick, track, playing, onPlay, onBan }: {
   pick: DjPick; track: Track | undefined; playing: boolean; onPlay: () => void; onBan: () => void;
@@ -62,6 +62,7 @@ export default function DjPage({ notify }: { notify: Notify }) {
   const [open, setOpen] = useState<string | null>(null);
   const [heldOpen, setHeldOpen] = useState(false);
   const [wish, setWish] = useState("");
+  const [asking, setAsking] = useState(false);
   const voiceRef = useRef<VoiceStatus | null>(null);
   const settingsRef = useRef<DjSettings | null>(null);
   settingsRef.current = settings;
@@ -71,6 +72,7 @@ export default function DjPage({ notify }: { notify: Notify }) {
   /** A fresh show, or one made to a request (which then starts playing). */
   const newShow = useCallback(async (minutes?: number, request?: string) => {
     setBusy(request ? "ask" : "show");
+    setAsking(!!request);
     try {
       let s = request ? await api.djAsk(request) : await api.djShow(minutes);
       lastShow = s;
@@ -206,6 +208,11 @@ export default function DjPage({ notify }: { notify: Notify }) {
         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mt: 1.5 }}>
           {IDEAS.map((t) => <Chip key={t} size="small" variant="outlined" label={t} disabled={!!busy} onClick={() => { setWish(t); newShow(undefined, t); }} />)}
         </Stack>
+        {asking && busy && (
+          <Typography variant="body2" color="text.secondary" role="status" sx={{ mt: 1.5 }}>
+            {busy === "ask" ? "Planning the sets and picking songs…" : busy === "intros" ? "Writing the intros…" : "The DJ is warming up…"}
+          </Typography>
+        )}
       </Box>
 
       {/* The show */}

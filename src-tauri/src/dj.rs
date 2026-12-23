@@ -226,8 +226,9 @@ pub async fn dj_show(app: AppHandle, st: State<'_, PlayerState>, minutes: Option
 }
 
 /// A show made to a request in plain words ("calm rainy night", "upbeat 80s,
-/// 45 minutes"). The word list works everywhere; a request it can't place
-/// goes to the DJ's writer, on this computer, when that's set up.
+/// 45 minutes"). The word list works everywhere. Where the DJ's writer is set
+/// up, it also reads requests the list can't place, and checks that the songs
+/// suit their sets.
 #[tauri::command]
 pub async fn dj_ask(app: AppHandle, text: String) -> CmdResult<dj::Show> {
     tauri::async_runtime::spawn_blocking(move || ask(&app, &text)).await.map_err(err)?
@@ -239,16 +240,37 @@ pub(crate) fn ask(app: &AppHandle, text: &str) -> CmdResult<dj::Show> {
     let p = inp.profile();
     let cfg = load_dj_settings(app);
     let mut ask = dj_ask::parse(text, &p);
-    if ask.is_empty() && !ask.missed.is_empty() && crate::voice::writer_ready(app) {
-        match crate::voice::chat_as(app, dj_ask::MODEL_SYSTEM, &dj_ask::model_prompt(&ask), 0.2) {
+    let mut writer = crate::voice::writer_ready(app);
+    if writer && dj_ask::needs_model(&ask) {
+        match crate::voice::chat_as(app, dj_ask::MODEL_SYSTEM, &dj_ask::model_prompt(&ask), 0.2, 80, Some(dj_ask::model_schema())) {
             Ok(reply) => {
                 dj_ask::apply_model(&mut ask, &reply);
             }
-            Err(e) => eprintln!("DJ request: {e}"),
+            Err(e) => {
+                eprintln!("DJ request: {e}");
+                writer = false;
+            }
         }
     }
     let opts = ShowOptions { minutes: cfg.show_minutes, seed: seed(), history: load_history(app), news: Default::default(), sounds: crate::sound::load_sounds(app), ipod: false, sign: None };
-    dj_ask::show(&p, &opts, &ask)
+    if !writer {
+        return dj_ask::show(&p, &opts, &ask);
+    }
+    // About three seconds a set; once it fails, the show goes on without it.
+    let mut judge = |set: &dj_ask::Angle, songs: &[String]| -> Vec<Option<u32>> {
+        if !writer {
+            return Vec::new();
+        }
+        match crate::voice::chat_as(app, dj_ask::JUDGE_SYSTEM, &dj_ask::judge_prompt(text, set, songs), 0.0, 60 * songs.len(), Some(dj_ask::judge_schema(songs.len()))) {
+            Ok(reply) => dj_ask::read_scores(&reply, songs.len()),
+            Err(e) => {
+                eprintln!("DJ song check: {e}");
+                writer = false;
+                Vec::new()
+            }
+        }
+    };
+    dj_ask::show_judged(&p, &opts, &ask, Some(&mut judge))
 }
 
 /// Start fetching news for this library's artists, if it's due.

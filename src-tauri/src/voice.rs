@@ -353,7 +353,7 @@ fn writer_style(app: &AppHandle) -> String {
 }
 
 fn chat(app: &AppHandle, user: &str) -> CmdResult<String> {
-    chat_as(app, &writer_style(app), user, 0.9)
+    chat_as(app, &writer_style(app), user, 0.9, 100, None)
 }
 
 /// The DJ's writer is downloaded and turned on.
@@ -361,20 +361,24 @@ pub(crate) fn writer_ready(app: &AppHandle) -> bool {
     load_dj_settings(app).ai_intros && layout(app).is_ok_and(|l| l.llm_server().is_some() && l.llm_model(dv::LLM_MODEL.dest).is_file())
 }
 
-/// Ask the local model something, told to behave as `system` says.
-pub(crate) fn chat_as(app: &AppHandle, system: &str, user: &str, temperature: f64) -> CmdResult<String> {
+/// Ask the local model something, told to behave as `system` says, for at
+/// most `max_tokens`. With a `schema`, the answer is JSON of that shape.
+pub(crate) fn chat_as(app: &AppHandle, system: &str, user: &str, temperature: f64, max_tokens: usize, schema: Option<serde_json::Value>) -> CmdResult<String> {
     let vs = app.state::<VoiceState>();
     let _gpu = vs.gpu.lock().unwrap();
     ensure_server(app, &layout(app)?.llm_model(dv::LLM_MODEL.dest))?;
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "messages": [
             { "role": "system", "content": system },
             { "role": "user", "content": user },
         ],
         "temperature": temperature,
         "top_p": 0.95,
-        "max_tokens": 100,
+        "max_tokens": max_tokens,
     });
+    if let Some(schema) = schema {
+        body["response_format"] = serde_json::json!({ "type": "json_schema", "json_schema": { "name": "answer", "strict": true, "schema": schema } });
+    }
     let resp: serde_json::Value = ureq::post(&format!("http://127.0.0.1:{PORT}/v1/chat/completions"))
         .timeout(Duration::from_secs(60))
         .send_json(body)
