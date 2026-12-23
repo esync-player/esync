@@ -163,13 +163,11 @@ mod sdk {
     type FnBool = unsafe extern "C" fn() -> bool;
     type FnName = unsafe extern "C" fn(*const std::os::raw::c_char) -> bool;
     type FnInt = unsafe extern "C" fn(i32) -> bool;
-    type FnRgb = unsafe extern "C" fn(i32, i32, i32) -> bool;
     type FnBitmap = unsafe extern "C" fn(*mut u8) -> bool;
     type FnKey = unsafe extern "C" fn(i32, i32, i32, i32) -> bool;
     type FnVoid = unsafe extern "C" fn();
 
     const LOGI_DEVICETYPE_ALL: i32 = 7;
-    const LOGI_DEVICETYPE_RGB: i32 = 2;
     const LOGI_DEVICETYPE_PERKEY_RGB: i32 = 4;
     /// G1-G5 and the logo, by Logitech's key names.
     const EXTRA_KEYS: [i32; crate::keyboard_fx::EXTRA] = [0xFFF1, 0xFFF2, 0xFFF3, 0xFFF4, 0xFFF5, 0xFFFF1];
@@ -180,7 +178,6 @@ mod sdk {
     pub struct Sdk {
         target: FnInt,
         set_key: Option<FnKey>,
-        set_lighting: FnRgb,
         set_bitmap: FnBitmap,
         restore: FnBool,
         shutdown: FnVoid,
@@ -212,7 +209,6 @@ mod sdk {
                 let sdk = Sdk {
                     target,
                     set_key: lib.get::<FnKey>(b"LogiLedSetLightingForKeyWithKeyName\0").ok().map(|f| *f),
-                    set_lighting: *lib.get::<FnRgb>(b"LogiLedSetLighting\0").map_err(|e| e.to_string())?,
                     set_bitmap: *lib.get::<FnBitmap>(b"LogiLedSetLightingFromBitmap\0").map_err(|e| e.to_string())?,
                     restore: *lib.get::<FnBool>(b"LogiLedRestoreLighting\0").map_err(|e| e.to_string())?,
                     shutdown: *lib.get::<FnVoid>(b"LogiLedShutdown\0").map_err(|e| e.to_string())?,
@@ -231,16 +227,13 @@ mod sdk {
             }
         }
 
-        /// Keys from the bitmap, G keys and logo one by one, and other
-        /// LIGHTSYNC gear (mice, headsets) in the logo's colour. Each kind is
-        /// targeted on its own: lighting "everything" in one colour would
-        /// also paint over the keyboard's keys.
+        /// Keys from the bitmap, then the G keys and logo one by one.
+        /// Nothing sets one colour for "all devices": G HUB applies that to
+        /// the keyboard's keys too, on top of the bitmap, and the whole
+        /// board ends up one colour (seen on a G815, 2026-12-22).
         pub fn show(&self, bitmap: &[u8], extra: &[[i32; 3]; crate::keyboard_fx::EXTRA]) {
             let mut b = bitmap.to_vec();
-            let logo = extra[extra.len() - 1];
             unsafe {
-                (self.target)(LOGI_DEVICETYPE_RGB);
-                (self.set_lighting)(logo[0], logo[1], logo[2]);
                 (self.target)(LOGI_DEVICETYPE_PERKEY_RGB);
                 (self.set_bitmap)(b.as_mut_ptr());
                 if let Some(set_key) = self.set_key {
