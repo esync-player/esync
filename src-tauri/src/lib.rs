@@ -1339,6 +1339,7 @@ pub fn run() {
             player::vis_audio,
             keyboard::kb_status,
             keyboard::kb_set,
+            keyboard::kb_frame,
             tv::tv_settings,
             tv::tv_set_settings,
             tv::tv_status,

@@ -7,8 +7,12 @@
 //! We use G HUB's own lighting library (found through the registry, nothing
 //! of Logitech's is shipped with eSync). When the music stops, G HUB gets
 //! the lights back.
+//!
+//! Some visualizers have a keyboard show of their own (`src/vis/keys`). While
+//! one is on screen the page sends its colours (`kb_frame`) and they take the
+//! light show's place.
 
-use crate::keyboard_fx::{Show, Style, WIN};
+use crate::keyboard_fx::{Matched, Show, Style, LIGHTS, WIN};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,11 +24,22 @@ const IDLE: Duration = Duration::from_millis(1500);
 /// G HUB and the keyboard take about this long to show a frame, so the
 /// show listens this far ahead of what the speakers play.
 const LEAD_MS: u32 = 40;
+/// A visualizer that hasn't sent colours for this long is gone.
+const MATCH_STALE: Duration = Duration::from_millis(400);
 const FRAME: Duration = Duration::from_micros(16_667);
 
 #[derive(Default)]
 pub struct KbState {
     inner: Mutex<Inner>,
+    /// The newest frame from a visualizer with its own keyboard show.
+    matched: Mutex<Option<FromVis>>,
+}
+
+struct FromVis {
+    /// Which window's visualizer sent it.
+    tag: [u8; 4],
+    at: Instant,
+    lights: [u8; LIGHTS],
 }
 
 #[derive(Default)]
@@ -83,6 +98,27 @@ pub fn kb_set(app: AppHandle, st: State<'_, KbState>, on: bool, style: Option<St
     }
 }
 
+/// The colours a visualizer draws for the keyboard: 4 bytes saying which
+/// window's visualizer it is, then r, g, b for every light. Two at once would
+/// flicker, so the first one keeps the keyboard until it stops.
+#[tauri::command]
+pub fn kb_frame(st: State<'_, KbState>, request: tauri::ipc::Request<'_>) {
+    let tauri::ipc::InvokeBody::Raw(b) = request.body() else { return };
+    let Some((tag, lights)) = b.split_first_chunk::<4>() else { return };
+    let Ok(lights) = <[u8; LIGHTS]>::try_from(lights) else { return };
+    let mut m = st.matched.lock().unwrap();
+    if m.as_ref().is_some_and(|f| f.tag != *tag && f.at.elapsed() < MATCH_STALE) {
+        return;
+    }
+    *m = Some(FromVis { tag: *tag, at: Instant::now(), lights });
+}
+
+fn from_vis(app: &AppHandle) -> Option<[u8; LIGHTS]> {
+    let st = app.state::<KbState>();
+    let m = st.matched.lock().unwrap();
+    m.as_ref().filter(|f| f.at.elapsed() < MATCH_STALE).map(|f| f.lights)
+}
+
 fn options(app: &AppHandle) -> (Style, bool) {
     let st = app.state::<KbState>();
     let i = st.inner.lock().unwrap();
@@ -113,6 +149,7 @@ fn show_loop(app: AppHandle, run: Arc<AtomicBool>) {
     let mut tried: Option<Instant> = None;
     let (style, _) = options(&app);
     let mut show = Show::new(style);
+    let mut matched = Matched::default();
     // Which song's cover the colours come from, checked about once a second.
     let mut cover_of: Option<String> = None;
     let mut checked = Instant::now() - Duration::from_secs(5);
@@ -143,6 +180,7 @@ fn show_loop(app: AppHandle, run: Arc<AtomicBool>) {
                 set_state(&app, &run, false, None);
             }
             show = Show::new(options(&app).0);
+            matched = Matched::default();
             cover_of = None;
             std::thread::sleep(Duration::from_millis(100));
             last = Instant::now();
@@ -185,7 +223,8 @@ fn show_loop(app: AppHandle, run: Arc<AtomicBool>) {
         if !now.running {
             mono.iter_mut().for_each(|m| *m = 0.0);
         }
-        let (frame, _) = show.step(&mono, now.rate, dt);
+        let (mut frame, _) = show.step(&mono, now.rate, dt);
+        matched.apply(&mut frame, from_vis(&app).as_ref(), dt);
         if let Some(s) = &sdk {
             s.show(&frame.bitmap, &frame.extra);
         }

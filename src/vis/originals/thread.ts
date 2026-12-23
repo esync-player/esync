@@ -195,6 +195,7 @@ const viz: OriginalViz = {
     if (rnd() < a.high * .5) { const [x, y] = [rnd() * this.ww, rnd() * this.wh], c = pal()[2], o = []; for (let i = 0; i < 9; i++) { const q = i / 9 * 6.28; o.push([x + 3 * S * Math.cos(q), y + 3 * S * Math.sin(q), x + 13 * S * Math.cos(q), y + 13 * S * Math.sin(q), 4 * S, c]); } add(o, 5); }
     // sew: ground first (so later motifs sit on it), then every open motif in turn
     const sil = 1 - a.sil, gq = this.base.slice(this.bi, this.bi += Math.round((60 + 230 * a.mid + 260 * a.kick) * sil)), now = gq;
+    this.sewnGround = gq.length; this.sewn = now; // for the keyboard show (keys/shows.ts)
     for (const h of this.heads) { const k = Math.ceil(h.rate * Math.max(sil, .12)); for (let j = 0; j < k && h.i < h.list.length; j++) now.push(h.last = h.list[h.i++]); }
     this.sew(E, now);
     for (const r of this.rips) { r.r += dt * 1.15; r.a *= Math.exp(-dt * 1.9); }

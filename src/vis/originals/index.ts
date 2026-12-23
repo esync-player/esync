@@ -2,7 +2,9 @@
 // Each one is a separate GPU simulation (not a reskin of one engine); all of them share
 // the engine in engine.ts and the audio analysis in dsp.ts.
 import { Engine, OriginalViz, TIERS } from "./engine";
-import { LiveDsp } from "./dsp";
+import { AudioFrame, LiveDsp } from "./dsp";
+import { Board } from "../keys/board";
+import { KeyShow, KEY_SHOWS } from "../keys/shows";
 
 /** Names as they appear in the preset list. The prefix sorts them together. */
 export const ORIGINALS: Record<string, () => Promise<{ default: OriginalViz }>> = {
@@ -55,6 +57,10 @@ export class OriginalRenderer {
   private last = 0;
   private name = "";
   private loading = 0;
+  /** The keyboard show that goes with this visualizer, while someone wants it. */
+  private show: KeyShow | null = null;
+  private board = new Board();
+  private wantKeys = false;
   private w: number;
   private h: number;
 
@@ -96,6 +102,29 @@ export class OriginalRenderer {
     this.engine = E;
     this.viz = v;
     this.t = 0;
+    this.makeShow();
+  }
+
+  private makeShow() {
+    const Show = this.wantKeys && this.viz ? KEY_SHOWS[this.name] : undefined;
+    this.show = Show ? new Show() : null;
+  }
+
+  private drawKeys(a: AudioFrame, dt: number) {
+    if (!this.show) return;
+    this.board.clear();
+    this.show.frame(this.board, this.viz, a, this.t, dt, this.w / this.h);
+  }
+
+  /** The keyboard's colours to go with the frame just drawn (see Board.pack), or null when
+   *  this visualizer has no keyboard show. */
+  keys(tag: number): Uint8Array | null {
+    if (!this.wantKeys) {
+      this.wantKeys = true;
+      this.makeShow();
+      return null; // from the next frame on
+    }
+    return this.show && this.board.pack(tag);
   }
 
   /** New drawing size: the simulations are sized from it, so they restart. */
@@ -127,6 +156,7 @@ export class OriginalRenderer {
       this.t += dt;
       this.engine.setAudio(a, this.t, dt);
       this.viz.frame(this.engine, a, this.t, dt);
+      this.drawKeys(a, dt);
       return;
     }
     // Step at the rate it was tuned for, keeping any onset that falls between steps.
@@ -141,6 +171,7 @@ export class OriginalRenderer {
       this.held = { hit: 0, slam: 0 };
       this.engine.setAudio(f, this.t, step);
       this.viz.frame(this.engine, f, this.t, step);
+      this.drawKeys(f, step);
     }
   }
 

@@ -362,6 +362,53 @@ pub struct Frame {
     pub extra: [[i32; 3]; EXTRA],
 }
 
+/// Bytes in a visualizer's own keyboard frame: r, g, b for every light.
+pub const LIGHTS: usize = (KEYS + EXTRA) * 3;
+
+/// Fades between the light show here and the frames a visualizer draws for
+/// the keyboard itself (`src/vis/keys`), which come 15 to 60 times a second.
+pub struct Matched {
+    /// 0 = the light show, 1 = the visualizer's.
+    mix: f32,
+    shown: [f32; LIGHTS],
+}
+
+impl Default for Matched {
+    fn default() -> Self {
+        Matched { mix: 0.0, shown: [0.0; LIGHTS] }
+    }
+}
+
+impl Matched {
+    /// Put the visualizer's newest frame (None: it has none now) over `frame`.
+    pub fn apply(&mut self, frame: &mut Frame, target: Option<&[u8; LIGHTS]>, dt: f32) {
+        if let Some(t) = target {
+            for (s, t) in self.shown.iter_mut().zip(t) {
+                // Up at once, down softly: hits stay sharp, steps don't show.
+                let t = *t as f32;
+                let k = if t > *s || self.mix == 0.0 { 1.0 } else { 1.0 - (-dt / 0.035).exp() };
+                *s += (t - *s) * k;
+            }
+        }
+        let step = dt / 0.5;
+        self.mix = if target.is_some() { (self.mix + step).min(1.0) } else { (self.mix - step).max(0.0) };
+        if self.mix == 0.0 {
+            return;
+        }
+        for (i, c) in self.shown.chunks_exact(3).enumerate() {
+            for (n, v) in c.iter().enumerate() {
+                if i < KEYS {
+                    let b = &mut frame.bitmap[i * 4 + 2 - n];
+                    *b = (*b as f32 + (v - *b as f32) * self.mix).round() as u8;
+                } else {
+                    let b = &mut frame.extra[i - KEYS][n];
+                    *b = (*b as f32 + (v / 2.55 - *b as f32) * self.mix).round() as i32;
+                }
+            }
+        }
+    }
+}
+
 impl Default for Show {
     fn default() -> Self {
         Show::new(Style::Shockwave)
@@ -770,6 +817,29 @@ mod tests {
             }
         }
         assert!(mixed, "keys should light individually, not all together");
+    }
+
+    #[test]
+    fn a_visualizers_own_frames_take_over_and_hand_back() {
+        let dark = || Frame { bitmap: [0; KEYS * 4], extra: [[0; 3]; EXTRA] };
+        let mut own = [0u8; LIGHTS];
+        own[5 * 3] = 200; // red on slot 5
+        own[(KEYS + 1) * 3 + 2] = 255; // blue on G2
+        let mut m = Matched::default();
+        let mut f = dark();
+        m.apply(&mut f, None, 1.0 / 60.0);
+        assert!(f.bitmap.iter().all(|b| *b == 0));
+        for _ in 0..60 {
+            f = dark();
+            m.apply(&mut f, Some(&own), 1.0 / 60.0);
+        }
+        assert_eq!(&f.bitmap[20..23], &[0, 0, 200], "blue, green, red");
+        assert_eq!(f.extra[1], [0, 0, 100]);
+        for _ in 0..60 {
+            f = dark();
+            m.apply(&mut f, None, 1.0 / 60.0);
+        }
+        assert!(f.bitmap.iter().all(|b| *b == 0), "the light show is back");
     }
 
     #[test]

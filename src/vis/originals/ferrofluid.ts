@@ -124,6 +124,7 @@ const viz: OriginalViz = {
   frame(E, a, t, dt) {
     // three magnets drift under the pool; each kick energises the next one (with inertia)
     const pos = [[-.7 + .3 * Math.sin(t * .23), -.5 + .25 * Math.cos(t * .17)], [.7 + .3 * Math.cos(t * .19), -.3 + .25 * Math.sin(t * .21)], [.1 * Math.sin(t * .3), .3 + .3 * Math.sin(t * .15)]];
+    this.pos = pos; // for the keyboard show (keys/shows.ts)
     const which = a.beats % 3;
     for (let i = 0; i < 3; i++) {
       const target = Math.max(a.sub * .45, i === which ? a.kick * 1.4 : 0);

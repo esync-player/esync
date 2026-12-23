@@ -159,11 +159,13 @@ const viz: OriginalViz = {
     for (let i = 0; i < 10; i++) if (rnd() < a.high) this.stroke(rnd() * asp, rnd(), .07, .010, { body: 1.45, c: mix(this.at(rnd() * asp, rnd(), rnd()).c, [1, .95, .7], .55) });
     // lay down the next piece of every live stroke
     const v = [];
+    this.laid = []; // for the keyboard show (keys/shows.ts)
     for (const k of this.live) {
       const n = k.pts.length - 1, e = Math.min(n, k.i + k.sp);
       const pt = f => { const i = Math.min(n - 1, Math.floor(f)), g = f - i, p = k.pts[i], q = k.pts[i + 1]; return [p[0] + (q[0] - p[0]) * g, p[1] + (q[1] - p[1]) * g, p[2] + (q[2] - p[2]) * g]; };
       const vert = (f, s) => { const [x, y, an] = pt(f), cs = Math.cos(an), sn = Math.sin(an); v.push(x - sn * s * k.w, y + cs * s * k.w, f / n, s, cs, sn, ...k.c, ...k.c2, k.s, k.body, k.knife, k.w); };
       for (let f = k.i; f < e - 1e-3;) { const g = Math.min(e, Math.floor(f + 1 + 1e-6)); vert(f, -1); vert(g, -1); vert(g, 1); vert(f, -1); vert(g, 1); vert(f, 1); f = g; }
+      for (let f = k.i + .5; f < e; f++) { const [x, y, an] = pt(f); this.laid.push({ x, y, a: an, w: k.w, c: k.c, body: k.body, knife: k.knife }); }
       k.i = e;
     }
     this.live = this.live.filter(k => k.i < k.pts.length - 1 - 1e-3);

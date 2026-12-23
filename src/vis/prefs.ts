@@ -29,6 +29,8 @@ export interface VisPrefs {
   keyboardStyle: KeyboardStyle;
   /** Its colours come from the playing album's cover. */
   keyboardCover: boolean;
+  /** Visualizers with a keyboard show of their own use it. */
+  keyboardMatch: boolean;
 }
 
 export type KeyboardStyle = "shockwave" | "ripples" | "comets" | "fire" | "aurora" | "mix";
@@ -51,6 +53,7 @@ const DEFAULTS: VisPrefs = {
   keyboard: false,
   keyboardStyle: "shockwave",
   keyboardCover: true,
+  keyboardMatch: true,
 };
 
 export function loadVisPrefs(): VisPrefs {

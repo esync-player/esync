@@ -130,6 +130,7 @@ const viz: OriginalViz = {
     this.papv += (-this.pap * 70 - this.papv * 7) * dt; this.pap = Math.max(0, this.pap + this.papv * dt);
     this.lidT = Math.max(a.sil > .7 ? .62 : 0, this.lidT - dt * 7); this.lid += ((this.lidT > .1 ? Math.min(1, this.lidT) : .04) - this.lid) * Math.min(1, dt * (this.lidT > this.lid ? 28 : 6));
     this.pu += (.12 + .65 * a.sub + .4 * a.kick + a.sil * .2 - this.pu) * dt * 7; for (const i of [0, 1]) this.g[i] += (this.gt[i] - this.g[i]) * dt * 16;
+    this.fired = this.S.slice(0, 2); // the two that start below, for the keyboard show (keys/shows.ts)
     const n = 9; for (let i = 0; i < n; i++) { const s = i ? [0, 0, 0, 0] : this.S.shift() || [0, 0, 0, 0], q = i ? s : this.S.shift() || s; E.pass('nerve', 'nrv', { tN: 'nrv' }, { uS0: s, uS1: q === s ? [0, 0, 0, 0] : q, uCalm: a.sil }); }
     const V = { uEye: eye, uGaze: [...this.g, 0], uPat: this.pat, uPat2: this.pat2, uMixP: this.mx * this.mx * (3 - 2 * this.mx), uPap: this.pap, uLid: this.lid, uPupil: Math.min(1, this.pu), uFlow: this.flow, uHue: this.hue };
     E.pass('pattern', 'pat', {}, V); E.pass('relief', 'rel', { tN: 'nrv' }, V); E.pass('skin', 'scn', { tN: 'nrv', tP: 'pat', tR: 'rel' }, V);

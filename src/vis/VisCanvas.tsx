@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { loadVisPrefs, saveVisPrefs } from "./prefs";
 import { ORIGINALS, OriginalRenderer, isOriginal } from "./originals";
+import { sendKeys } from "./keyboard";
 import { isPhone } from "../platform";
 
 export type VisControl =
@@ -338,6 +339,11 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         if (!following && !locked && p.autoSeconds > 0 && performance.now() - changedAt > p.autoSeconds * 1000) random(p.blendSeconds);
         if (origOn && orig) {
           orig.render(L, R);
+          // Its own keyboard show, if it has one. (The TV's picture runs ahead of the speakers.)
+          if (p.keyboard && p.keyboardMatch && role !== "tv" && !isPhone) {
+            const o = orig;
+            sendKeys((tag) => o.keys(tag));
+          }
           live.current.onFrame?.(origEl, live.current.label);
         } else {
           viz.render({ audioLevels: { timeByteArray: M, timeByteArrayL: L, timeByteArrayR: R } });

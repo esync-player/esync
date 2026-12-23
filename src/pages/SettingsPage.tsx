@@ -12,6 +12,7 @@ import { android, isIOS, isPhone } from "../platform";
 import { usePlayer } from "../player/PlayerContext";
 import { useVisPrefs, KeyboardStyle, VisPrefs } from "../vis/prefs";
 import { setKeyboardLighting } from "../vis/keyboard";
+import { KEY_SHOWS } from "../vis/keys/shows";
 import { PhoneCheckList } from "../phone/PhoneCheck";
 
 /** The visualizer behind the menus (phone) or the window (desktop). */
@@ -68,6 +69,10 @@ function KeyboardSection() {
             </ToggleButtonGroup>
             <Typography variant="body2" color="text.secondary">{KB_STYLES.find(([v]) => v === prefs.keyboardStyle)?.[2]}</Typography>
           </Stack>
+          <Toggle label="Match the visualizer on screen" checked={prefs.keyboardMatch} onChange={(v) => setPrefs({ keyboardMatch: v })} />
+          <Typography variant="body2" color="text.secondary">
+            {`These visualizers have a keyboard show of their own, which takes over while one is showing: ${Object.keys(KEY_SHOWS).map((n) => n.replace("eSync · ", "")).join(", ")}.`}
+          </Typography>
           <Toggle label="Colours from the album cover" checked={prefs.keyboardCover} onChange={(v) => change({ keyboardCover: v })} />
         </>
       )}
