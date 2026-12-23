@@ -31,6 +31,9 @@ export const ORIGINALS: Record<string, () => Promise<{ default: OriginalViz }>> 
   "eSync · Side Step": () => import("./sidestep"),
   "eSync · House Inside a House": () => import("./house"),
   "eSync · Every Loop Is Linked": () => import("./linked"),
+  "eSync · Living Loom": () => import("./loom"),
+  "eSync · Flip Sequins": () => import("./sequin"),
+  "eSync · Koi in Oil": () => import("./koi"),
 };
 
 export const isOriginal = (name: string) => name in ORIGINALS;

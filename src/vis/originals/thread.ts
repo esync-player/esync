@@ -83,6 +83,8 @@ const LEAF = [['#04391f', '#0d8a3c', '#9be03c'], ['#003a3c', '#00907e', '#7af0c0
 const GROUND = ['#1a1470', '#3a1a96', '#0a4a9e', '#006f94', '#6a1486', '#12206e'].map(hex);
 const ramp = (p, t) => { t = Math.max(0, Math.min(.9999, t)) * (p.length - 1); const i = Math.floor(t); return mix(p[i], p[i + 1], t - i); };
 
+// shared with the other thread pieces (Living Loom, Koi in Oil)
+export const THREADKIT = { ATTR, VS, SEWC, SEWD, SHOW, FINAL, hex, mix, ramp };
 const viz: OriginalViz = {
   title: 'Thread Garden', fixedRate: 30, keeps: ['col', 'dir'],
   setup(E) {

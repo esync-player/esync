@@ -111,6 +111,8 @@ const SUBJECTS = [
     return { c: r > .93 ? C.lake[2] : f, a: 2.2 * n1(xx * 2.4 + t * .15, yy * 2.6) + 1.2, L: .34, w: .8, fat: 1.35 };
   },
 ];
+// shared with the other oil pieces (Living Loom, Koi in Oil)
+export const OILKIT = { ATTR, VS, BRUSH: BRUSH.replace('gl_FragDepth=0.;', ''), RELIEF: RELIEF.replace('gl_FragDepth=0.;', ''), VEL, DECAY, DRAG, LIGHT, hex, mix, ramp, P, n1 };
 const viz: OriginalViz = {
   title: 'Wet Oil', fixedRate: 30, keeps: ['paint', 'rel', 'vel'],
   setup(E) {
