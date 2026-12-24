@@ -231,6 +231,7 @@ function Options({ notify }: { notify: Notify }) {
         {toggle(`Change between favorites only (${prefs.favorites.length})`, prefs.favoritesOnly, (v) => setPrefs({ favoritesOnly: v }))}
         {toggle("Change between eSync originals only", prefs.originalsOnly, (v) => setPrefs({ originalsOnly: v }))}
         {toggle("Fill the whole screen (off: a window you can move)", prefs.fullscreen, (v) => (onScreen ? screen(true, { fullscreen: v }) : setPrefs({ fullscreen: v })))}
+        {toggle("Show the song's lyrics over it (L in full screen)", prefs.lyrics, (v) => setPrefs({ lyrics: v }))}
         {toggle("Light up the keyboard to match", prefs.keyboard, (v) => { setPrefs({ keyboard: v }); setKeyboardLighting({ ...prefs, keyboard: v }); })}
         {tvs.length > 0 && toggle("Music on the TVs too", tv.settings?.sound ?? true, tv.setSound, tv.status.active)}
       </Stack>

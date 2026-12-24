@@ -88,6 +88,14 @@ pub struct Status {
     pub error: Option<String>,
 }
 
+/// See [`Player::song_ahead`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SongAhead {
+    pub item_id: u64,
+    pub path: String,
+    pub position_ms: u64,
+}
+
 /// Where [`Cmd::Enqueue`] puts things.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -391,6 +399,15 @@ impl Player {
         lock(&self.shared.vis).now(lead_ms)
     }
 
+    /// The song `lead_ms` after what is heard now: its queue entry, file and
+    /// position (for lyrics drawn ahead, like the TV's picture).
+    pub fn song_ahead(&self, lead_ms: u32) -> Option<SongAhead> {
+        let (seq, frame) = lock(&self.shared.vis).song_at(lead_ms)?;
+        let core = self.shared.core();
+        let t = core.tracks.get(&seq)?;
+        Some(SongAhead { item_id: t.item_id, path: t.path.display().to_string(), position_ms: frame * 1000 / t.rate.max(1) as u64 })
+    }
+
     /// Decoded audio (before volume) from stream frame `from`, for the TV
     /// stream; None once a seek or new queue started another generation.
     pub fn vis_pcm(&self, gen: u64, from: u64, n: usize) -> Option<Vec<f32>> {
@@ -674,7 +691,11 @@ impl Engine {
             let gen = self.sh.pipe.gen();
             // The visualizer gets audio as it's decoded (ahead of the device).
             let pidx = self.sh.pipe.next_pidx();
-            lock(&self.sh.vis).push(gen, pidx, fmt.rate, &samples, ch);
+            {
+                let mut vis = lock(&self.sh.vis);
+                vis.push(gen, pidx, fmt.rate, &samples, ch);
+                vis.song(gen, pidx, seq, start);
+            }
             self.sh.pipe.push(Item::Audio(Chunk { gen, seq, start, fmt, gain, pidx, samples }));
         };
         if samples.len() <= PIECE * ch {
@@ -1713,6 +1734,10 @@ mod tests {
         assert_eq!(p.vis_bytes(64, 0)[..64], [128u8; 64]);
         let ahead = p.vis_bytes(64, 3500);
         assert!(ahead.iter().all(|&b| b == 192), "{:?}", &ahead[..8]);
+        let (now, then) = (p.song_ahead(0).unwrap(), p.song_ahead(3500).unwrap());
+        assert_eq!(now.item_id, then.item_id);
+        assert!((3_400..3_700).contains(&(then.position_ms - now.position_ms)), "{now:?} {then:?}");
+        assert!(now.position_ms.abs_diff(p.status().position_ms) < 200, "{now:?}");
         p.send(Cmd::Stop);
     }
 

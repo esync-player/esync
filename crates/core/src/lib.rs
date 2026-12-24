@@ -23,6 +23,7 @@ pub mod firmware;
 pub mod ipod;
 pub mod library;
 pub mod like;
+pub mod lyrics;
 pub mod manifest;
 pub mod merge;
 pub mod nde;

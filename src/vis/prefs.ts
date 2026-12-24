@@ -19,6 +19,8 @@ export interface VisPrefs {
   monitor: number | null;
   fullscreen: boolean;
   lastPreset: string | null;
+  /** Lay the song's words over the full visualizer (and the TV's). */
+  lyrics: boolean;
   /** Phone: the visualizer runs dimmed behind the menus. */
   background: boolean;
   /** Phone: frames a second for that background (15, 20 or 30). */
@@ -48,6 +50,7 @@ const DEFAULTS: VisPrefs = {
   monitor: null,
   fullscreen: true,
   lastPreset: null,
+  lyrics: true,
   background: true,
   backgroundFps: 15,
   keyboard: false,

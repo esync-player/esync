@@ -12,10 +12,12 @@ import StarIcon from "@mui/icons-material/StarRounded";
 import StarBorderIcon from "@mui/icons-material/StarBorderRounded";
 import LockIcon from "@mui/icons-material/Lock";
 import LockOpenIcon from "@mui/icons-material/LockOpen";
+import LyricsIcon from "@mui/icons-material/LyricsOutlined";
 import FullscreenIcon from "@mui/icons-material/Fullscreen";
 import CloseFullscreenIcon from "@mui/icons-material/CloseFullscreen";
 import VisCanvas, { VisControl, VisPresetInfo } from "../vis/VisCanvas";
 import { useVisPrefs } from "../vis/prefs";
+import LyricsOverlay from "../lyrics/LyricsOverlay";
 import SongControls, { SongControlsProps } from "../vis/SongControls";
 import { usePlayer, usePlayerClock } from "../player/PlayerContext";
 import { android } from "../platform";
@@ -80,6 +82,13 @@ export default function VisLayer({ full, playing, immersive, onImmersive, insetL
         {!full && <Box sx={{ position: "absolute", inset: 0, bgcolor: "rgba(10,10,12,.45)" }} />}
       </Box>
 
+      {full && prefs.lyrics && (
+        <Box sx={{ position: "absolute", left: immersive ? 0 : insetLeft, right: 0, top: 0, bottom: immersive ? 0 : insetBottom, zIndex: 2, pointerEvents: "none" }}>
+          {/* Clear of the song's name and the buttons. */}
+          <LyricsOverlay leadMs={prefs.leadMs} bottom={immersive ? (showControls ? "50%" : "12%") : "min(230px, 48%)"} />
+        </Box>
+      )}
+
       {/* The Visualizer tab's own controls, over the picture */}
       {full && (!immersive || showControls) && (
         <Box onClick={(e) => { e.stopPropagation(); press(); }}
@@ -118,6 +127,10 @@ export default function VisLayer({ full, playing, immersive, onImmersive, insetL
               <ButtonBase aria-label={info?.locked ? "Unlock preset" : "Lock preset"} onClick={() => { control({ action: "lock", locked: !info?.locked }); press(); }}
                 sx={{ color: info?.locked ? "#E1062C !important" : undefined }}>
                 {info?.locked ? <LockIcon fontSize="small" /> : <LockOpenIcon fontSize="small" />}
+              </ButtonBase>
+              <ButtonBase aria-label={prefs.lyrics ? "Hide the lyrics" : "Show the lyrics"} aria-pressed={prefs.lyrics} onClick={() => { setPrefs({ lyrics: !prefs.lyrics }); press(); }}
+                sx={{ color: prefs.lyrics ? "#E1062C !important" : undefined }}>
+                <LyricsIcon fontSize="small" />
               </ButtonBase>
             </Stack>
           </Stack>

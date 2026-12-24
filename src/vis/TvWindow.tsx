@@ -5,25 +5,31 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import VisCanvas from "./VisCanvas";
+import { useVisPrefs } from "./prefs";
+import { useLyrics, useSongClock } from "../lyrics/lyrics";
+import { tvLyrics } from "../lyrics/tvLyrics";
 
 const W = 1920;
 const H = 1080;
 const FPS = 60;
 const BITRATE = 16_000_000;
 
-type Sink = (canvas: HTMLCanvasElement, label: string | null) => void;
+type Paint = (g: CanvasRenderingContext2D) => void;
+type Sink = (canvas: HTMLCanvasElement, label: string | null, words?: Paint | null) => void;
 
 const report = (e: unknown) => invoke("tv_error", { message: String(e) }).catch(() => {});
 
-/** Draw the frame plus the preset name (when showing) onto a 2D canvas. */
+/** Draw the frame plus the lyrics and the preset name (when showing) onto a 2D canvas. */
 function compositor() {
   const c = document.createElement("canvas");
   c.width = W;
   c.height = H;
   const g = c.getContext("2d", { alpha: false })!;
-  return (src: HTMLCanvasElement, label: string | null): HTMLCanvasElement => {
-    if (!label) return src;
+  return (src: HTMLCanvasElement, label: string | null, words?: Paint | null): HTMLCanvasElement => {
+    if (!label && !words) return src;
     g.drawImage(src, 0, 0, W, H);
+    words?.(g);
+    if (!label) return c;
     g.font = "500 34px 'Segoe UI', Roboto, sans-serif";
     g.fillStyle = "rgba(255,255,255,0.9)";
     g.shadowColor = "rgba(0,0,0,0.9)";
@@ -103,7 +109,7 @@ async function webCodecsSink(): Promise<{ sink: Sink; stop: () => void } | null>
   const comp = compositor();
   let t0 = -1;
   let n = 0;
-  const sink: Sink = (canvas, label) => {
+  const sink: Sink = (canvas, label, words) => {
     if (enc.state !== "configured") return;
     const now = performance.now();
     if (t0 < 0) {
@@ -114,7 +120,7 @@ async function webCodecsSink(): Promise<{ sink: Sink; stop: () => void } | null>
     const due = Math.floor(((now - t0) * FPS) / 1000);
     if (n > due) return;
     // Behind (a slow frame): repeat this picture so the stream keeps time.
-    const src = comp(canvas, label);
+    const src = comp(canvas, label, words);
     for (let k = 0; n <= due && k < 4; k++, n++) {
       if (enc.encodeQueueSize > 6) continue; // encoder swamped: drop
       const f = new VideoFrame(src, { timestamp: Math.round((n * 1e6) / FPS) });
@@ -150,7 +156,7 @@ async function recorderSink(): Promise<{ sink: Sink; stop: () => void }> {
   rec.start(100);
   const draw = compositor();
   return {
-    sink: (canvas, label) => g.drawImage(draw(canvas, label), 0, 0),
+    sink: (canvas, label, words) => g.drawImage(draw(canvas, label, words), 0, 0),
     stop: () => {
       if (rec.state !== "inactive") rec.stop();
       up.stop();
@@ -167,6 +173,12 @@ export default function TvWindow() {
   const calibrating = useRef(false);
   const leadRef = useRef(0);
   if (lead !== null) leadRef.current = lead;
+  // The words run as far ahead as the picture, so they meet the sound on the TV.
+  const [prefs] = useVisPrefs();
+  const clock = useSongClock(lead ?? 0, lead !== null && prefs.lyrics);
+  const lyrics = useLyrics(prefs.lyrics ? clock.rel : null);
+  const words = useRef<ReturnType<typeof tvLyrics> | null>(null);
+  words.current ??= tvLyrics(W, H);
 
   useEffect(() => {
     document.body.style.background = "#000";
@@ -225,7 +237,7 @@ export default function TvWindow() {
   return (
     <div style={{ position: "fixed", inset: 0, background: "#000" }}>
       {lead !== null && (
-        <VisCanvas role="tv" showName={false} fixedSize={{ w: W, h: H }} leadMs={lead} onFrame={(c, label) => !calibrating.current && sink.current?.(c, label)} />
+        <VisCanvas role="tv" showName={false} fixedSize={{ w: W, h: H }} leadMs={lead} onFrame={(c, label) => !calibrating.current && sink.current?.(c, label, words.current!(lyrics, clock.now()))} />
       )}
     </div>
   );

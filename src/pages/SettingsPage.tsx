@@ -13,6 +13,7 @@ import { usePlayer } from "../player/PlayerContext";
 import { useVisPrefs, KeyboardStyle, VisPrefs } from "../vis/prefs";
 import { setKeyboardLighting } from "../vis/keyboard";
 import { KEY_SHOWS } from "../vis/keys/shows";
+import { useLyricsOnline } from "../lyrics/lyrics";
 import { PhoneCheckList } from "../phone/PhoneCheck";
 
 /** Phone: the visualizer behind the menus. */
@@ -31,6 +32,21 @@ function BackgroundVisSection() {
           {[15, 20, 30].map((f) => <ToggleButton key={f} value={f} sx={{ px: 2.5 }}>{f}</ToggleButton>)}
         </ToggleButtonGroup>
       </Stack>
+    </Section>
+  );
+}
+
+function LyricsSection() {
+  const [online, setOnline] = useLyricsOnline();
+  const [prefs, setPrefs] = useVisPrefs();
+  return (
+    <Section title="Lyrics">
+      <Toggle label="Find lyrics online" checked={online} onChange={setOnline} />
+      <Typography variant="body2" color="text.secondary">
+        Lyrics in a song's own file, or in an .lrc file beside it, always show. With this on, eSync looks up the rest on LRCLIB, a free library its users write:
+        it sends the playing song's artist, title, album and length, and nothing about you. What it finds is kept on this {isPhone ? "device" : "computer"}.
+      </Typography>
+      <Toggle label={isPhone ? "Show lyrics over the visualizer" : "Show lyrics over the full-screen visualizer and on the TV"} checked={prefs.lyrics} onChange={(v) => setPrefs({ lyrics: v })} />
     </Section>
   );
 }
@@ -118,6 +134,8 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
       )}
 
       {isPhone && <BackgroundVisSection />}
+
+      <LyricsSection />
 
       {!isPhone && <KeyboardSection />}
 

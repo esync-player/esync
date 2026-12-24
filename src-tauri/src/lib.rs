@@ -44,6 +44,7 @@ mod news;
 mod pc_shows;
 mod sound;
 mod voice;
+mod lyrics;
 mod manage;
 mod media;
 mod player;
@@ -1369,6 +1370,10 @@ pub fn run() {
             player::player_sleep_status,
             player::track_art,
             player::vis_audio,
+            lyrics::song_lyrics,
+            lyrics::lyrics_adjust,
+            lyrics::lyrics_online,
+            lyrics::song_at,
             keyboard::kb_status,
             keyboard::kb_set,
             keyboard::kb_frame,

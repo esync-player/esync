@@ -6,7 +6,7 @@ import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import DragIndicatorIcon from "@mui/icons-material/DragIndicator";
 import PlaylistAddIcon from "@mui/icons-material/PlaylistAdd";
 import VolumeUpIcon from "@mui/icons-material/VolumeUp";
-import { useEffect, useRef, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { usePlayer } from "../player/PlayerContext";
 import { Cover } from "./Browse";
@@ -40,13 +40,15 @@ export default function QueueDrawer({ open, onClose, notify }: { open: boolean; 
 }
 
 /** The queue itself: in the drawer on the phone and tablet, always there in the computer's main window. */
-export function QueueList({ open = true, onClose, notify, indent = 2 }: {
+export function QueueList({ open = true, onClose, notify, indent = 2, heading }: {
   open?: boolean;
   /** Leaves the drawer (the phone and tablet). */
   onClose?: () => void;
   notify: Notify;
   /** Space left of the heading (the computer's eSync button can sit there). */
   indent?: number | string;
+  /** Instead of the word "Queue". */
+  heading?: ReactNode;
 }) {
   const player = usePlayer();
   const { queue, status } = player;
@@ -123,9 +125,9 @@ export function QueueList({ open = true, onClose, notify, indent = 2 }: {
   return (
     <>
       <Stack sx={{ height: "100%", minHeight: 0, pt: isPhone ? "env(safe-area-inset-top)" : 0 }}>
-        <Stack direction="row" alignItems="center" spacing={0.5} sx={isPhone ? { p: 1 } : { p: 1, pb: 0, pl: indent }}>
+        <Stack direction="row" alignItems="center" spacing={0.5} sx={isPhone ? { p: 1 } : { p: 1, pb: 0, pl: indent, flexWrap: "wrap" }}>
           {isPhone && <IconButton onClick={onClose} aria-label="Back"><ArrowBackIcon /></IconButton>}
-          <Typography variant="h6" sx={{ flex: 1 }}>Queue</Typography>
+          {heading ?? <Typography variant="h6" sx={{ flex: 1 }}>Queue</Typography>}
           <Tooltip title={savable.length ? "Save as playlist" : "Only songs from your library can go in a playlist"}>
             <span>
               <IconButton aria-label="Save as playlist" disabled={!savable.length} onClick={() => setNaming(defaultName())}><PlaylistAddIcon /></IconButton>

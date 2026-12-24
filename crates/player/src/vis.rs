@@ -3,6 +3,7 @@
 //! behind what is heard to as far ahead as has been decoded, so a frame can
 //! be picked for "now" or several seconds ahead of it (a TV that lags).
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 const CAP: usize = 1 << 21; // ~47 s at 44.1 kHz, ~11 s at 192 kHz
@@ -18,11 +19,21 @@ pub struct VisRing {
     heard: u64,
     heard_at: Instant,
     running: bool,
+    /// Which song each stretch of the stream belongs to, oldest first.
+    songs: VecDeque<Stretch>,
+}
+
+/// From stream frame `pos` on: song `seq`, from its frame `frame`.
+#[derive(Debug, Clone, Copy)]
+struct Stretch {
+    pos: u64,
+    seq: u64,
+    frame: u64,
 }
 
 impl Default for VisRing {
     fn default() -> Self {
-        Self { l: vec![0.0; CAP], r: vec![0.0; CAP], end: 0, gen: 0, rate: 44_100, heard: 0, heard_at: Instant::now(), running: false }
+        Self { l: vec![0.0; CAP], r: vec![0.0; CAP], end: 0, gen: 0, rate: 44_100, heard: 0, heard_at: Instant::now(), running: false, songs: VecDeque::new() }
     }
 }
 
@@ -32,6 +43,30 @@ impl VisRing {
         self.end = 0;
         self.heard = 0;
         self.running = false;
+        self.songs.clear();
+    }
+
+    /// Stream frames from `pos` on are song `seq`, from its frame `frame`
+    /// (called for each piece, just after [`VisRing::push`]).
+    pub fn song(&mut self, gen: u64, pos: u64, seq: u64, frame: u64) {
+        if gen != self.gen {
+            return;
+        }
+        if self.songs.back().is_some_and(|s| s.seq == seq && s.frame + pos.saturating_sub(s.pos) == frame) {
+            return; // the same song, carrying on
+        }
+        self.songs.push_back(Stretch { pos, seq, frame });
+        // Forget songs that ended before what's heard now.
+        while self.songs.len() > 1 && self.songs[1].pos <= self.heard {
+            self.songs.pop_front();
+        }
+    }
+
+    /// The song `lead_ms` after what is heard now, and the frame it's at.
+    pub fn song_at(&self, lead_ms: u32) -> Option<(u64, u64)> {
+        let pos = self.now(lead_ms).pos;
+        let s = self.songs.iter().rev().find(|s| s.pos <= pos).or(self.songs.front())?;
+        Some((s.seq, s.frame + pos.saturating_sub(s.pos)))
     }
 
     /// Add interleaved frames that start at stream frame `start`.
@@ -65,6 +100,7 @@ impl VisRing {
     pub fn truncate(&mut self, gen: u64, pos: u64) {
         if gen == self.gen {
             self.end = self.end.min(pos);
+            self.songs.retain(|s| s.pos < pos);
         }
     }
 
@@ -175,6 +211,26 @@ mod tests {
         // New generation (seek) starts clean.
         v.set_heard(2, 0, false);
         assert_eq!(v.bytes(2, 0), vec![128; 4]);
+    }
+
+    #[test]
+    fn knows_which_song_is_ahead() {
+        let mut v = VisRing::default();
+        assert_eq!(v.song_at(0), None);
+        v.set_heard(1, 0, false);
+        v.song(1, 0, 7, 500);
+        v.song(1, 1000, 7, 1500); // carries on
+        v.song(1, 2000, 8, 0);
+        v.set_heard(1, 1000, false);
+        v.rate = 1000;
+        assert_eq!(v.song_at(0), Some((7, 1500)));
+        assert_eq!(v.song_at(1500), Some((8, 500)));
+        // The next song was dropped again (the queue changed).
+        v.truncate(1, 2000);
+        assert_eq!(v.song_at(1500), Some((7, 3000)));
+        // A seek starts over.
+        v.set_heard(2, 0, false);
+        assert_eq!(v.song_at(0), None);
     }
 
     #[test]

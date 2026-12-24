@@ -1,6 +1,6 @@
 # eSync privacy policy
 
-_Last updated: December 15, 2026_
+_Last updated: December 24, 2026_
 
 eSync is a free, open-source music player and library manager. It runs on your
 own computer and phone. There is no eSync server, no account, no ads and no
@@ -34,6 +34,8 @@ tracking.
 - **MusicBrainz, Wikidata and music news feeds**, if you use the DJ's news and
   artist-fact features. These requests contain artist names from your library, not
   anything that identifies you.
+- **LRCLIB** (lrclib.net), only if you turn on "Find lyrics online". For each song you play that has no
+  timed lyrics of its own, eSync sends its artist, title, album and length, not anything that identifies you.
 - **Google sign-in and the Google Drive API**, only on the phone and only if you sign in.
 - **Dropbox, Microsoft (OneDrive) or your WebDAV server**, only on the phone and only if
   you sign in to that service.

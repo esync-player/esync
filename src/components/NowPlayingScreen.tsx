@@ -11,10 +11,15 @@ import RepeatIcon from "@mui/icons-material/RepeatRounded";
 import RepeatOneIcon from "@mui/icons-material/RepeatOneRounded";
 import QueueMusicIcon from "@mui/icons-material/QueueMusicRounded";
 import BedtimeIcon from "@mui/icons-material/BedtimeOutlined";
+import LyricsIcon from "@mui/icons-material/LyricsOutlined";
 import MusicNoteIcon from "@mui/icons-material/MusicNoteRounded";
 import { api, formatQuality, formatTime, SleepView } from "../api";
 import { usePlayer, usePlayerClock } from "../player/PlayerContext";
 import StarSlider from "./StarSlider";
+import LyricsPanel from "../lyrics/LyricsPanel";
+
+/** Lyrics in place of the cover, remembered. */
+const WORDS_KEY = "esync.player-lyrics";
 
 const SLEEP_MINUTES = [15, 30, 45, 60, 90];
 
@@ -27,6 +32,11 @@ export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boo
   const [sleep, setSleep] = useState<SleepView | null>(null);
   const [sleepMenu, setSleepMenu] = useState<HTMLElement | null>(null);
   const [pathOpen, setPathOpen] = useState(false);
+  const [words, setWordsState] = useState(() => localStorage.getItem(WORDS_KEY) === "1");
+  const setWords = (on: boolean) => {
+    setWordsState(on);
+    localStorage.setItem(WORDS_KEY, on ? "1" : "0");
+  };
   const rel = status?.rel ?? null;
   const track = rel ? player.byRel.get(rel) : undefined;
   const podShow = status?.podcast?.show_id ?? null;
@@ -70,14 +80,17 @@ export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boo
         <Stack direction="row" alignItems="center">
           <IconButton aria-label="Close player" edge="start" onClick={onClose}><ExpandMoreIcon fontSize="large" /></IconButton>
           <Typography variant="body2" color="text.secondary" noWrap sx={{ flex: 1, textAlign: "center", px: 1 }}>{track?.album ?? ""}</Typography>
+          {track && <IconButton aria-label="Lyrics" aria-pressed={words} color={words ? "primary" : "default"} onClick={() => setWords(!words)}><LyricsIcon /></IconButton>}
           <IconButton aria-label="Queue" edge="end" onClick={onQueue}><QueueMusicIcon /></IconButton>
         </Stack>
 
-        <Box sx={{ flex: 1, minHeight: 0, display: "grid", placeItems: "center" }}>
+        {words && track ? (
+          <Box sx={{ flex: 1, minHeight: 0, width: "100%", maxWidth: 720, alignSelf: "center" }}>{open && <LyricsPanel size={24} pad={0} />}</Box>
+        ) : <Box sx={{ flex: 1, minHeight: 0, display: "grid", placeItems: "center" }}>
           <Box sx={{ width: "100%", maxWidth: "min(100%, 48vh)", aspectRatio: "1", borderRadius: 3, overflow: "hidden", bgcolor: "action.hover", display: "grid", placeItems: "center", boxShadow: 6 }}>
             {art ? <img src={art} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <MusicNoteIcon sx={{ fontSize: 96 }} color="disabled" />}
           </Box>
-        </Box>
+        </Box>}
 
         {/* Stars sit under the cover, away from the seek bar: the title is
             between them, so a seek can't land on a star. */}

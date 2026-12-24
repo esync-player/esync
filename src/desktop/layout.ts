@@ -7,6 +7,8 @@ export interface Layout {
   /** Queue width and player height in the main window, in pixels. */
   queueW: number;
   playerH: number;
+  /** What the main window's side section shows. */
+  side: "queue" | "lyrics";
   /** Windows stick to each other and to the screen's edges. */
   snap: boolean;
   /** Windows stuck to the main window move with it. */
@@ -24,7 +26,7 @@ export const PLAYER_H = 104;
 
 const KEY = "rbsync.layout";
 const EVENT = "esync-layout";
-const DEFAULTS: Layout = { queueW: QUEUE_W, playerH: PLAYER_H, snap: true, dock: true, bright: 60, closeToMini: true, mini: null };
+const DEFAULTS: Layout = { queueW: QUEUE_W, playerH: PLAYER_H, side: "queue", snap: true, dock: true, bright: 60, closeToMini: true, mini: null };
 
 export function loadLayout(): Layout {
   try {

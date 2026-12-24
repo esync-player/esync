@@ -212,7 +212,7 @@ pub fn gather(root: &Path, folder: &str, songs: Vec<Track>, orphans: Vec<String>
 
 /// A title with the parts that differ between releases of the same
 /// recording taken off: featured artists and remaster notes.
-fn core_title(title: &str) -> String {
+pub(crate) fn core_title(title: &str) -> String {
     let mut t = title.trim().to_string();
     // Bracketed notes: "(feat. X)", "[Remastered 2009]".
     loop {

@@ -17,7 +17,6 @@ import type { LibrarySection } from "../phone/SearchPage";
 import { useDjMode } from "../phone/dj";
 import { DISPLAY, SMALL_R } from "../phone/look";
 import { PaneWidth } from "../phone/wide";
-import { QueueList } from "../components/QueueDrawer";
 import SoundDialog from "../components/SoundDialog";
 import WelcomeDialog from "../components/WelcomeDialog";
 import { UpdateBanner } from "../components/Updates";
@@ -25,6 +24,7 @@ import DjBanner from "../shell/DjBanner";
 import SectionChips from "../shell/SectionChips";
 import { useVisPrefs } from "../vis/prefs";
 import EMenu from "./EMenu";
+import SidePanel from "./SidePanel";
 import PlayerPanel from "./PlayerPanel";
 import Splitter, { SPLIT } from "./Splitter";
 import TitleStrip, { STRIP_H, StripButton } from "./TitleStrip";
@@ -133,7 +133,7 @@ function Main({ settings, updateSettings, notify }: ShellApi) {
             <Splitter across order={queueLeft ? 1 : 3} label="Resize the queue" value={queueW} sign={queueLeft ? 1 : -1} min={MIN.queue} max={Math.max(MIN.queue, inner - SPLIT - MIN.library)}
               onChange={(v) => setLayout({ queueW: v })} onReset={() => setLayout({ queueW: QUEUE_W })} />
             <Panel order={queueLeft ? 0 : 4} width={queueW}>
-              <QueueList notify={notify} indent={corner === "queue" ? `${BADGE_ROOM}px` : 1.75} />
+              <SidePanel notify={notify} indent={corner === "queue" ? `${BADGE_ROOM}px` : 1.75} />
             </Panel>
           </Box>
           {!rolled && (

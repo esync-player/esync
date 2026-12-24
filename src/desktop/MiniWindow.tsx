@@ -17,6 +17,7 @@ import VisCanvas from "../vis/VisCanvas";
 import { useLayout } from "./layout";
 import { MINI_PAD, MINI_TAG, miniSize, SHAPES } from "./mini";
 import { useArt, useSong } from "./playing";
+import { useLine, useLyrics, useSongClock } from "../lyrics/lyrics";
 import { closeWin, showMain, sizeMini, useWinDrag } from "./windows";
 
 export default function MiniWindow() {
@@ -45,7 +46,12 @@ function Mini() {
   const playing = status?.state === "playing";
   const stopped = !status || (status.state === "stopped" && !status.path);
   const title = stopped ? "Nothing playing" : song?.title ?? status.podcast?.title ?? status.path?.split(/[\\/]/).pop() ?? "";
-  const by = stopped ? "" : song?.artist ?? status.podcast?.show ?? "";
+  // The line being sung stands in for the artist.
+  const clock = useSongClock();
+  const lyrics = useLyrics(clock.rel);
+  const line = useLine(lyrics, clock);
+  const sung = playing && !lyrics?.hidden ? lyrics?.lines[line]?.text : "";
+  const by = stopped ? "" : sung || (song?.artist ?? status.podcast?.show ?? "");
   const buttons = [
     { label: "Previous song", icon: <SkipPreviousIcon />, go: () => player.command("prev") },
     { label: playing ? "Pause" : "Play", icon: playing ? <PauseIcon /> : <PlayArrowIcon />, go: () => player.command("toggle") },
