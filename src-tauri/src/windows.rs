@@ -229,10 +229,29 @@ fn deck(app: &AppHandle) -> Vec<(String, Rect)> {
 
 // ---------------------------------------------------------------- dragging
 
+/// On Wayland (most Linux desktops) a program can't see or set where its
+/// windows are: the desktop itself moves them, so nothing here snaps or docks.
+fn wayland(w: &WebviewWindow) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+        w.display_handle().is_ok_and(|d| matches!(d.as_raw(), RawDisplayHandle::Wayland(_)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = w;
+        false
+    }
+}
+
 /// A window's title strip is being dragged. `x` and `y` are where the pointer
-/// went down on the window, as a share of its size.
+/// went down on the window, as a share of its size. True when the system
+/// moves the window from here on.
 #[tauri::command]
-pub fn win_drag(app: AppHandle, window: WebviewWindow, st: State<'_, Windows>, x: f64, y: f64, snap: bool, dock: bool) -> CmdResult<()> {
+pub fn win_drag(app: AppHandle, window: WebviewWindow, st: State<'_, Windows>, x: f64, y: f64, snap: bool, dock: bool) -> CmdResult<bool> {
+    if wayland(&window) {
+        return window.start_dragging().map(|_| true).map_err(err);
+    }
     let name = window.label().to_string();
     let at = cursor(&window).ok_or("no pointer")?;
     let full = window.is_maximized().unwrap_or(false);
@@ -259,7 +278,7 @@ pub fn win_drag(app: AppHandle, window: WebviewWindow, st: State<'_, Windows>, x
     // The pointer has moved on since it went down.
     let grab = if full { ((at.0 - r.x) / k, (at.1 - r.y) / k) } else { (x * r.w / k, y * r.h / k) };
     *st.drag.lock().unwrap() = Some(Drag { snap: snap && is_deck(&name), label: name, grab, along });
-    Ok(())
+    Ok(false)
 }
 
 /// The pointer moved: the window follows it.
@@ -641,7 +660,7 @@ pub fn closed(app: &AppHandle, name: &str) {
 // ------------------------------------------------------------- arrangement
 
 /// The main window's smallest size (also in the tauri.<system>.conf.json files).
-const MAIN_MIN: (f64, f64) = (800.0, 480.0);
+const MAIN_MIN: (f64, f64) = if cfg!(target_os = "linux") { (700.0, 480.0) } else { (800.0, 480.0) };
 
 fn saved_path(app: &AppHandle) -> CmdResult<std::path::PathBuf> {
     Ok(crate::dirs::config(app).map_err(err)?.join("windows.json"))
@@ -702,7 +721,13 @@ pub fn start(app: &AppHandle) {
     if let Some(p) = saved.places.get("main") {
         put_back(&main, *p, &screens(&main), MAIN_MIN);
     }
-    if saved.maximized {
+    // The first time, on a screen it doesn't fit (a small tablet): fill it.
+    let too_big = !saved.places.contains_key("main")
+        && main.inner_size().is_ok_and(|s| {
+            let areas = screens(&main);
+            !areas.is_empty() && areas.iter().all(|(a, _)| a.w < s.width as f64 || a.h < s.height as f64)
+        });
+    if saved.maximized || too_big {
         let _ = main.maximize();
     }
     let _ = main.show();

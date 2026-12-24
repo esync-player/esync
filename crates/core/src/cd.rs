@@ -255,7 +255,7 @@ pub fn parse_lookup(json: &Value, disc_id: &str, audio_tracks: usize) -> Vec<CdR
 }
 
 /// The drive's maker and model ("ASUS BW-16D1X-U"), for the rip log and to
-/// match the read offset in older rip logs. Windows only for now.
+/// match the read offset in older rip logs. Not on a Mac yet.
 #[cfg(windows)]
 pub fn drive_model(path: &str) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
@@ -308,7 +308,17 @@ pub fn drive_model(path: &str) -> Option<String> {
     }
 }
 
-#[cfg(not(windows))]
+/// `/dev/sr0`: what the kernel read from the drive.
+#[cfg(target_os = "linux")]
+pub fn drive_model(path: &str) -> Option<String> {
+    let dev = std::path::Path::new(path).file_name()?;
+    let dir = std::path::Path::new("/sys/block").join(dev).join("device");
+    let text = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    let name = format!("{} {}", text("vendor"), text("model")).split_whitespace().collect::<Vec<_>>().join(" ");
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn drive_model(_path: &str) -> Option<String> {
     None
 }

@@ -85,7 +85,13 @@ export function useWinDrag() {
         d.moving = true;
         d.busy = true;
         const { snap, dock } = loadLayout();
-        invoke("win_drag", { ...d.at, snap, dock }).catch(() => {}).finally(() => { d.busy = false; step(); });
+        const el = e.currentTarget;
+        invoke<boolean>("win_drag", { ...d.at, snap, dock }).then((system) => {
+          if (!system || drag.current !== d) return;
+          // The desktop moves the window from here, and keeps the pointer.
+          drag.current = null;
+          if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+        }).catch(() => {}).finally(() => { d.busy = false; step(); });
         return;
       }
       step();

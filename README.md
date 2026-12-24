@@ -2,7 +2,7 @@
 
 # eSync
 
-A free music player and library app for Windows and Mac, with an AI DJ that builds radio-style shows from your own music, and two-way sync to an iPod running [Rockbox](https://www.rockbox.org/).
+A free music player and library app for Windows, Mac and Fedora Linux, with an AI DJ that builds radio-style shows from your own music, and two-way sync to an iPod running [Rockbox](https://www.rockbox.org/).
 
 Everything runs on your computer. The DJ's AI and voices are free downloads that work offline; nothing about your library is uploaded.
 
@@ -12,6 +12,7 @@ Get the newest installer from [Releases](https://github.com/esync-player/esync/r
 
 - **Windows 10/11:** `eSync-<version>-setup.exe`. Installs for your user only (no admin needed) and updates itself.
 - **Mac (Apple silicon, macOS 11+):** `eSync-<version>-mac.dmg`. Open it and drag eSync to Applications. The app isn't signed with an Apple Developer ID, so the first time you open it macOS blocks it: open **System Settings › Privacy & Security**, click **Open Anyway** next to "eSync was blocked", and confirm. After that it opens normally and updates itself.
+- **Fedora Linux (64-bit Intel or AMD):** `eSync-<version>-fedora.rpm`. Double-click it and press Install (or run `sudo dnf install ./eSync-<version>-fedora.rpm`). It updates itself, asking for your password each time.
 
 ## Getting started
 
@@ -34,7 +35,7 @@ Get the newest installer from [Releases](https://github.com/esync-player/esync/r
 
 ## Your data
 
-Settings, the library database and the DJ's history live in the app's data folder (`%APPDATA%\dev.rbsync.app` on Windows, `~/Library/Application Support/dev.rbsync.app` on Mac); the DJ's downloads live in the local data folder (`dj-voice`). Online lookups send only artist names (to MusicBrainz and Wikidata) and fetch public news feeds; turn them off on the DJ page. "Find lyrics online" (off until you turn it on) sends the playing song's artist, title, album and length to LRCLIB.
+Settings, the library database and the DJ's history live in the app's data folder (`%APPDATA%\dev.rbsync.app` on Windows, `~/Library/Application Support/dev.rbsync.app` on Mac, `~/.local/share/dev.rbsync.app` and `~/.config/dev.rbsync.app` on Linux); the DJ's downloads live in the local data folder (`dj-voice`). Online lookups send only artist names (to MusicBrainz and Wikidata) and fetch public news feeds; turn them off on the DJ page. "Find lyrics online" (off until you turn it on) sends the playing song's artist, title, album and length to LRCLIB.
 
 ## Develop
 

@@ -70,19 +70,41 @@ pub fn eject(root: &Path) -> Result<()> {
 #[cfg(all(unix, not(target_os = "macos")))]
 pub fn eject(root: &Path) -> Result<()> {
     run("sync", &[])?;
-    run("udisksctl", &["unmount", "--block-device", &mount_source(root)?]).or_else(|_| run("umount", &[&root.display().to_string()]))
+    let dev = mount_source(root)?;
+    run("udisksctl", &["unmount", "--no-user-interaction", "--block-device", &dev]).or_else(|e| {
+        // The first error says why (a busy drive, usually).
+        run("umount", &[&root.display().to_string()]).map_err(|_| {
+            if e.to_string().contains("busy") {
+                Error::Other("The iPod is still in use. Close any program or Files window that has files open on it, then try again.".into())
+            } else {
+                e
+            }
+        })
+    })?;
+    // Then let go of the drive, so the iPod leaves its USB screen (what the
+    // Files app's eject button does). It's already safe to unplug, so a
+    // failure here is no problem.
+    let _ = run("udisksctl", &["power-off", "--no-user-interaction", "--block-device", &dev]);
+    Ok(())
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn mount_source(root: &Path) -> Result<String> {
-    let mounts = std::fs::read_to_string("/proc/mounts")?;
+    source_in(&std::fs::read_to_string("/proc/mounts")?, root)
+}
+
+/// `/proc/mounts` writes a space in a name as `\040` (and a tab, newline and
+/// backslash the same way).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn source_in(mounts: &str, root: &Path) -> Result<String> {
     let target = root.display().to_string();
+    let plain = |s: &str| s.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\");
     mounts
         .lines()
         .find_map(|l| {
             let mut f = l.split_whitespace();
             let src = f.next()?;
-            (f.next()? == target.trim_end_matches('/')).then(|| src.to_string())
+            (plain(f.next()?) == target.trim_end_matches('/')).then(|| src.to_string())
         })
         .ok_or_else(|| Error::Other(format!("{target} isn't mounted")))
 }
@@ -94,5 +116,17 @@ fn run(cmd: &str, args: &[&str]) -> Result<()> {
         Ok(())
     } else {
         Err(Error::Other(String::from_utf8_lossy(&out.stderr).trim().to_string()))
+    }
+}
+
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_drive_behind_a_folder() {
+        let mounts = "/dev/sda2 / ext4 rw 0 0\n/dev/sdb2 /run/media/me/MY\\040IPOD vfat rw 0 0\n";
+        assert_eq!(source_in(mounts, Path::new("/run/media/me/MY IPOD/")).unwrap(), "/dev/sdb2");
+        assert!(source_in(mounts, Path::new("/run/media/me/OTHER")).is_err());
     }
 }

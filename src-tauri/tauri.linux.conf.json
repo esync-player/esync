@@ -8,12 +8,37 @@
         "backgroundColor": "#0A0A0C",
         "width": 1180,
         "height": 760,
-        "minWidth": 800,
+        "minWidth": 700,
         "minHeight": 480,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows",
         "decorations": false,
         "visible": false
       }
     ]
+  },
+  "bundle": {
+    "targets": [
+      "rpm"
+    ],
+    "category": "Music",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png"
+    ],
+    "linux": {
+      "rpm": {
+        "depends": [
+          "alsa-lib"
+        ],
+        "recommends": [
+          "pipewire-alsa",
+          "ffmpeg-free",
+          "gnome-keyring",
+          "libssl.so.3()(64bit)"
+        ]
+      }
+    }
   }
 }

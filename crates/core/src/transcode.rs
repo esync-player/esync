@@ -251,8 +251,8 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-/// Install ffmpeg with winget (Windows) or Homebrew (Mac, if it's
-/// installed). Blocks until the installer exits.
+/// Install ffmpeg with winget (Windows), Homebrew (Mac, if it's
+/// installed) or dnf (Fedora). Blocks until the installer exits.
 pub fn install_ffmpeg() -> Result<()> {
     if cfg!(target_os = "macos") {
         let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].into_iter().map(PathBuf::from).find(|p| p.is_file());
@@ -264,6 +264,15 @@ pub fn install_ffmpeg() -> Result<()> {
             Ok(())
         } else {
             Err(Error::Other(format!("Homebrew failed: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("").trim())))
+        };
+    }
+    if cfg!(target_os = "linux") && Path::new("/usr/bin/dnf").is_file() {
+        // Fedora: asks for the password in a window of the system's own.
+        let out = Command::new("pkexec").args(["dnf", "install", "-y", "ffmpeg-free"]).output()?;
+        return if out.status.success() {
+            Ok(())
+        } else {
+            Err(Error::Other(String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("the installer stopped").trim().to_string()))
         };
     }
     if !cfg!(windows) {

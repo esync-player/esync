@@ -164,21 +164,48 @@ pub async fn install_update(app: AppHandle, state: State<'_, AppState>, st: Stat
     let update = st.pending.lock().unwrap().take().ok_or("Check for updates first.")?;
     let mut done = 0usize;
     let h = app.clone();
-    let res = update
-        .download_and_install(
-            move |chunk, total| {
-                done += chunk;
-                let _ = h.emit("update-progress", serde_json::json!({ "done": done, "total": total }));
-            },
-            || {},
-        )
-        .await;
+    let progress = move |chunk: usize, total: Option<u64>| {
+        done += chunk;
+        let _ = h.emit("update-progress", serde_json::json!({ "done": done, "total": total }));
+    };
+    #[cfg(not(target_os = "linux"))]
+    let res = update.download_and_install(progress, || {}).await.map_err(err);
+    #[cfg(target_os = "linux")]
+    let res = match update.download(progress, || {}).await {
+        Ok(package) => install_package(&app, package).await,
+        Err(e) => Err(err(e)),
+    };
     if let Err(e) = res {
         *st.pending.lock().unwrap() = Some(update);
         return Err(format!("The update couldn't be installed: {e}"));
     }
     // Windows: the installer has taken over and the app is exiting.
     app.restart();
+}
+
+/// Fedora: put the new package in with dnf (the system asks for the
+/// password in its own window). The updater would use `rpm -U`, which Fedora
+/// 45 refuses for packages without a signature in the system's list; this
+/// package's own signature was checked when it was downloaded.
+#[cfg(target_os = "linux")]
+async fn install_package(app: &AppHandle, package: Vec<u8>) -> Result<(), String> {
+    let dir = crate::dirs::cache(app).map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        let file = dir.join("eSync-update.rpm");
+        std::fs::write(&file, package).map_err(err)?;
+        let out = std::process::Command::new("pkexec").args(["dnf", "install", "-y"]).arg(&file).output();
+        let _ = std::fs::remove_file(&file);
+        let out = out.map_err(err)?;
+        match out.status.code() {
+            Some(0) => Ok(()),
+            // pkexec: the password window was closed, or the password was wrong.
+            Some(126 | 127) => Err("the password wasn't entered.".into()),
+            _ => Err(String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("dnf stopped.").trim().to_string()),
+        }
+    })
+    .await
+    .map_err(err)?
 }
 
 // ------------------------------------------------------------------- firmware

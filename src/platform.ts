@@ -69,6 +69,17 @@ export const isIOS = os === "ios" || /iPhone|iPad|iPod/i.test(navigator.userAgen
 /** A phone or tablet (Android, iPhone, iPad): the touch layouts. */
 export const isPhone = !!android || isIOS || /Android/i.test(navigator.userAgent);
 
+let lastTouch = -Infinity;
+for (const t of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+  window.addEventListener(t, (e) => { if ((e as PointerEvent).pointerType === "touch") lastTouch = performance.now(); }, { capture: true, passive: true });
+}
+
+/**
+ * Did a finger do this? On Linux a tap arrives twice, as a touch and then
+ * as a mouse click in the same place, so the mouse just after a touch counts.
+ */
+export const byTouch = (e: { pointerType: string }) => e.pointerType === "touch" || (e.pointerType === "mouse" && performance.now() - lastTouch < 700);
+
 /**
  * A tablet (or a big phone unfolded): enough room for the side rail and
  * wide pages instead of the phone's bottom tabs. Follows rotation.

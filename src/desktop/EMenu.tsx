@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
 import { MARK_PATH } from "../components/BrandMark";
+import { byTouch } from "../platform";
 import { useSkin } from "../Shell";
 import { SURFACES } from "../skins/surfaces";
 import { LineIcon } from "./TitleStrip";
@@ -115,6 +116,22 @@ export default function EMenu({ hidden, onPick }: {
   };
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
+  // A finger can't point: tapping the "e" opens the tray (Settings is its
+  // first button), and tapping it again or anywhere else closes it.
+  const box = useRef<HTMLDivElement>(null);
+  const touched = useRef<{ wasOut: boolean } | null>(null);
+  useEffect(() => {
+    if (!out) return;
+    const away = (e: PointerEvent) => {
+      if (!byTouch(e) || box.current?.contains(e.target as Node)) return;
+      setOut(false);
+      setOver(null);
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, [out]);
+  const mouse = (f: () => void) => (e: React.PointerEvent) => { if (!byTouch(e)) f(); };
+
   const items = ITEMS.filter((i) => !hidden?.includes(i.id));
   const width = FIRST_W + (items.length - 1) * ITEM_W + 2;
   // Settings (what clicking the "e" does) is lit until another window is
@@ -122,7 +139,12 @@ export default function EMenu({ hidden, onPick }: {
   const other = items.some((i) => i.id !== "set" && (open.has(i.id) || over === i.id));
 
   return (
-    <Box data-nodrag onPointerEnter={enter} onPointerLeave={leave} onFocus={enter} onBlur={leave}
+    <Box ref={box} data-nodrag onPointerEnter={mouse(enter)} onPointerLeave={mouse(leave)} onFocus={enter} onBlur={leave}
+      onPointerDownCapture={(e: React.PointerEvent) => { 
+        // (Only the first of a tap's two events knows how the tray was.)
+        if (e.pointerType === "touch") touched.current = { wasOut: out };
+        else if (!byTouch(e)) touched.current = null;
+      }}
       sx={{ position: "absolute", left: 0, top: 0, zIndex: 20, height: 87, width: out ? 43 + width + 10 : 87 }}>
       <Box component="nav" aria-label="eSync windows"
         sx={{ position: "absolute", left: 43, top: 3, height: BADGE, overflow: "hidden", bgcolor: "var(--solid)", backgroundImage: "var(--tex)", border: "1px solid var(--line2)", borderRadius: "0 var(--r) var(--r) 0",
@@ -136,8 +158,11 @@ export default function EMenu({ hidden, onPick }: {
             const first = it.id === "set";
             const wait = out ? 70 + i * 45 : 0;
             return (
-              <ButtonBase key={it.id} aria-pressed={isOpen} onPointerEnter={() => setOver(it.id)} onPointerLeave={() => setOver(null)} onFocus={() => setOver(it.id)}
-                onClick={() => onPick(it.id, isOpen)}
+              <ButtonBase key={it.id} aria-pressed={isOpen} onPointerEnter={mouse(() => setOver(it.id))} onPointerLeave={mouse(() => setOver(null))} onFocus={() => setOver(it.id)}
+                onClick={() => {
+                  onPick(it.id, isOpen);
+                  if (touched.current) { setOut(false); setOver(null); }
+                }}
                 sx={{ position: "relative", width: first ? FIRST_W : ITEM_W, pl: first ? "42px" : 0, height: 80, flexShrink: 0, flexDirection: "column", gap: "6px", fontSize: 11.5, fontWeight: 600,
                   bgcolor: lit ? "var(--acc)" : "transparent", color: lit ? "var(--onacc)" : "text.primary",
                   opacity: first || out ? 1 : 0, transform: first || out ? "none" : "scale(.6)",
@@ -150,7 +175,15 @@ export default function EMenu({ hidden, onPick }: {
           })}
         </Box>
       </Box>
-      <ButtonBase aria-label="Settings" onClick={() => onPick("set", false)} onPointerEnter={() => setOver(null)}
+      <ButtonBase aria-label="Settings" onPointerEnter={() => setOver(null)}
+        onClick={() => {
+          const t = touched.current;
+          touched.current = null;
+          if (!t) return onPick("set", false);
+          window.clearTimeout(timer.current);
+          setOut(!t.wasOut);
+          setOver(null);
+        }}
         sx={{ position: "absolute", left: "2.5px", top: "2.5px", width: BADGE, height: BADGE, borderRadius: "50%", color: "var(--mark)", "&.Mui-focusVisible": { outline: "2px solid var(--acct)", outlineOffset: 1 } }}>
         {/* The circle and the "e" are one drawing, so they can't drift apart. */}
         <svg viewBox="-4 -4 520 520" width={BADGE} height={BADGE} aria-hidden style={{ display: "block" }}>

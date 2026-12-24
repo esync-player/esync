@@ -8,7 +8,7 @@ import FolderField from "../components/FolderField";
 import { CloudBrowse, CloudService, CopyFormat, DriveFolder, DriveStatus, Settings } from "../api";
 import { FORMATS, formatInfo } from "../formats";
 import { AboutSection } from "../components/Updates";
-import { android, isIOS, isPhone } from "../platform";
+import { android, isIOS, isPhone, os } from "../platform";
 import { usePlayer } from "../player/PlayerContext";
 import { useVisPrefs, KeyboardStyle, VisPrefs } from "../vis/prefs";
 import { setKeyboardLighting } from "../vis/keyboard";
@@ -120,7 +120,7 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
         <ToggleButtonGroup exclusive value={themePref} onChange={(_, v) => v && onThemeChange(v)} aria-label="Theme" size="small">
           <ToggleButton value="light" sx={{ px: 3 }}>Light</ToggleButton>
           <ToggleButton value="dark" sx={{ px: 3 }}>Dark</ToggleButton>
-          <ToggleButton value="system" sx={{ px: 3 }}>{isPhone ? "Match phone" : navigator.userAgent.includes("Mac") ? "Match macOS" : "Match Windows"}</ToggleButton>
+          <ToggleButton value="system" sx={{ px: 3 }}>{isPhone ? "Match phone" : os === "macos" ? "Match macOS" : os === "linux" ? "Match system" : "Match Windows"}</ToggleButton>
         </ToggleButtonGroup>
         {!isPhone && <Typography variant="body2" color="text.secondary">For eSync's standard look. Skins have colours of their own.</Typography>}
       </Section>

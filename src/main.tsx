@@ -7,7 +7,7 @@ import "@fontsource/barlow-semi-condensed/latin-600.css";
 import "@fontsource/barlow-semi-condensed/latin-700.css";
 import "@fontsource/bricolage-grotesque/latin-600.css";
 import "@fontsource/bricolage-grotesque/latin-700.css";
-import { isIOS, isPhone } from "./platform";
+import { byTouch, isIOS, isPhone, os } from "./platform";
 import type { ToolId } from "./desktop/windows";
 import { startKeyboardLighting } from "./vis/keyboard";
 
@@ -24,6 +24,25 @@ if (isIOS) {
   r.left = "env(safe-area-inset-left)";
   r.transform = "translateZ(0)";
   r.overflow = "hidden";
+}
+
+// Fingers can't hover. While the computer's touchscreen is in use, the
+// buttons that show up under the mouse stay in view; the mouse hides them again.
+if (!isPhone) {
+  const touch = document.createElement("style");
+  touch.textContent = "html.touch :is(.play, .rm, .ban, .es-close) { opacity: 1 !important; visibility: visible !important; }";
+  document.head.append(touch);
+  const by = (e: PointerEvent) => document.documentElement.classList.toggle("touch", byTouch(e));
+  window.addEventListener("pointerdown", by, { capture: true, passive: true });
+  window.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") by(e); }, { capture: true, passive: true });
+}
+
+// Linux: press and hold (or right-click) where eSync has no menu of its own
+// would open the web view's Back and Reload menu. Text boxes keep theirs.
+if (os === "linux") {
+  window.addEventListener("contextmenu", (e) => {
+    if (!(e.target as HTMLElement).closest?.("input, textarea")) e.preventDefault();
+  });
 }
 
 // The visualizer (Butterchurn and its presets, a few MB) loads only when it's opened.

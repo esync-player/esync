@@ -1,4 +1,4 @@
-# Builds eSync for Windows, Mac, Android and iPhone/iPad and publishes it as an update
+# Builds eSync for Windows, Mac, Linux (Fedora), Android and iPhone/iPad and publishes it as an update
 # that installed copies pick up by themselves.
 #
 # Builds run ONLY in the public project (esync-player/esync), where GitHub
@@ -221,6 +221,75 @@ jobs:
           path: out/
           retention-days: 30
 
+  # Fedora (and other systems that use .rpm packages), 64-bit Intel and AMD.
+  # Optional, like the Mac build.
+  linux:
+    if: github.repository == 'esync-player/esync'
+    runs-on: ubuntu-24.04
+    env:
+      PUBLISH: ${{ github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-linux
+
+      - name: Set the version
+        id: ver
+        run: |
+          v="1.0.${{ github.run_number }}"
+          node -e "const f='src-tauri/tauri.conf.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.version='$v';fs.writeFileSync(f,JSON.stringify(c,null,2))"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Put the newest firmware inside the package
+        run: |
+          git fetch -q --depth 1 origin firmware-builds || { echo "::warning::No firmware-builds branch; the package carries no firmware."; exit 0; }
+          for f in $(git ls-tree --name-only FETCH_HEAD); do
+            case "$f" in *.zip|*.txt) git cat-file blob "FETCH_HEAD:$f" > "src-tauri/firmware-bundled/$f" ;; esac
+          done
+
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libasound2-dev librsvg2-dev libxdo-dev rpm
+
+      - run: npm ci --no-fund --no-audit
+
+      - name: Build the package
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            npx tauri build
+          elif [ "$PUBLISH" = "true" ]; then
+            echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is missing, so this build can't be published as an update."
+            exit 1
+          else
+            npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          fi
+
+      - name: Collect the package
+        run: |
+          mkdir out
+          rpm=$(ls target/release/bundle/rpm/*.rpm | head -1)
+          cp "$rpm" out/esync-linux.rpm
+          if [ -f "$rpm.sig" ]; then cp "$rpm.sig" out/esync-linux.rpm.sig; fi
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esync-linux-${{ steps.ver.outputs.version }}
+          path: out/
+          retention-days: 30
+
   # The Android app: one APK for 64-bit ARM phones (nearly all of them) and
   # 32-bit ones (older and budget "Go edition" phones). Signed with eSync's Android key from the ANDROID_KEYSTORE secret
   # ("password:base64 of the .jks file", key alias "esync") so each APK
@@ -409,7 +478,7 @@ jobs:
   # Only main reaches the installed app. A Mac or Android build is optional:
   # if one fails, Windows still publishes.
   publish:
-    needs: [build, mac, android, ios]
+    needs: [build, mac, linux, android, ios]
     if: always() && needs.build.result == 'success' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
@@ -428,6 +497,12 @@ jobs:
         if: needs.mac.result == 'success'
         with:
           name: rockbox-sync-mac-${{ needs.build.outputs.version }}
+          path: out
+
+      - uses: actions/download-artifact@v4
+        if: needs.linux.result == 'success'
+        with:
+          name: esync-linux-${{ needs.build.outputs.version }}
           path: out
 
       # Phones: only an APK signed with eSync's key can update an installed copy.
@@ -463,6 +538,11 @@ jobs:
                --arg url "https://api.github.com/repos/${GITHUB_REPOSITORY}/contents/rockbox-sync-mac.app.tar.gz?ref=app-updates" \
                '.platforms["darwin-aarch64"] = {signature: $sig, url: $url}' latest.json > l && mv l latest.json
           fi
+          if [ -s esync-linux.rpm.sig ]; then
+            jq --arg sig "$(cat esync-linux.rpm.sig)" \
+               --arg url "https://api.github.com/repos/${GITHUB_REPOSITORY}/contents/esync-linux.rpm?ref=app-updates" \
+               '.platforms["linux-x86_64-rpm"] = {signature: $sig, url: $url}' latest.json > l && mv l latest.json
+          fi
           # Phones download the APK from the release in their browser.
           if [ -s ../apk/esync-android.apk ]; then
             jq --arg v "$VERSION" \
@@ -486,6 +566,10 @@ jobs:
           if [ "${{ needs.mac.result }}" = "success" ] && [ -f out/rockbox-sync-mac.dmg ]; then
             cp out/rockbox-sync-mac.dmg "rel/eSync-${VERSION}-mac.dmg"
             files+=("rel/eSync-${VERSION}-mac.dmg")
+          fi
+          if [ "${{ needs.linux.result }}" = "success" ] && [ -f out/esync-linux.rpm ]; then
+            cp out/esync-linux.rpm "rel/eSync-${VERSION}-fedora.rpm"
+            files+=("rel/eSync-${VERSION}-fedora.rpm")
           fi
           if [ -s apk/esync-android.apk ]; then
             cp apk/esync-android.apk "rel/eSync-${VERSION}.apk"

@@ -52,6 +52,10 @@ winreg = "0.56"
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
 
+# Linux: the desktop's keyring (GNOME Keyring, KWallet) over D-Bus.
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+
 # iPhone and iPad: the audio session (music with the screen locked) and
 # the phone's own voice for the DJ.
 [target.'cfg(target_os = "ios")'.dependencies]

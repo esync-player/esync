@@ -1,6 +1,7 @@
 // Settings › Windows: how eSync's windows behave on the computer.
 import { Box, Button, Card, CardContent, FormControlLabel, Slider, Stack, Switch, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
 import { useVisPrefs } from "../vis/prefs";
+import { os } from "../platform";
 import { useLayout } from "./layout";
 import { openWin } from "./windows";
 
@@ -31,8 +32,9 @@ export default function WindowSettings() {
               </Stack>
             </>
           )}
-          {toggle("Windows snap to each other and to the screen's edges", layout.snap, (v) => setLayout({ snap: v }))}
-          {toggle("Windows stuck to the main window move with it", layout.dock, (v) => setLayout({ dock: v }))}
+          {/* On Linux the desktop places windows itself (see wayland() in windows.rs). */}
+          {os !== "linux" && toggle("Windows snap to each other and to the screen's edges", layout.snap, (v) => setLayout({ snap: v }))}
+          {os !== "linux" && toggle("Windows stuck to the main window move with it", layout.dock, (v) => setLayout({ dock: v }))}
           {toggle("The main window's X shrinks eSync to the mini player instead of closing it", layout.xToMini, (v) => setLayout({ xToMini: v }))}
         </Stack>
       </CardContent>

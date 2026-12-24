@@ -70,7 +70,15 @@ pub struct Part {
 }
 
 /// The voice program for this system. Pinned, so an update upstream can't break it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+const TTS_PROGRAM: Part = Part {
+    id: "tts-program",
+    label: "Voice program (sherpa-onnx)",
+    url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-linux-x64-shared.tar.bz2",
+    size: 29_936_514,
+    dest: "sherpa",
+};
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const TTS_PROGRAM: Part = Part {
     id: "tts-program",
     label: "Voice program (sherpa-onnx)",
@@ -145,6 +153,16 @@ pub const LLM_PROGRAM_MAC: Part = Part {
     dest: "llm",
 };
 
+/// Linux: the processor-only build.
+#[cfg(target_os = "linux")]
+pub const LLM_PROGRAM_LINUX: Part = Part {
+    id: "llm-program",
+    label: "AI program (llama.cpp)",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12931/llama-b12931-bin-ubuntu-x64.tar.gz",
+    size: 23_727_716,
+    dest: "llm",
+};
+
 /// Is there an NVIDIA graphics driver on this PC? (Its CUDA driver library
 /// sits in System32.)
 pub fn has_nvidia() -> bool {
@@ -157,7 +175,11 @@ pub fn llm_parts() -> Vec<Part> {
     {
         vec![LLM_PROGRAM_MAC]
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        vec![LLM_PROGRAM_LINUX]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         if has_nvidia() {
             LLM_PARTS_CUDA.to_vec()

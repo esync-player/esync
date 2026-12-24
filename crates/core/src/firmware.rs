@@ -577,7 +577,7 @@ pub fn usb_identity_from_hwid(hwid: &str) -> Option<UsbIdentity> {
     Some(UsbIdentity { id, description, disk_mode })
 }
 
-/// Ask Windows which iPod-like USB devices are plugged in.
+/// Ask the system which iPod-like USB devices are plugged in (not on a Mac yet).
 pub fn usb_identities() -> Vec<UsbIdentity> {
     #[cfg(windows)]
     {
@@ -592,14 +592,53 @@ pub fn usb_identities() -> Vec<UsbIdentity> {
             .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| usb_identity_from_hwid(l.trim())).filter(|u| seen.insert(u.id.clone())).collect())
             .unwrap_or_default();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        usb_identities_in(Path::new("/sys/bus/usb/devices"))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     Vec::new()
+}
+
+/// Linux lists each USB device as a folder with its ids in small files.
+#[cfg(any(target_os = "linux", test))]
+fn usb_identities_in(devices: &Path) -> Vec<UsbIdentity> {
+    let mut seen = BTreeSet::new();
+    std::fs::read_dir(devices)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let id = |f: &str| std::fs::read_to_string(e.path().join(f)).ok().map(|s| s.trim().to_string());
+            let hwid = format!("USB\\VID_{}&PID_{}&REV_{}", id("idVendor")?, id("idProduct")?, id("bcdDevice").unwrap_or_default());
+            usb_identity_from_hwid(&hwid)
+        })
+        .filter(|u| seen.insert(u.id.clone()))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn reads_linux_usb_devices() {
+        let d = tempfile::tempdir().unwrap();
+        for (name, vid, pid, rev) in [("1-1", "05ac", "1261", "0001"), ("1-2", "8087", "0a2a", "0001")] {
+            let dev = d.path().join(name);
+            std::fs::create_dir(&dev).unwrap();
+            for (f, v) in [("idVendor", vid), ("idProduct", pid), ("bcdDevice", rev)] {
+                std::fs::write(dev.join(f), format!("{v}\n")).unwrap();
+            }
+        }
+        // An interface of a device has no ids of its own.
+        std::fs::create_dir(d.path().join("1-1:1.0")).unwrap();
+        let found = usb_identities_in(d.path());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "05ac:1261");
+        assert!(found[0].disk_mode);
+    }
 
     fn image(payload: &[u8], model: &[u8; 4]) -> Vec<u8> {
         let sum = payload.iter().fold(MODEL_NUM, |s, b| s.wrapping_add(*b as u32));
