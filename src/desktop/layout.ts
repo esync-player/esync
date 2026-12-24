@@ -16,7 +16,7 @@ export interface Layout {
   /** How bright the visualizer is behind the main window, in percent. */
   bright: number;
   /** The main window's X leaves the mini player instead of quitting. */
-  closeToMini: boolean;
+  xToMini: boolean;
   /** Mini player shape; null = the one that goes with the skin. */
   mini: MiniShape | null;
 }
@@ -26,7 +26,7 @@ export const PLAYER_H = 104;
 
 const KEY = "rbsync.layout";
 const EVENT = "esync-layout";
-const DEFAULTS: Layout = { queueW: QUEUE_W, playerH: PLAYER_H, side: "queue", snap: true, dock: true, bright: 60, closeToMini: true, mini: null };
+const DEFAULTS: Layout = { queueW: QUEUE_W, playerH: PLAYER_H, side: "queue", snap: true, dock: true, bright: 60, xToMini: false, mini: null };
 
 export function loadLayout(): Layout {
   try {

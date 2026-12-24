@@ -117,7 +117,7 @@ function Main({ settings, updateSettings, notify }: ShellApi) {
           <StripButton icon={rolled ? "unroll" : "roll"} label={rolled ? "Unroll" : "Roll up to the player"} onClick={roll} />
           <StripButton icon="min" label="Minimize" onClick={minimizeWin} />
           <StripButton icon="fill" label="Fill the screen" onClick={() => { if (rolled) setRolled(false); (rolled ? rollWin(null) : Promise.resolve()).then(fillWin); }} />
-          {layout.closeToMini
+          {layout.xToMini
             ? <StripButton icon="close" label="Shrink to the mini player" onClick={() => toMini(true)} />
             : <StripButton icon="close" label="Close eSync" onClick={quit} />}
         </TitleStrip>

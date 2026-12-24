@@ -33,7 +33,7 @@ export default function WindowSettings() {
           )}
           {toggle("Windows snap to each other and to the screen's edges", layout.snap, (v) => setLayout({ snap: v }))}
           {toggle("Windows stuck to the main window move with it", layout.dock, (v) => setLayout({ dock: v }))}
-          {toggle("The main window's X shrinks eSync to the mini player", layout.closeToMini, (v) => setLayout({ closeToMini: v }))}
+          {toggle("The main window's X shrinks eSync to the mini player instead of closing it", layout.xToMini, (v) => setLayout({ xToMini: v }))}
         </Stack>
       </CardContent>
     </Card>
