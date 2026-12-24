@@ -53,6 +53,14 @@ export const STARTERS: Skin[] = [
   { ...base, id: "gallery", name: "Oil Painting", bg: "#20123a", acc: "#ffc64a", a: 76, queue: "left", tex: "canvas", mini: "pill", vis: "eSync · Wet Oil" },
   { ...base, id: "chapel", name: "Cathedral Glass", bg: "#10101c", acc: "#ffb21e", a: 66, r: 4, tex: "glass", mini: "disc", vis: "eSync · Cathedral Glass" },
   { ...base, id: "cutout", name: "Cut Paper", bg: "#f4e6cf", acc: "#d6246e", a: 88, r: 18, font: "bricolage", player: "top", queue: "left", tex: "paper", mini: "disc", vis: "eSync · Cut Paper" },
+  { ...base, id: "dragon", name: "Dragon Parade", bg: "#3a0710", acc: "#f2b843", a: 78, r: 10, font: "bricolage", queue: "left", tex: "lacquer", mini: "disc", vis: "eSync · Dragon Parade" },
+  { ...base, id: "sequin", name: "Flip Sequins", bg: "#2a0b45", acc: "#ff4fb4", a: 74, r: 20, font: "bricolage", tex: "sequins", mini: "disc", vis: "eSync · Flip Sequins" },
+  { ...base, id: "lighthouse", name: "Last Light", bg: "#152238", acc: "#ffd07a", a: 74, r: 6, font: "barlow", tex: "planks", mini: "pill", vis: "eSync · Last Light" },
+  { ...base, id: "bluefire", name: "Blue Fire", bg: "#120d10", acc: "#57a8ff", a: 72, r: 3, player: "top", tex: "rock", mini: "pill", vis: "eSync · Blue Fire" },
+  { ...base, id: "soap", name: "Soap Film", bg: "#0d1433", acc: "#ff9be6", a: 60, r: 26, font: "plain", tex: "film", mini: "disc", vis: "eSync · Soap Film" },
+  { ...base, id: "scroll", name: "Calligraphy Scroll", bg: "#ddd2b8", acc: "#b3261e", a: 74, player: "top", queue: "left", tex: "rice", mini: "disc", vis: "eSync · Calligraphy Scroll" },
+  { ...base, id: "notebook", name: "The S", bg: "#dfe6f2", acc: "#2451c4", a: 76, r: 4, font: "bricolage", tex: "notebook", mini: "pill", vis: "eSync · The S" },
+  { ...base, id: "retro", name: "Not Responding", bg: "#b9bbc4", acc: "#14148f", a: 76, font: "plain", queue: "left", tex: "retro", mini: "pill", vis: "eSync · Not Responding" },
 ];
 
 // ------------------------------------------------------------------ colours
@@ -101,7 +109,7 @@ export function look(s: Skin): Look {
   const dark = luminance(s.bg) < 0.2;
   const end = dark ? "#ffffff" : "#0a0a0c";
   const text = dark ? "#f2f2f4" : "#0f1013";
-  const solid = dark ? mix(s.bg, "#ffffff", 0.05) : mix(s.bg, "#ffffff", s.tex === "brushed" ? 0.3 : 0.75);
+  const solid = dark ? mix(s.bg, "#ffffff", 0.05) : mix(s.bg, "#ffffff", SURFACES[s.tex].whiten ?? 0.75);
   let acct = s.acc;
   for (let n = 0; n < 40 && contrast(acct, solid) < 4.5; n++) acct = mix(acct, end, 0.04);
   const [r, g, b] = rgb(solid);
