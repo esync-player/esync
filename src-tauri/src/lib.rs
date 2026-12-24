@@ -599,6 +599,7 @@ fn sync_stats(app: &AppHandle, s: &Settings, dev_root: &Path, manifest: &mut Man
         app_ratings: if s.sync_ratings && imported { Some(db.ratings().map_err(err)?) } else { None },
         ipod_clock_to_utc: stats::local_clock_to_utc(),
         app_plays: db.plays().ok(),
+        sleep: db.sleep_folders().map_err(err)?,
     };
     drop(db);
     let report = stats::sync(&cfg, &pm, manifest).map_err(err)?;
@@ -1324,6 +1325,8 @@ pub fn run() {
             smart::smart_save,
             smart::smart_delete,
             smart::record_play,
+            smart::sleep_folders,
+            smart::set_sleep_folder,
             dj::dj_settings,
             dj::dj_save_settings,
             dj::dj_stations,

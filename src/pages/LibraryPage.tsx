@@ -26,6 +26,7 @@ import RuleIcon from "@mui/icons-material/Rule";
 import type { HealPlan, HealResult, MoveResult, PendingRip, StandardResult } from "../api";
 import { usePlayer } from "../player/PlayerContext";
 import { useOffline } from "../player/offline";
+import BedtimeIcon from "@mui/icons-material/BedtimeRounded";
 import DownloadIcon from "@mui/icons-material/DownloadForOffline";
 import DownloadDoneIcon from "@mui/icons-material/OfflinePin";
 import Stars from "../components/Stars";
@@ -135,7 +136,8 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
   const [scan, setScan] = useState<{ done: number; total: number } | null>(null);
   const [loaded, setLoaded] = useState(tracks.length > 0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [menu, setMenu] = useState<{ x: number; y: number; rels: string[] } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; rels: string[]; folder?: string } | null>(null);
+  const [sleepFolders, setSleepFolders] = useState<string[]>([]);
   const anchor = useRef<number | null>(null);
   const [ownView, setOwnView] = useState<View>("songs");
   const view = phoneNav?.view ?? ownView;
@@ -319,6 +321,10 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base, tracksVersion]);
   const artists = useMemo(() => (view === "artists" ? groups("artist") : []), [view, groups]);
+  // Read again after a sync too: the choice may have come from another device.
+  useEffect(() => {
+    if (view === "folders") api.sleepFolders().then(setSleepFolders).catch(() => {});
+  }, [view, tracksVersion]);
   const folderSongs = useMemo(() => (view === "folders" ? base.map((i) => tracks[i]) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [view, base, tracksVersion]);
@@ -694,7 +700,7 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
       {view === "folders" && (
         <FolderBrowser songs={folderSongs} folder={folder} onFolder={setFolder} playingRel={status?.rel ?? null}
           onPlay={(rels, start) => player.play(rels, start)}
-          onMenu={(rels, x, y) => setMenu({ x, y, rels })} />
+          onMenu={(rels, x, y, f) => setMenu({ x, y, rels, folder: f })} sleepFolders={sleepFolders} />
       )}
       {view === "fix" && fixCounts && (
         <Box sx={{ flex: 1, minHeight: 0, overflow: "auto" }}>
@@ -840,6 +846,19 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
           const kept = menu.rels.every((r) => offline.kept.has(r));
           return <MenuItem onClick={() => { offline.keep(menu.rels, !kept).catch((e) => notify(String(e), "error")); setMenu(null); }}>
             <ListItemIcon>{kept ? <DownloadDoneIcon fontSize="small" /> : <DownloadIcon fontSize="small" />}</ListItemIcon>{kept ? "Remove download" : "Download"}
+          </MenuItem>;
+        })()}
+        {menu?.folder && (() => {
+          const f = menu.folder;
+          const on = sleepFolders.some((x) => x.toLowerCase() === f.toLowerCase());
+          return <MenuItem onClick={() => {
+            api.setSleepFolder(f, !on).then((l) => {
+              setSleepFolders(l);
+              notify(on ? `Plays in ${f} count again.` : `Plays in ${f} no longer count, and tidying leaves it alone.`);
+            }).catch((e) => notify(String(e), "error"));
+            setMenu(null);
+          }}>
+            <ListItemIcon><BedtimeIcon fontSize="small" /></ListItemIcon>{on ? "Count plays again" : "Sleep sounds: don't count plays"}
           </MenuItem>;
         })()}
         {!isPhone && <Divider />}

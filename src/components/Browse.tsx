@@ -6,6 +6,7 @@ import AlbumIcon from "@mui/icons-material/Album";
 import FolderIcon from "@mui/icons-material/FolderRounded";
 import MusicNoteIcon from "@mui/icons-material/MusicNoteRounded";
 import ShuffleIcon from "@mui/icons-material/ShuffleRounded";
+import BedtimeIcon from "@mui/icons-material/BedtimeRounded";
 import ArrowUpwardIcon from "@mui/icons-material/ArrowUpwardRounded";
 import { api, formatTime } from "../api";
 import { SMALL_R } from "../phone/look";
@@ -180,14 +181,17 @@ export interface FolderSong {
  * this folder in file-name order (which is track order for a tidy library).
  * `folder` is a path like "Artist/Album" ("" is the top).
  */
-export function FolderBrowser({ songs, folder, onFolder, onPlay, onMenu, playingRel }: {
+export function FolderBrowser({ songs, folder, onFolder, onPlay, onMenu, playingRel, sleepFolders }: {
   songs: FolderSong[];
   folder: string;
   onFolder: (f: string) => void;
   /** Play `rels` from `start` (null shuffles). */
   onPlay: (rels: string[], start: number | null) => void;
-  onMenu?: (rels: string[], x: number, y: number) => void;
+  /** `folder` is set when the menu is for a folder, not a song. */
+  onMenu?: (rels: string[], x: number, y: number, folder?: string) => void;
   playingRel?: string | null;
+  /** Folders of sleep sounds, marked with a moon. */
+  sleepFolders?: string[];
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const { h } = useSize(ref);
@@ -249,10 +253,11 @@ export function FolderBrowser({ songs, folder, onFolder, onPlay, onMenu, playing
               const rels = () => all.filter((s) => s.rel.toLowerCase().startsWith(`${path.toLowerCase()}/`)).map((s) => s.rel);
               return (
                 <Box key={`d:${f.name}`} onClick={() => onFolder(path)}
-                  onContextMenu={onMenu ? (e) => { e.preventDefault(); onMenu(rels(), e.clientX, e.clientY); } : undefined}
+                  onContextMenu={onMenu ? (e) => { e.preventDefault(); onMenu(rels(), e.clientX, e.clientY, path); } : undefined}
                   sx={{ position: "absolute", top: i * FROW, left: 0, right: 0, height: FROW, px: 2, display: "flex", alignItems: "center", gap: 2, cursor: "pointer", userSelect: "none", WebkitTouchCallout: "none", "&:hover": { bgcolor: "action.hover" } }}>
                   <FolderIcon sx={{ color: "text.secondary" }} />
                   <Typography noWrap sx={{ flex: 1 }}>{f.name}</Typography>
+                  {sleepFolders?.some((x) => x.toLowerCase() === path.toLowerCase()) && <BedtimeIcon titleAccess="Sleep sounds: plays aren't counted" fontSize="small" sx={{ color: "text.secondary" }} />}
                   <Typography variant="body2" color="text.secondary" sx={{ flexShrink: 0 }}>{f.songs.toLocaleString()}</Typography>
                 </Box>
               );

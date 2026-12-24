@@ -897,6 +897,9 @@ export const api = {
   smartSave: (def: SmartDef) => invoke<SmartDef>("smart_save", { def }),
   smartDelete: (id: string) => invoke<void>("smart_delete", { id }),
   recordPlay: (rel: string) => invoke<void>("record_play", { rel }),
+  /** Folders of sleep sounds: plays there don't count, and tidying skips them. */
+  sleepFolders: () => invoke<string[]>("sleep_folders"),
+  setSleepFolder: (folder: string, on: boolean) => invoke<string[]>("set_sleep_folder", { folder, on }),
   tidyPreview: (rels: string[]) => invoke<FileMove[]>("tidy_preview", { rels }),
   tidyApply: (rels: string[]) => invoke<MoveResult>("tidy_apply", { rels }),
   standardCheck: (rels: string[], overrides: Record<string, number> = {}) => invoke<AlbumFix[]>("standard_check", { rels, overrides }),

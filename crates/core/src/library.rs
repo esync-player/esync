@@ -78,6 +78,11 @@ CREATE TABLE IF NOT EXISTS sounds (
   version INTEGER NOT NULL,
   json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sleep_folders (
+  folder TEXT PRIMARY KEY COLLATE NOCASE,
+  is_on INTEGER NOT NULL,
+  at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ratings (
   rel TEXT PRIMARY KEY COLLATE NOCASE,
   stars INTEGER NOT NULL,
@@ -102,6 +107,25 @@ pub struct LibraryDb {
     conn: Connection,
 }
 
+/// Folders of sleep sounds (white noise on repeat all night). Plays there
+/// don't count anywhere, and tidying leaves the files where they are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SleepFolders(Vec<String>);
+
+impl SleepFolders {
+    pub fn new(folders: &[String]) -> Self {
+        Self(folders.iter().map(|f| format!("{}/", f.trim_matches('/').to_lowercase())).filter(|f| f != "/").collect())
+    }
+
+    /// Is this song in one of them (at any depth)?
+    pub fn has(&self, rel: &str) -> bool {
+        !self.0.is_empty() && {
+            let rel = rel.to_lowercase();
+            self.0.iter().any(|f| rel.starts_with(f))
+        }
+    }
+}
+
 impl LibraryDb {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(p) = path.parent() {
@@ -121,8 +145,29 @@ impl LibraryDb {
         Ok(Self { conn })
     }
 
+    /// The folders of sleep sounds, as spelled when they were set.
+    pub fn sleep_folder_names(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT folder FROM sleep_folders WHERE is_on = 1 ORDER BY folder")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn sleep_folders(&self) -> Result<SleepFolders> {
+        Ok(SleepFolders::new(&self.sleep_folder_names()?))
+    }
+
+    /// Make `folder` a folder of sleep sounds, or an ordinary one again.
+    /// Turned off is kept too, so another device doesn't turn it back on.
+    pub fn set_sleep_folder(&self, folder: &str, on: bool, at: i64) -> Result<()> {
+        self.conn.execute("INSERT OR REPLACE INTO sleep_folders (folder, is_on, at) VALUES (?1, ?2, ?3)", params![folder.trim_matches('/'), on, at])?;
+        Ok(())
+    }
+
     /// Count a play in the app's own player.
     pub fn record_play(&self, rel: &str, at: i64) -> Result<()> {
+        if self.sleep_folders()?.has(rel) {
+            return Ok(());
+        }
         self.conn.execute(
             "INSERT INTO plays (rel, count, last) VALUES (?1, 1, ?2)
              ON CONFLICT(rel) DO UPDATE SET count = count + 1, last = max(last, excluded.last)",
@@ -134,13 +179,14 @@ impl LibraryDb {
     /// Set play counts after a sync merged them with the iPod:
     /// (rel, count, last played or 0 to keep).
     pub fn set_play_counts(&mut self, rows: &[(String, u32, i64)]) -> Result<()> {
+        let sleep = self.sleep_folders()?;
         let tx = self.conn.transaction()?;
         {
             let mut st = tx.prepare(
                 "INSERT INTO plays (rel, count, last) VALUES (?1, ?2, ?3)
                  ON CONFLICT(rel) DO UPDATE SET count = excluded.count, last = max(last, excluded.last)",
             )?;
-            for (rel, n, last) in rows {
+            for (rel, n, last) in rows.iter().filter(|r| !sleep.has(&r.0)) {
                 st.execute(params![rel, n, last])?;
             }
         }
@@ -148,11 +194,15 @@ impl LibraryDb {
         Ok(())
     }
 
-    /// Plays in the app's own player: rel -> (count, last played).
+    /// Plays in the app's own player: rel -> (count, last played). Sleep
+    /// sounds have none, whatever was counted before.
     pub fn plays(&self) -> Result<HashMap<String, (u32, i64)>> {
+        let sleep = self.sleep_folders()?;
         let mut st = self.conn.prepare("SELECT rel, count, last FROM plays")?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)? as u32, r.get::<_, i64>(2)?))))?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        let mut out = rows.collect::<std::result::Result<HashMap<_, _>, _>>()?;
+        out.retain(|rel, _| !sleep.has(rel));
+        Ok(out)
     }
 
     /// Star ratings (1-5), the app's own: rel -> (stars, when set).
@@ -222,11 +272,15 @@ impl LibraryDb {
     /// Per song (lower-cased path): times it was skipped, and the last time
     /// it was played through, from recorded listens.
     pub fn listens(&self) -> Result<HashMap<String, Listens>> {
+        let sleep = self.sleep_folders()?;
         let mut out: HashMap<String, Listens> = HashMap::new();
         let mut st = self.conn.prepare("SELECT rel, at, skipped FROM listens")?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)))?;
         for row in rows {
             let (rel, at, skipped) = row?;
+            if sleep.has(&rel) {
+                continue;
+            }
             let e = out.entry(rel.to_lowercase()).or_default();
             if skipped {
                 e.skips.push(at);
@@ -489,6 +543,7 @@ impl LibraryDb {
         let q = "SELECT (SELECT count(*) || ':' || ifnull(max(updated), 0) || ':' || ifnull(sum(stars), 0) FROM ratings) || '|' ||
                         (SELECT count(*) || ':' || ifnull(sum(count), 0) FROM plays) || '|' ||
                         (SELECT count(*) FROM listens) || '|' || (SELECT count(*) FROM dj_bans) || '|' ||
+                        (SELECT count(*) || ':' || ifnull(max(at), 0) || ':' || ifnull(sum(is_on), 0) FROM sleep_folders) || '|' ||
                         (SELECT count(*) || ':' || ifnull(max(mtime), 0) FROM tracks)";
         Ok(self.conn.query_row(q, [], |r| r.get(0))?)
     }
@@ -568,6 +623,20 @@ impl LibraryDb {
             .collect();
         let changed: Vec<(String, u8)> = newer.iter().map(|(rel, stars, _)| (rel.clone(), *stars)).collect();
         self.set_ratings(&newer)?;
+        // Before the plays: sleep sounds' plays don't come across. The later
+        // choice counts.
+        {
+            let mut st = other.conn.prepare("SELECT folder, is_on, at FROM sleep_folders")?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, i64>(2)?)))?;
+            for r in rows {
+                let (folder, on, at) = r?;
+                self.conn.execute(
+                    "INSERT INTO sleep_folders (folder, is_on, at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(folder) DO UPDATE SET is_on = excluded.is_on, at = excluded.at WHERE excluded.at > sleep_folders.at",
+                    params![folder, on, at],
+                )?;
+            }
+        }
         let my_plays: HashMap<String, (u32, i64)> = self.plays()?.into_iter().map(|(r, v)| (r.to_lowercase(), v)).collect();
         let mut their_plays: HashMap<String, (String, (u32, i64))> = HashMap::new();
         for (rel, v) in other.plays()? {
@@ -1090,6 +1159,39 @@ fn read_track(root: &Path, f: &FileEntry, added: i64) -> Track {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sleep_sounds_never_count_and_devices_share_the_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pc = LibraryDb::open(&dir.path().join("pc.db")).unwrap();
+        let mut phone = LibraryDb::open(&dir.path().join("phone.db")).unwrap();
+        let (noise, song) = ("Sleep/Rain/01 - Rain.flac", "Sleepers/Album/01 - Song.flac");
+        phone.set_play_counts(&[(noise.into(), 300, 50), (song.into(), 2, 50)]).unwrap();
+        pc.set_sleep_folder("Sleep", true, 100).unwrap();
+
+        // The phone's old counts stay out, and a folder that only starts
+        // with the same letters still counts.
+        pc.merge_from(&phone).unwrap();
+        assert_eq!(pc.plays().unwrap(), HashMap::from([(song.to_string(), (2, 50))]));
+
+        // The phone learns of the choice and stops counting, old plays too.
+        let before = phone.fingerprint().unwrap();
+        phone.merge_from(&pc).unwrap();
+        assert_ne!(phone.fingerprint().unwrap(), before);
+        phone.record_play(&noise.to_uppercase(), 200).unwrap();
+        phone.record_listen(noise, 200, "app", true).unwrap();
+        assert_eq!(phone.plays().unwrap().len(), 1);
+        assert!(phone.listens().unwrap().is_empty());
+
+        // Turned off later on the phone: the PC's older choice doesn't win.
+        phone.set_sleep_folder("sleep", false, 300).unwrap();
+        phone.merge_from(&pc).unwrap();
+        assert!(phone.sleep_folder_names().unwrap().is_empty());
+        pc.merge_from(&phone).unwrap();
+        assert!(pc.sleep_folder_names().unwrap().is_empty());
+        pc.record_play(noise, 400).unwrap();
+        assert!(pc.plays().unwrap().contains_key(noise));
+    }
+
     #[test]
     fn phone_and_pc_merge_ratings_plays_and_history() {
         let dir = tempfile::tempdir().unwrap();

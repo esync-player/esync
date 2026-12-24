@@ -179,9 +179,16 @@ pub struct MoveResult {
 
 /// Renames that would file these songs by their tags.
 #[tauri::command]
-pub fn tidy_preview(st: State<'_, PlayerState>, rels: Vec<String>) -> CmdResult<Vec<Move>> {
+pub fn tidy_preview(app: AppHandle, st: State<'_, PlayerState>, rels: Vec<String>) -> CmdResult<Vec<Move>> {
+    let sleep = library_db(&app)?.sleep_folders().map_err(err)?;
     let all = st.tracks.lock().unwrap();
-    Ok(organize::plan_tidy(&pick(&all, &rels), &all))
+    Ok(plan_tidy(&all, &rels, &sleep))
+}
+
+/// Sleep sounds stay in the folder they were put in, not under their artists.
+fn plan_tidy(all: &[Track], rels: &[String], sleep: &rbsync_core::library::SleepFolders) -> Vec<Move> {
+    let songs: Vec<&Track> = pick(all, rels).into_iter().filter(|t| !sleep.has(&t.rel)).collect();
+    organize::plan_tidy(&songs, all)
 }
 
 #[tauri::command]
@@ -191,9 +198,9 @@ pub async fn tidy_apply(app: AppHandle, st: State<'_, PlayerState>, rels: Vec<St
     let index = st.tracks.lock().unwrap().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let st = app.state::<PlayerState>();
-        let moves = organize::plan_tidy(&pick(&index, &rels), &index);
-        let label = format!("Tidied {} file names", moves.len());
         let mut db = library_db(&app)?;
+        let moves = plan_tidy(&index, &rels, &db.sleep_folders().map_err(err)?);
+        let label = format!("Tidied {} file names", moves.len());
         let r = organize::apply(db.conn_mut(), &root, &index, &moves, &label).map_err(err)?;
         drop(db);
         let pl: Vec<(String, String)> = r.moved.iter().map(|m| (m.from.clone(), m.to.clone())).collect();

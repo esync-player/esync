@@ -72,6 +72,8 @@ pub struct StatsConfig<'a> {
     /// Play counts in the app's own player (library path -> count, last
     /// played), or None to leave play counts alone.
     pub app_plays: Option<HashMap<String, (u32, i64)>>,
+    /// Sleep sounds, whose plays aren't counted: left as they are.
+    pub sleep: crate::library::SleepFolders,
 }
 
 /// One song's combined play count: what every side was given at the last
@@ -391,7 +393,7 @@ pub fn sync(cfg: &StatsConfig, pm: &PathMap, manifest: &mut Manifest) -> Result<
         }
         let bases = manifest.play_bases()?;
         let log = read_play_log(cfg.device_root);
-        for (key, side) in &songs {
+        for (key, side) in songs.iter().filter(|(k, _)| !cfg.sleep.has(k)) {
             let ipod = side.ipod.map(|i| db.entries[i].stats.playcount.max(0) as u32);
             let counts: Vec<u32> = [ipod, side.app.map(|a| a.0)].into_iter().flatten().collect();
             let base = bases.get(key).copied();
@@ -527,7 +529,7 @@ mod tests {
         // Rockbox rebuilds: everything back to zero.
         let fresh: Vec<_> = rows().into_iter().map(|(p, _, _)| (p, Stats::default(), 0)).collect();
         testdb::install(d.path(), &fresh, 0);
-        let cfg = StatsConfig { device_root: d.path(), library_root: "D:\\Music", app_ratings: None, ipod_clock_to_utc: 0, app_plays: None };
+        let cfg = StatsConfig { device_root: d.path(), library_root: "D:\\Music", app_ratings: None, ipod_clock_to_utc: 0, app_plays: None, sleep: Default::default() };
         let r = sync(&cfg, &PathMap::default(), &mut m).unwrap();
         assert_eq!(r.restored, 1);
         let db = tagcache::read(d.path()).unwrap().unwrap();
@@ -550,7 +552,7 @@ mod tests {
             31,
         );
         let mut m = Manifest::in_memory().unwrap();
-        let cfg = StatsConfig { device_root: d.path(), library_root: "D:\\Music", app_ratings: None, ipod_clock_to_utc: 0, app_plays: None };
+        let cfg = StatsConfig { device_root: d.path(), library_root: "D:\\Music", app_ratings: None, ipod_clock_to_utc: 0, app_plays: None, sleep: Default::default() };
         sync(&cfg, &PathMap::default(), &mut m).unwrap(); // saves the iPod's stats, as every sync does
         // On disk after the sync: 1 untouched, 2 deleted, 3 moved, 4 converted, 5 new.
         for f in ["Music/A/1.flac", "Music/B/3.flac", "Music/A/4.mp3", "Music/A/5.flac"] {
@@ -640,7 +642,7 @@ mod tests {
         pm.insert("A/1.flac", "Music/A/1.flac");
         pm.insert("B/ü.flac", "Music/B/u.flac");
         let mut m = Manifest::in_memory().unwrap();
-        let cfg = |app: HashMap<String, (u32, i64)>| StatsConfig { device_root: d.path(), library_root: "D:\\Music", app_ratings: None, ipod_clock_to_utc: 0, app_plays: Some(app) };
+        let cfg = |app: HashMap<String, (u32, i64)>| StatsConfig { device_root: d.path(), library_root: "D:\\Music", app_ratings: None, ipod_clock_to_utc: 0, app_plays: Some(app), sleep: Default::default() };
         let ipod = || tagcache::read(d.path()).unwrap().unwrap().entries.iter().map(|e| e.stats.playcount).collect::<Vec<_>>();
 
         // First sync: iPod 4 + app 9 = 13; iPod 3 + nothing = 3.
@@ -677,7 +679,7 @@ mod tests {
         pm.insert("A/1.flac", "Music/A/1.flac");
         pm.insert("B/2.flac", "Music/B/2.flac");
         let mut m = Manifest::in_memory().unwrap();
-        let cfg = |app: HashMap<String, (u8, i64)>| StatsConfig { device_root: d.path(), library_root: "D:\\Music", app_ratings: Some(app), ipod_clock_to_utc: 0, app_plays: None };
+        let cfg = |app: HashMap<String, (u8, i64)>| StatsConfig { device_root: d.path(), library_root: "D:\\Music", app_ratings: Some(app), ipod_clock_to_utc: 0, app_plays: None, sleep: Default::default() };
         let ipod = || tagcache::read(d.path()).unwrap().unwrap().entries.iter().map(|e| rockbox_to_stars(e.stats.rating)).collect::<Vec<_>>();
 
         let r = sync(&cfg(HashMap::from([("b/2.FLAC".to_string(), (3, 50))])), &pm, &mut m).unwrap();

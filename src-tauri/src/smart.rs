@@ -41,7 +41,9 @@ pub(crate) fn plays(app: &AppHandle) -> HashMap<String, (u32, Option<i64>)> {
         e.counts.push(n);
         e.last = e.last.max(last);
     };
+    let mut sleep = Default::default();
     if let Ok(db) = library_db(app) {
+        sleep = db.sleep_folders().unwrap_or_default();
         for (rel, (n, last)) in db.plays().unwrap_or_default() {
             add(&rel, n, Some(last).filter(|&t| t > 0));
         }
@@ -73,6 +75,7 @@ pub(crate) fn plays(app: &AppHandle) -> HashMap<String, (u32, Option<i64>)> {
     for (k, b) in bases {
         songs.entry(k).or_default().base = Some(b);
     }
+    songs.retain(|k, _| !sleep.has(k));
     songs.into_iter().map(|(k, s)| (k, (stats::combined_plays(s.base, &s.counts), s.last))).collect()
 }
 
@@ -166,6 +169,19 @@ pub fn smart_delete(app: AppHandle, id: String) -> CmdResult<()> {
 #[tauri::command]
 pub fn record_play(app: AppHandle, rel: String) -> CmdResult<()> {
     library_db(&app)?.record_play(&rel, now()).map_err(err)
+}
+
+/// Folders of sleep sounds: plays there don't count, and tidying skips them.
+#[tauri::command]
+pub fn sleep_folders(app: AppHandle) -> CmdResult<Vec<String>> {
+    library_db(&app)?.sleep_folder_names().map_err(err)
+}
+
+#[tauri::command]
+pub fn set_sleep_folder(app: AppHandle, folder: String, on: bool) -> CmdResult<Vec<String>> {
+    let db = library_db(&app)?;
+    db.set_sleep_folder(&folder, on, now()).map_err(err)?;
+    db.sleep_folder_names().map_err(err)
 }
 
 /// Names of smart playlists that are, or were, on the iPod. The two-way
