@@ -417,7 +417,6 @@ fn start_encoder(app: &AppHandle, input: &str, fps: u32, seg_ms: u32, list_size:
     let audio = if sound { Some(crate::tv_audio::listen().map_err(err)?) } else { None };
     let audio_in: Vec<String> = match &audio {
         Some((_, port)) => [
-            "-thread_queue_size", "1024",
             "-f", "s16le", "-ar", &crate::tv_audio::OUT_RATE.to_string(), "-ac", "2",
             "-i", &format!("tcp://127.0.0.1:{port}"),
         ]
@@ -448,8 +447,6 @@ fn start_encoder(app: &AppHandle, input: &str, fps: u32, seg_ms: u32, list_size:
         "h264" => {
             args.extend(
                 [
-                    "-thread_queue_size",
-                    "1024",
                     "-f",
                     "h264",
                     "-framerate",
@@ -473,7 +470,7 @@ fn start_encoder(app: &AppHandle, input: &str, fps: u32, seg_ms: u32, list_size:
             );
         }
         _ => {
-            args.extend(["-thread_queue_size", "1024", "-f", "webm", "-i", "pipe:0"].map(String::from));
+            args.extend(["-f", "webm", "-i", "pipe:0"].map(String::from));
             args.extend(audio_in.iter().cloned());
             args.extend(audio_out.iter().cloned());
             args.extend(["-r", &fps_s, "-pix_fmt", "yuv420p"].map(String::from));
