@@ -45,6 +45,10 @@ impl Null {
             return self.written;
         }
         let now = self.started.map_or(0, |t| (t.elapsed().as_secs_f64() * self.rate as f64) as u64);
+        // Real devices take audio a period (10 ms) at a time, so their
+        // buffer is often exactly full.
+        let period = (self.rate as u64 / 100).max(1);
+        let now = now / period * period;
         (self.played_before + now).min(self.written)
     }
 }

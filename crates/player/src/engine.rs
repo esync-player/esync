@@ -536,6 +536,9 @@ struct Mix {
     pos: usize,
 }
 
+/// A running device whose buffer stays full this long has stopped playing.
+const STALL: Duration = Duration::from_secs(3);
+
 /// Decoded audio goes to the output in pieces of at most this many frames.
 const PIECE: usize = 8192;
 
@@ -1247,6 +1250,22 @@ impl Out {
         self.history.clear();
     }
 
+    /// Start (or carry on with) what's queued on the device. If it won't,
+    /// let go of it, so a fresh one is opened. Returns whether it plays.
+    fn start(&mut self) -> bool {
+        match self.be.start() {
+            Ok(()) => {
+                self.started = true;
+                true
+            }
+            Err(e) => {
+                self.set_error(Some(e.to_string()));
+                self.close();
+                false
+            }
+        }
+    }
+
     fn publish(&mut self) {
         let queued = if self.opened.is_some() { self.be.queued().unwrap_or(0) as u64 } else { 0 };
         let heard = self.written_total.saturating_sub(queued);
@@ -1334,6 +1353,8 @@ impl Out {
         let mut cur: Option<(Chunk, usize)> = None;
         let mut out = Vec::new();
         let mut retry_at: Option<std::time::Instant> = None;
+        // Since when the running device has had no room.
+        let mut full_since: Option<std::time::Instant> = None;
         loop {
             // Control flags.
             {
@@ -1364,6 +1385,7 @@ impl Out {
                         let _ = self.be.stop();
                         self.started = false;
                     }
+                    full_since = None;
                     self.publish();
                     self.sh.pipe.wait_while(|i| i.paused && !i.shutdown, Duration::from_millis(500));
                     continue;
@@ -1382,6 +1404,14 @@ impl Out {
                         cur = None;
                     }
                 }
+            }
+
+            // Back from a pause with audio still on the device: start it
+            // before anything else. Its buffer may be full, and then it only
+            // takes more once it plays.
+            if !self.started && self.opened.is_some() && self.written_total > 0 && !self.start() {
+                retry_at = Some(std::time::Instant::now() + Duration::from_millis(500));
+                continue;
             }
 
             if cur.is_none() {
@@ -1462,8 +1492,15 @@ impl Out {
             };
             if n == 0 {
                 self.publish();
+                let since = *full_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() > STALL {
+                    // It says it's running but plays nothing: open it afresh.
+                    full_since = None;
+                    self.close();
+                }
                 continue;
             }
+            full_since = None;
             let (_, opened) = self.opened.as_ref().expect("opened above");
             let exclusive = opened.exclusive;
             let fmt = chunk.fmt;
@@ -1536,11 +1573,9 @@ impl Out {
                 self.history.push_back(Written { start: self.written_total, frames: pad, seq: None, track_frame: 0, pidx: 0 });
                 self.written_total += pad;
             }
-            if !self.started {
-                if let Err(e) = self.be.start() {
-                    self.set_error(Some(e.to_string()));
-                }
-                self.started = true;
+            if !self.started && !self.start() {
+                retry_at = Some(std::time::Instant::now() + Duration::from_millis(500));
+                continue;
             }
             self.publish();
         }
@@ -1601,6 +1636,95 @@ mod tests {
         }
         assert!(got[..expected.len()] == expected[..], "exclusive output must be bit-exact and gapless (volume ignored)");
         assert!(got[expected.len()..].iter().all(|&x| x == 0));
+    }
+
+    /// The output only took new audio as its sign to start again, and a
+    /// device paused with a full buffer has no room for any: eSync showed
+    /// "playing" in silence until the next song.
+    #[test]
+    fn resumes_after_a_pause_however_full_the_device_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.wav");
+        write_wav(&a, 44_100, 2, 16, &ramp(44_100 * 20, 2, 16, 1));
+        let (null, _rec) = Null::realtime_recorder();
+        let p = Player::with_backend(PlayerSettings::default(), Box::new(null));
+        p.send(Cmd::PlayQueue { paths: vec![a], start: 0 });
+        wait_for(&p, |s| s.position_ms > 100);
+        for i in 0..20 {
+            p.send(Cmd::Pause);
+            wait_for(&p, |s| s.state == PlayState::Paused);
+            // Some pauses are over before the output has noticed them.
+            std::thread::sleep(Duration::from_millis([0, 3, 40][i % 3]));
+            let at = p.status().position_ms;
+            p.send(Cmd::Play);
+            wait_for(&p, |s| s.state == PlayState::Playing && s.position_ms > at + 60);
+        }
+    }
+
+    /// A device that, the first time it is resumed, says it runs but plays
+    /// nothing (or refuses to start at all).
+    struct Stuck {
+        null: Null,
+        refuses: bool,
+        starts: u32,
+        stuck: bool,
+    }
+
+    impl Backend for Stuck {
+        fn open(&mut self, req: &OpenRequest) -> Result<Opened, DeviceError> {
+            self.stuck = false;
+            self.null.open(req)
+        }
+        fn close(&mut self) {
+            self.null.close()
+        }
+        fn wait_writable(&mut self, timeout_ms: u32) -> Result<usize, DeviceError> {
+            self.null.wait_writable(timeout_ms)
+        }
+        fn write(&mut self, samples: &[f32]) -> Result<(), DeviceError> {
+            self.null.write(samples)
+        }
+        fn queued(&mut self) -> Result<usize, DeviceError> {
+            self.null.queued()
+        }
+        fn start(&mut self) -> Result<(), DeviceError> {
+            self.starts += 1;
+            if self.starts == 2 {
+                self.stuck = true;
+            }
+            match (self.stuck, self.refuses) {
+                (true, true) => Err(DeviceError::Other("no".into())),
+                (true, false) => Ok(()),
+                _ => self.null.start(),
+            }
+        }
+        fn stop(&mut self) -> Result<(), DeviceError> {
+            self.null.stop()
+        }
+        fn reset(&mut self) -> Result<(), DeviceError> {
+            self.null.reset()
+        }
+    }
+
+    #[test]
+    fn reopens_a_device_that_wont_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.wav");
+        write_wav(&a, 44_100, 2, 16, &ramp(44_100 * 20, 2, 16, 1));
+        for refuses in [false, true] {
+            let (null, rec) = Null::realtime_recorder();
+            let p = Player::with_backend(PlayerSettings::default(), Box::new(Stuck { null, refuses, starts: 0, stuck: false }));
+            p.send(Cmd::PlayQueue { paths: vec![a.clone()], start: 0 });
+            wait_for(&p, |s| s.position_ms > 100);
+            p.send(Cmd::Pause);
+            wait_for(&p, |s| s.state == PlayState::Paused);
+            std::thread::sleep(Duration::from_millis(50));
+            let at = p.status().position_ms;
+            p.send(Cmd::Play);
+            let s = wait_for(&p, |s| s.position_ms > at + 400);
+            assert_eq!((s.state, s.error), (PlayState::Playing, None));
+            assert_eq!(rec.lock().unwrap().opens.len(), 2);
+        }
     }
 
     #[test]

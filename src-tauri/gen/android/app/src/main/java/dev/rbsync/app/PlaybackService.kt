@@ -81,7 +81,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
   private val noisy = object : BroadcastReceiver() {
     // Headphones unplugged or Bluetooth disconnected: pause, don't blast the speaker.
     override fun onReceive(c: Context, i: Intent) {
-      if (i.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) EsyncNative.send("pause")
+      if (i.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) pauseForGood()
     }
   }
 
@@ -127,7 +127,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
           when (key.keyCode) {
             android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, android.view.KeyEvent.KEYCODE_HEADSETHOOK -> command("toggle")
             android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> command("play")
-            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE, android.view.KeyEvent.KEYCODE_MEDIA_STOP -> EsyncNative.send("pause")
+            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE, android.view.KeyEvent.KEYCODE_MEDIA_STOP -> pauseForGood()
             android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> command("next")
             android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> command("prev")
             else -> return super.onMediaButtonEvent(intent)
@@ -135,10 +135,10 @@ class PlaybackService : MediaBrowserServiceCompat() {
           return true
         }
         override fun onPlay() = command("play")
-        override fun onPause() = EsyncNative.send("pause")
+        override fun onPause() = pauseForGood()
         override fun onSkipToNext() = command("next")
         override fun onSkipToPrevious() = command("prev")
-        override fun onStop() = EsyncNative.send("pause")
+        override fun onStop() = pauseForGood()
         override fun onSeekTo(pos: Long) = EsyncNative.send("seek", pos)
         // A song picked from "Up next" on the lock screen or in the car.
         override fun onSkipToQueueItem(id: Long) = EsyncNative.send("jumpid", id)
@@ -626,8 +626,14 @@ class PlaybackService : MediaBrowserServiceCompat() {
     stopSelf()
   }
 
-  private fun stopEverything() {
+  /** The listener paused (or the headphones went): the end of a prompt or call must not undo it. */
+  private fun pauseForGood() {
+    resumeAfterFocus = false
     EsyncNative.send("pause")
+  }
+
+  private fun stopEverything() {
+    pauseForGood()
     leaveForeground()
   }
 
