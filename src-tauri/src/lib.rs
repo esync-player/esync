@@ -25,6 +25,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "linux")]
+mod awake;
 #[cfg(target_os = "ios")]
 mod ios;
 // Android Auto. Only the phone uses it, but every build compiles it, so a
@@ -1111,7 +1113,7 @@ pub fn run() {
             player::start_sleep_timer(app.handle());
             #[cfg(target_os = "ios")]
             {
-                ios::init();
+                ios::init(app.handle());
                 remote::gdrive::init_ios(app.handle());
                 // Google's sign-in page hands its answer back through
                 // eSync's own address (com.googleusercontent.apps...).
@@ -1136,13 +1138,15 @@ pub fn run() {
                 drive::start(app.handle());
             }
             media::start(app.handle());
+            #[cfg(target_os = "linux")]
+            awake::start(app.handle());
             app.manage(tv::TvState::default());
             app.manage(keyboard::KbState::default());
             app.manage(voice::VoiceState::default());
             sound::start(app.handle());
             podcasts::start(app.handle());
             app.manage(heal::HealState::default());
-            #[cfg(not(target_os = "android"))]
+            #[cfg(desktop)]
             heal::start(app.handle());
             // Last: from here on the car and the lock screen can use everything above.
             #[cfg(target_os = "android")]
@@ -1206,6 +1210,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "ios")]
+            ios::keep_screen_on,
             #[cfg(desktop)]
             windows::win_drag,
             #[cfg(desktop)]

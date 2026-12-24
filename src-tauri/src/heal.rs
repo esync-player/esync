@@ -16,13 +16,13 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// How often the library folder is looked through for new rips.
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 const WATCH_EVERY_SECS: u64 = 90;
 /// A rip counts as finished once nothing in its folder changed for this long.
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 const SETTLE_SECS: i64 = 60;
 /// On first use, rips from the last two weeks are still checked.
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 const FIRST_LOOK_BACK_SECS: i64 = 14 * 24 * 3600;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -202,7 +202,7 @@ fn fix_now(app: &AppHandle, folder: &str, fingerprint: &str) -> CmdResult<HealRe
 }
 
 /// A rip fixed without asking, for the "fixed" note in the window.
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 #[derive(Serialize, Clone)]
 struct AutoFixed {
     folder: String,
@@ -368,14 +368,14 @@ fn apply(app: &AppHandle, folder: &str, fingerprint: &str) -> CmdResult<HealResu
 /// Look at rips finished after this: everything since the last look, and
 /// always the last two weeks, so a rip copied in with older dates isn't
 /// missed. (Rips already dealt with are remembered one by one.)
-#[cfg(any(test, not(target_os = "android")))]
+#[cfg(any(test, desktop))]
 fn look_from(since: i64, now: i64) -> i64 {
     since.min(now - FIRST_LOOK_BACK_SECS)
 }
 
 /// Look through the library for finished rips that need a fix. Runs in the
 /// background; new ones arrive in the UI as `rips-pending`.
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 fn look(app: &AppHandle) -> CmdResult<()> {
     let s = load_settings(app);
     if !s.rip_watch || s.library_root.is_empty() {
@@ -532,7 +532,7 @@ fn look(app: &AppHandle) -> CmdResult<()> {
 }
 
 /// Start looking for new rips in the background.
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {

@@ -65,6 +65,21 @@ pub trait Backend: Send {
     }
 }
 
+static BEFORE_PLAYING: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Something the system wants done just before sound starts (iPhone and
+/// iPad: taking over the speaker, which stops other apps' music).
+pub fn before_playing(f: fn()) {
+    let _ = BEFORE_PLAYING.set(f);
+}
+
+#[cfg(not(windows))]
+fn about_to_play() {
+    if let Some(f) = BEFORE_PLAYING.get() {
+        f();
+    }
+}
+
 /// The platform's audio output.
 pub fn system_backend() -> Box<dyn Backend> {
     #[cfg(windows)]

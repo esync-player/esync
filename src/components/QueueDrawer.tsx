@@ -10,7 +10,7 @@ import { ReactNode, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { usePlayer } from "../player/PlayerContext";
 import { Cover } from "./Browse";
-import { isPhone } from "../platform";
+import { isIOS, isPhone } from "../platform";
 import type { Notify } from "../App";
 
 /** Every row is the same height, so a drag can tell where it is. */
@@ -124,7 +124,7 @@ export function QueueList({ open = true, onClose, notify, indent = 2, heading }:
 
   return (
     <>
-      <Stack sx={{ height: "100%", minHeight: 0, pt: isPhone ? "env(safe-area-inset-top)" : 0 }}>
+      <Stack sx={{ height: "100%", minHeight: 0, pt: isPhone ? "env(safe-area-inset-top)" : 0, ...(isIOS && { pr: "env(safe-area-inset-right)", pb: "env(safe-area-inset-bottom)", pl: "env(safe-area-inset-left)" }) }}>
         <Stack direction="row" alignItems="center" spacing={0.5} sx={isPhone ? { p: 1 } : { p: 1, pb: 0, pl: indent, flexWrap: "wrap" }}>
           {isPhone && <IconButton onClick={onClose} aria-label="Back"><ArrowBackIcon /></IconButton>}
           {heading ?? <Typography variant="h6" sx={{ flex: 1 }}>Queue</Typography>}

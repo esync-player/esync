@@ -8,14 +8,16 @@ import "@fontsource/barlow-semi-condensed/latin-700.css";
 import "@fontsource/bricolage-grotesque/latin-600.css";
 import "@fontsource/bricolage-grotesque/latin-700.css";
 import { byTouch, isIOS, isPhone, os } from "./platform";
+import { startLongPress } from "./phone/longPress";
 import type { ToolId } from "./desktop/windows";
 import { startKeyboardLighting } from "./vis/keyboard";
 
 // iPhone and iPad: the app fills the screen, so keep it clear of the notch,
 // the status bar and the home bar. #root becomes the frame that everything
-// (fixed layers included) is laid out in.
+// (fixed layers included) is laid out in. maximum-scale stops iOS zooming
+// the page in when a text field is tapped.
 if (isIOS) {
-  document.querySelector('meta[name="viewport"]')?.setAttribute("content", "width=device-width, initial-scale=1.0, viewport-fit=cover");
+  document.querySelector('meta[name="viewport"]')?.setAttribute("content", "width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover");
   const r = document.getElementById("root")!.style;
   r.position = "fixed";
   r.top = "env(safe-area-inset-top)";
@@ -24,6 +26,7 @@ if (isIOS) {
   r.left = "env(safe-area-inset-left)";
   r.transform = "translateZ(0)";
   r.overflow = "hidden";
+  startLongPress();
 }
 
 // Fingers can't hover. While the computer's touchscreen is in use, the

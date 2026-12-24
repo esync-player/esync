@@ -402,10 +402,15 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-fn has_nvenc(ffmpeg: &std::path::Path) -> bool {
-    hidden(Command::new(ffmpeg).args(["-hide_banner", "-encoders"]))
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("h264_nvenc"))
+/// The H.264 encoder to use: an NVIDIA card's, or the best one this ffmpeg has.
+fn h264_encoder(ffmpeg: &std::path::Path) -> &'static str {
+    let list = hidden(Command::new(ffmpeg).args(["-hide_banner", "-encoders"])).output();
+    pick_h264(&list.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default())
+}
+
+fn pick_h264(encoders: &str) -> &'static str {
+    // Fedora's own ffmpeg comes without x264; it has Cisco's encoder.
+    ["h264_nvenc", "libx264", "libopenh264"].into_iter().find(|e| encoders.split_whitespace().any(|w| w == *e)).unwrap_or("libx264")
 }
 
 /// Start ffmpeg. `input`: "h264" (already encoded: just cut into segments)
@@ -474,7 +479,8 @@ fn start_encoder(app: &AppHandle, input: &str, fps: u32, seg_ms: u32, list_size:
             args.extend(audio_in.iter().cloned());
             args.extend(audio_out.iter().cloned());
             args.extend(["-r", &fps_s, "-pix_fmt", "yuv420p"].map(String::from));
-            if has_nvenc(&ffmpeg) {
+            let encoder = h264_encoder(&ffmpeg);
+            if encoder == "h264_nvenc" {
                 args.extend(
                     [
                         "-c:v",
@@ -496,6 +502,8 @@ fn start_encoder(app: &AppHandle, input: &str, fps: u32, seg_ms: u32, list_size:
                     ]
                     .map(String::from),
                 );
+            } else if encoder == "libopenh264" {
+                args.extend(["-c:v", "libopenh264", "-b:v", "12M", "-maxrate", "16M"].map(String::from));
             } else {
                 args.extend(
                     [
@@ -1097,6 +1105,13 @@ fn measure_lag(app: &AppHandle, ips: &[String], run: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_an_encoder_this_ffmpeg_has() {
+        assert_eq!(pick_h264(" V....D libx264 x\n V....D h264_nvenc x\n"), "h264_nvenc");
+        assert_eq!(pick_h264(" V....D libx264rgb x\n V....D libopenh264 x\n V....D libx264 x\n"), "libx264");
+        assert_eq!(pick_h264(" V....D libopenh264 OpenH264\n"), "libopenh264");
+    }
 
     #[test]
     fn requests_need_the_token() {

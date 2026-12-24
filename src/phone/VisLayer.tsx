@@ -4,6 +4,7 @@
 // quality. It stops drawing when nothing plays or the screen is off.
 import { useEffect, useState } from "react";
 import { Box, ButtonBase, IconButton, Stack, Typography } from "@mui/material";
+import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import ChevronLeftIcon from "@mui/icons-material/ChevronLeftRounded";
 import ChevronRightIcon from "@mui/icons-material/ChevronRightRounded";
@@ -20,7 +21,7 @@ import { useVisPrefs } from "../vis/prefs";
 import LyricsOverlay from "../lyrics/LyricsOverlay";
 import SongControls, { SongControlsProps } from "../vis/SongControls";
 import { usePlayer, usePlayerClock } from "../player/PlayerContext";
-import { android } from "../platform";
+import { android, isIOS } from "../platform";
 import { DISPLAY, MONO } from "./look";
 
 const control = (c: VisControl) => emit("vis-control", c);
@@ -50,8 +51,12 @@ export default function VisLayer({ full, playing, immersive, onImmersive, insetL
 
   // Full screen hides the phone's own bars and keeps the screen on.
   useEffect(() => {
-    android?.immersive?.(immersive);
-    return () => android?.immersive?.(false);
+    const set = (on: boolean) => {
+      android?.immersive?.(on);
+      if (isIOS) invoke("keep_screen_on", { on }).catch(() => {});
+    };
+    set(immersive);
+    return () => set(false);
   }, [immersive]);
   // In full screen the controls fade after a few seconds; a tap brings them back.
   useEffect(() => {

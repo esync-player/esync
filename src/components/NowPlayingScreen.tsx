@@ -15,6 +15,7 @@ import LyricsIcon from "@mui/icons-material/LyricsOutlined";
 import MusicNoteIcon from "@mui/icons-material/MusicNoteRounded";
 import { api, formatQuality, formatTime, SleepView } from "../api";
 import { usePlayer, usePlayerClock } from "../player/PlayerContext";
+import { isIOS } from "../platform";
 import StarSlider from "./StarSlider";
 import LyricsPanel from "../lyrics/LyricsPanel";
 
@@ -22,6 +23,15 @@ import LyricsPanel from "../lyrics/LyricsPanel";
 const WORDS_KEY = "esync.player-lyrics";
 
 const SLEEP_MINUTES = [15, 30, 45, 60, 90];
+
+/** iPhone and iPad: clear of the notch, the status bar and the home bar
+ * (dialogs fill the whole screen, outside the frame in main.tsx). */
+const SAFE = {
+  pt: "calc(12px + env(safe-area-inset-top))",
+  pr: "calc(24px + env(safe-area-inset-right))",
+  pb: "calc(24px + env(safe-area-inset-bottom))",
+  pl: "calc(24px + env(safe-area-inset-left))",
+};
 
 export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boolean; onClose: () => void; onQueue: () => void }) {
   const player = usePlayer();
@@ -76,7 +86,7 @@ export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boo
 
   return (
     <Dialog fullScreen open={open} onClose={onClose}>
-      <Stack sx={{ height: "100%", px: 3, pt: 1.5, pb: 3, bgcolor: "background.default" }} spacing={1.5}>
+      <Stack sx={{ height: "100%", px: 3, pt: 1.5, pb: 3, bgcolor: "background.default", ...(isIOS && SAFE) }} spacing={1.5}>
         <Stack direction="row" alignItems="center">
           <IconButton aria-label="Close player" edge="start" onClick={onClose}><ExpandMoreIcon fontSize="large" /></IconButton>
           <Typography variant="body2" color="text.secondary" noWrap sx={{ flex: 1, textAlign: "center", px: 1 }}>{track?.album ?? ""}</Typography>
@@ -138,7 +148,7 @@ export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boo
         </Stack>
       </Stack>
 
-      {/* Where the sound goes: the file, eSync, then Android and Bluetooth. */}
+      {/* Where the sound goes: the file, eSync, then the phone and Bluetooth. */}
       <Dialog open={pathOpen} onClose={() => setPathOpen(false)}>
         <Stack spacing={1.5} sx={{ p: 3 }}>
           <Typography variant="h6">Sound quality</Typography>
@@ -146,11 +156,16 @@ export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boo
             <b>Song:</b> {quality || "unknown"}.<br />
             <b>eSync sends:</b> {status.output ? `${+(status.output.rate / 1000).toFixed(1)} kHz, 32-bit float, at the song's own rate` : "nothing yet"}. eSync never lowers the quality.
           </Typography>
-          <Typography variant="body2" color="text.secondary">
+          {isIOS ? (
+            <Typography variant="body2" color="text.secondary">
+              Bluetooth always compresses the sound a little (AirPods and other headphones get AAC). A wired connection or a USB DAC
+              keeps the most of it.
+            </Typography>
+          ) : <Typography variant="body2" color="text.secondary">
             For hi-res over Bluetooth, use headphones with LDAC (or LHDC), then in Developer options set Bluetooth audio codec to LDAC,
             sample rate to 96 kHz, bits per sample to 24, and LDAC playback quality to "Optimized for audio quality". Bluetooth always
             compresses the sound a little; a USB DAC gets it exactly as recorded.
-          </Typography>
+          </Typography>}
         </Stack>
       </Dialog>
 

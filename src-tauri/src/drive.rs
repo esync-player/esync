@@ -735,8 +735,13 @@ fn sync_locked(app: &AppHandle) -> CmdResult<()> {
         None => b.create_folder(&s.root_id, SHARE_DIR)?,
     };
     if cfg!(target_os = "ios") && s.device.is_empty() {
-        s.device = remote::oauth::random_hex(4);
-        save(app, &s)?;
+        // The settings may have changed since `s` was read: add only the name.
+        let mut now = load(app);
+        if now.device.is_empty() {
+            now.device = remote::oauth::random_hex(4);
+            save(app, &now)?;
+        }
+        s.device = now.device;
     }
     let mine = my_db_name(&s);
     b.upload(&share, &mine, idx.share_files.get(&mine).map(|e| e.id.as_str()), &bytes)?;
@@ -929,6 +934,9 @@ pub async fn drive_use_folder(app: AppHandle, id: Option<String>, name: Option<S
                 let _ = std::fs::remove_file(index_path(&app)?);
             }
             s.enabled = true;
+            // The song details may have gone since (the phone's own Music
+            // folder has other songs): read the PC's copy again.
+            s.pc_db_mtime = 0;
             s.root_id = id;
             s.root_name = name.unwrap_or_default();
             let root = mirror_root(&app)?;

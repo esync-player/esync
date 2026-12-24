@@ -47,7 +47,7 @@ fn run(app: &AppHandle) {
     let (Ok(db), Ok(root)) = (library_db(app), library_root(app)) else { return };
     let Ok(tracks) = db.load() else { return };
     let have = db.sounds().unwrap_or_default();
-    let todo: Vec<String> = tracks.iter().filter(|t| have.get(&t.rel.to_lowercase()).is_none_or(|(v, _)| *v != analyze::VERSION)).map(|t| t.rel.clone()).collect();
+    let todo: Vec<String> = tracks.iter().filter(|t| have.get(&t.rel.to_lowercase()).is_none_or(|(v, json)| *v != analyze::VERSION || json == "{}")).map(|t| t.rel.clone()).collect();
     TOTAL.store(tracks.len(), Ordering::SeqCst);
     DONE.store(tracks.len() - todo.len(), Ordering::SeqCst);
     let _ = app.emit("dj-analysis", ());
@@ -55,9 +55,15 @@ fn run(app: &AppHandle) {
         if !load_dj_settings(app).analyze_enabled {
             return;
         }
-        let json = match analyze::analyze(&abs(&root, rel)) {
+        let path = abs(&root, rel);
+        // In the cloud and not on this phone (or on a drive that isn't
+        // plugged in): nothing to say about it.
+        if !path.is_file() {
+            continue;
+        }
+        let json = match analyze::analyze(&path) {
             Ok(f) => serde_json::to_string(&f).unwrap_or_else(|_| "{}".into()),
-            Err(_) => "{}".into(), // unreadable or too short: don't try again
+            Err(_) => "{}".into(), // unreadable or too short: not before the next start
         };
         let _ = db.set_sound(rel, analyze::VERSION, &json);
         DONE.fetch_add(1, Ordering::SeqCst);

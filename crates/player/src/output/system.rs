@@ -166,13 +166,17 @@ fn choose(device: &cpal::Device, req: &OpenRequest) -> Result<cpal::StreamConfig
     let ranges: Vec<_> = device.supported_output_configs().map(|r| r.collect()).unwrap_or_default();
     let fits = |r: &cpal::SupportedStreamConfigRange, ch: u16| r.channels() == ch && r.min_sample_rate() <= req.rate && req.rate <= r.max_sample_rate();
     let channels = if ranges.iter().any(|r| r.channels() == req.channels) { req.channels } else { default.channels() };
-    let rate = if ranges.iter().any(|r| fits(r, channels)) { req.rate } else { default.sample_rate() };
+    // iPhone and iPad list only the rate the hardware runs at now, but the
+    // system converts lower ones itself, better than `convert` does.
+    let system_converts = cfg!(target_os = "ios") && (8_000..default.sample_rate()).contains(&req.rate);
+    let rate = if system_converts || ranges.iter().any(|r| fits(r, channels)) { req.rate } else { default.sample_rate() };
     Ok(cpal::StreamConfig { channels, sample_rate: rate, buffer_size: cpal::BufferSize::Default })
 }
 
 impl Backend for System {
     fn open(&mut self, req: &OpenRequest) -> Result<Opened, DeviceError> {
         self.close();
+        super::about_to_play();
         let host = cpal::default_host();
         let device = host.default_output_device().ok_or_else(|| DeviceError::Other("No audio output found.".into()))?;
         let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "System output".into());
@@ -320,6 +324,7 @@ impl Backend for System {
         if let Some(o) = &self.open {
             o.check_lost()?;
             if !o.shared.playing.swap(true, Ordering::SeqCst) {
+                super::about_to_play();
                 o.shared.last_callback.store(now_ms(), Ordering::SeqCst);
             }
             let _ = o.ctl.send(Ctl::Play);

@@ -77,6 +77,9 @@ pub fn start(app: &AppHandle) {
 
             #[cfg(not(target_os = "android"))]
             if let Some(ctrl) = controls.as_mut() {
+                #[cfg(target_os = "ios")]
+                objc2::rc::autoreleasepool(|_| os_sync.update(&h, &st, ctrl, &view));
+                #[cfg(not(target_os = "ios"))]
                 os_sync.update(&h, &st, ctrl, &view);
             }
 
@@ -185,6 +188,9 @@ struct OsSync {
     meta_key: Option<MetaKey>,
     art_source: Option<String>,
     cover_url: Option<String>,
+    /// Turns true once the cover has been fetched from the cloud.
+    #[cfg(target_os = "ios")]
+    cover_here: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     state: Option<PlayState>,
     item_id: Option<u64>,
     pos_ms: u64,
@@ -218,6 +224,14 @@ impl OsSync {
             if art_key != self.art_source {
                 self.art_source = art_key;
                 self.cover_url = write_cover_file(app, view.rel.as_deref(), path).map(|p| cover_file_url(&p));
+                #[cfg(target_os = "ios")]
+                {
+                    self.cover_here = view.rel.clone().filter(|_| self.cover_url.is_none()).map(|rel| fetch_cover(app, rel));
+                }
+            }
+            #[cfg(target_os = "ios")]
+            if self.cover_here.take_if(|h| h.load(Ordering::SeqCst)).is_some() {
+                self.cover_url = write_cover_file(app, view.rel.as_deref(), path).map(|p| cover_file_url(&p));
             }
             let key = (title.clone(), artist.clone(), album.clone(), duration_ms, self.cover_url.clone());
             if self.meta_key.as_ref() != Some(&key) {
@@ -229,6 +243,11 @@ impl OsSync {
                     cover_url: self.cover_url.as_deref(),
                 });
                 self.meta_key = Some(key);
+                // On Apple systems that forgot the position: say it again below.
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                {
+                    self.state = None;
+                }
             }
         } else if self.meta_key.take().is_some() {
             self.art_source = None;
@@ -255,6 +274,8 @@ impl OsSync {
                 PlayState::Stopped => MediaPlayback::Stopped,
             };
             let _ = controls.set_playback(pb);
+            #[cfg(target_os = "ios")]
+            crate::ios::set_playback_rate(s.state == PlayState::Playing);
             self.state = Some(s.state);
             self.item_id = s.item_id;
         }
@@ -308,6 +329,20 @@ fn write_cover_file(app: &AppHandle, rel: Option<&str>, path: &str) -> Option<Pa
     let out = cache_dir.join("now-playing.jpg");
     std::fs::write(&out, jpeg).ok()?;
     Some(out)
+}
+
+/// A streamed song's cover isn't on the phone yet: bring it down without
+/// holding up the player's news, then have the lock screen look again.
+#[cfg(target_os = "ios")]
+fn fetch_cover(app: &AppHandle, rel: String) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let here = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (app, done) = (app.clone(), here.clone());
+    std::thread::spawn(move || {
+        crate::drive::ensure_art(&app, &rel);
+        done.store(true, Ordering::SeqCst);
+        app.state::<PlayerState>().player().poke();
+    });
+    here
 }
 
 #[cfg(not(target_os = "android"))]

@@ -216,7 +216,8 @@ fn finish(app: &AppHandle, url: &str) -> Option<Result<(), String>> {
 #[allow(dead_code)]
 pub fn answer(app: &AppHandle, url: &str) {
     if finish(app, url).is_none() {
-        *RESULT.lock().unwrap() = Some(Err("That sign-in has expired. Try again.".into()));
+        // The same answer can arrive twice: the first one's result stands.
+        RESULT.lock().unwrap().get_or_insert_with(|| Err("That sign-in has expired. Try again.".into()));
     }
 }
 

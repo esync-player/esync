@@ -669,11 +669,14 @@ impl LibraryDb {
                 let (rel, at) = r?;
                 ins.execute(params![name_now(rel), at])?;
             }
-            let mut st = other.conn.prepare("SELECT rel, version, json FROM sounds")?;
+            // "{}" is a song the other side couldn't read (not on the phone,
+            // say): it mustn't stand in for listening to it here, and what
+            // the other side did hear replaces ours.
+            let mut st = other.conn.prepare("SELECT rel, version, json FROM sounds WHERE json <> '{}'")?;
             let mut ins = tx.prepare(
                 "INSERT INTO sounds (rel, version, json) VALUES (?1, ?2, ?3)
                  ON CONFLICT(rel) DO UPDATE SET version = excluded.version, json = excluded.json
-                 WHERE excluded.version > sounds.version",
+                 WHERE excluded.version > sounds.version OR (excluded.version = sounds.version AND sounds.json = '{}')",
             )?;
             let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?;
             for r in rows {
@@ -1516,6 +1519,25 @@ mod tests {
         assert_eq!(changed[0].rel, "Artist/Album/02 Two.flac");
         assert_eq!(changed[0].size, 16);
         assert_eq!(db.load().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn songs_the_other_side_couldnt_hear_dont_count_as_heard() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pc = LibraryDb::open(&dir.path().join("pc.db")).unwrap();
+        let mut phone = LibraryDb::open(&dir.path().join("phone.db")).unwrap();
+        pc.set_sound("A/heard on the pc.flac", 2, "{\"v\":2}").unwrap();
+        pc.set_sound("A/older on the pc.flac", 1, "{\"v\":1}").unwrap();
+        for rel in ["a/heard on the pc.flac", "A/older on the pc.flac", "A/new.flac"] {
+            phone.set_sound(rel, 2, "{}").unwrap();
+        }
+        pc.merge_from_changed(&phone).unwrap();
+        let s = pc.sounds().unwrap();
+        assert_eq!(s["a/heard on the pc.flac"], (2, "{\"v\":2}".into()));
+        assert_eq!(s["a/older on the pc.flac"], (1, "{\"v\":1}".into()));
+        assert!(!s.contains_key("a/new.flac"));
+        phone.merge_from_changed(&pc).unwrap();
+        assert_eq!(phone.sounds().unwrap()["a/heard on the pc.flac"], (2, "{\"v\":2}".into()));
     }
 
     #[test]

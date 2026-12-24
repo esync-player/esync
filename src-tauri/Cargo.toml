@@ -52,9 +52,11 @@ winreg = "0.56"
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
 
-# Linux: the desktop's keyring (GNOME Keyring, KWallet) over D-Bus.
+# Linux: the desktop's keyring (GNOME Keyring, KWallet) over D-Bus, and asking
+# the desktop not to sleep while music plays (zbus, in souvlaki's version).
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+zbus = "5"
 
 # iPhone and iPad: the audio session (music with the screen locked) and
 # the phone's own voice for the DJ.
@@ -63,7 +65,7 @@ tauri-plugin-deep-link = "2"
 tauri-plugin-opener = "2"
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSValue", "NSError"] }
+objc2-foundation = { version = "0.3", features = ["block2", "NSDictionary", "NSNotification", "NSOperation", "NSString", "NSURL", "NSValue", "NSError"] }
 objc2-avf-audio = { version = "0.3", features = ["std", "block2", "AVAudioSession", "AVAudioSessionTypes", "AVSpeechSynthesis", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes"] }
 
 # Reading audio CDs (Windows, Mac, Linux; not on phones or tablets).

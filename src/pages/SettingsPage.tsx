@@ -127,7 +127,8 @@ export default function SettingsPage({ settings, onChange, themePref, onThemeCha
 
       {windows}
 
-      {isPhone && (
+      {/* Android phones differ; every iPhone and iPad that runs eSync has it all. */}
+      {isPhone && !isIOS && (
         <Section title="This phone">
           <PhoneCheckList />
         </Section>
