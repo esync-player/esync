@@ -96,15 +96,43 @@ async function webCodecsSink(): Promise<{ sink: Sink; stop: () => void } | null>
     return null;
   }
   const up = uplink();
-  const enc = new VideoEncoder({
-    output: (chunk) => {
-      const b = new Uint8Array(chunk.byteLength);
-      chunk.copyTo(b);
-      up.push(b);
-    },
-    error: (e) => report(`Video encoder: ${e.message}`),
-  });
-  enc.configure(config);
+  // The encoder dies with the GPU process (a driver hiccup, a lost
+  // graphics context): make a new one and carry on, rather than leave
+  // the TV on a frozen picture.
+  let fresh = true;
+  let failures = 0;
+  let closed = false;
+  const make = (): VideoEncoder => {
+    const e = new VideoEncoder({
+      output: (chunk) => {
+        failures = 0;
+        const b = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(b);
+        up.push(b);
+      },
+      error: (err) => {
+        if (closed) return;
+        failures++;
+        if (failures > 5) {
+          report(`Video encoder: ${err.message}`);
+          return;
+        }
+        console.warn(`[tv] video encoder failed (${err.message}), starting a new one`);
+        window.setTimeout(() => {
+          if (closed) return;
+          try {
+            enc = make();
+            fresh = true;
+          } catch (e2) {
+            report(`Video encoder: ${String(e2)}`);
+          }
+        }, 500 * failures);
+      },
+    });
+    e.configure(config);
+    return e;
+  };
+  let enc = make();
   const { gop } = await invoke<{ delay_ms: number; gop: number }>("tv_stream_start", { input: "h264", fps: FPS });
   const comp = compositor();
   let t0 = -1;
@@ -124,7 +152,9 @@ async function webCodecsSink(): Promise<{ sink: Sink; stop: () => void } | null>
     for (let k = 0; n <= due && k < 4; k++, n++) {
       if (enc.encodeQueueSize > 6) continue; // encoder swamped: drop
       const f = new VideoFrame(src, { timestamp: Math.round((n * 1e6) / FPS) });
-      enc.encode(f, { keyFrame: n % gop === 0 });
+      // A new encoder must start on a key frame.
+      enc.encode(f, { keyFrame: fresh || n % gop === 0 });
+      fresh = false;
       f.close();
     }
     if (n <= due) n = due + 1; // way behind: skip ahead
@@ -132,7 +162,8 @@ async function webCodecsSink(): Promise<{ sink: Sink; stop: () => void } | null>
   return {
     sink,
     stop: () => {
-      enc.close();
+      closed = true;
+      if (enc.state !== "closed") enc.close();
       up.stop();
     },
   };
