@@ -133,20 +133,40 @@ export function TvSetup({ open, settings, onClose, notify }: { open: boolean; se
     if (open) {
       setPicked((settings?.tvs ?? []).filter((t) => t.on).map((t) => t.ip));
       setPassword("");
+      setNames({});
+      setTvPasswords({});
       if (!devices) search();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // Names and passwords typed for one TV, by address.
+  const [names, setNames] = useState<Record<string, string>>({});
+  const [tvPasswords, setTvPasswords] = useState<Record<string, string>>({});
+  const saved = (ip: string) => settings?.tvs.find((t) => t.ip === ip);
+
   const toggle = (d: { ip: string; name: string }, want: boolean) => {
     setPicked((p) => (want ? [...p.filter((x) => x !== d.ip), d.ip] : p.filter((x) => x !== d.ip)));
-    invoke("tv_set_settings", { ip: d.ip, name: d.name, on: want }).catch((e) => notify(String(e), "error"));
+    // Keep a name the user gave it; a new TV starts with the Roku's own.
+    const name = saved(d.ip)?.name ? undefined : d.name;
+    invoke("tv_set_settings", { ip: d.ip, name, on: want }).catch((e) => notify(String(e), "error"));
+  };
+
+  const rename = (ip: string) => {
+    const v = names[ip]?.trim();
+    if (v) invoke("tv_set_settings", { ip, name: v }).catch((e) => notify(String(e), "error"));
+  };
+
+  const savePasswords = async () => {
+    for (const [ip, pw] of Object.entries(tvPasswords)) if (pw) await invoke("tv_set_settings", { ip, password: pw });
+    setTvPasswords({});
   };
 
   const install = async () => {
     setInstalling(true);
     try {
       if (password) await invoke("tv_set_settings", { password });
+      await savePasswords();
       const msg = await invoke<string>("tv_install", {});
       notify(`TV app: ${msg}`, "success");
     } catch (e) {
@@ -159,7 +179,7 @@ export function TvSetup({ open, settings, onClose, notify }: { open: boolean; se
   // Saved TVs that didn't answer this time still show (they may be off).
   const found = devices ?? [];
   const rows: { ip: string; name: string; secondary: string }[] = [
-    ...found.map((d) => ({ ip: d.ip, name: d.name, secondary: `${d.model} · ${d.ip}${d.developer ? "" : " · developer mode is off"}` })),
+    ...found.map((d) => ({ ip: d.ip, name: saved(d.ip)?.name || d.name, secondary: `${d.model} · ${d.ip}${d.developer ? "" : " · developer mode is off"}` })),
     ...(settings?.tvs ?? []).filter((t) => !found.some((d) => d.ip === t.ip)).map((t) => ({ ip: t.ip, name: t.name || t.ip, secondary: `${t.ip} · not found just now` })),
   ];
   const noDev = found.filter((d) => picked.includes(d.ip) && !d.developer);
@@ -176,10 +196,21 @@ export function TvSetup({ open, settings, onClose, notify }: { open: boolean; se
             {rows.map((d) => {
               const checked = picked.includes(d.ip);
               return (
-                <ListItemButton key={d.ip} onClick={() => toggle(d, !checked)}>
-                  <ListItemIcon><Checkbox edge="start" checked={checked} tabIndex={-1} /></ListItemIcon>
-                  <ListItemText primary={d.name} secondary={d.secondary} />
-                </ListItemButton>
+                <Box key={d.ip}>
+                  <ListItemButton onClick={() => toggle(d, !checked)}>
+                    <ListItemIcon><Checkbox edge="start" checked={checked} tabIndex={-1} /></ListItemIcon>
+                    <ListItemText primary={d.name} secondary={d.secondary} />
+                  </ListItemButton>
+                  {checked && (
+                    <Stack direction="row" spacing={1} sx={{ pl: 7, pr: 1, pb: 1 }}>
+                      <TextField size="small" label="Name in eSync" value={names[d.ip] ?? d.name} sx={{ flex: 1 }}
+                        onChange={(e) => setNames((n) => ({ ...n, [d.ip]: e.target.value }))} onBlur={() => rename(d.ip)} />
+                      <TextField size="small" label="Its own password" type="password" value={tvPasswords[d.ip] ?? ""} sx={{ flex: 1 }}
+                        placeholder="Same as below"
+                        onChange={(e) => setTvPasswords((n) => ({ ...n, [d.ip]: e.target.value }))} />
+                    </Stack>
+                  )}
+                </Box>
               );
             })}
             {devices && devices.length === 0 && <Typography color="text.secondary">None found. Is the TV on the same network as this PC?</Typography>}
@@ -188,7 +219,7 @@ export function TvSetup({ open, settings, onClose, notify }: { open: boolean; se
             <Alert severity="info">{noDev.map((d) => d.name).join(", ")} needs developer mode before the app can be installed.</Alert>
           )}
           <TextField label="TV developer password" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
-            helperText={settings?.tvs.some((t) => t.has_password) ? "Saved on this PC. Type a new one only to change it (it's used for every TV)." : "The password you chose when turning on developer mode. Kept only on this PC."} />
+            helperText={settings?.tvs.some((t) => t.has_password) ? "Saved on this PC, for every TV that has no password of its own above. Type a new one only to change it." : "The password you chose when turning on developer mode. Kept only on this PC."} />
           <Typography variant="body2" color="text.secondary">
             The first time a TV plays, eSync installs its app there on its own, and updates it when eSync needs a newer one. With several TVs,
             eSync measures how far behind each one is and holds the quicker ones back, so every room hears the same beat as this computer.
@@ -196,10 +227,18 @@ export function TvSetup({ open, settings, onClose, notify }: { open: boolean; se
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={install} disabled={!picked.length || installing || (!password && !settings?.tvs.some((t) => t.has_password))} startIcon={installing ? <CircularProgress size={14} /> : undefined}>
+        <Button onClick={install} disabled={!picked.length || installing || (!password && !settings?.tvs.some((t) => t.has_password) && !Object.values(tvPasswords).some(Boolean))} startIcon={installing ? <CircularProgress size={14} /> : undefined}>
           {picked.length > 1 ? "Install app on the TVs" : "Install app on TV"}
         </Button>
-        <Button variant="contained" onClick={async () => { if (password) await invoke("tv_set_settings", { password }); onClose(); }}>Done</Button>
+        <Button variant="contained" onClick={async () => {
+          try {
+            if (password) await invoke("tv_set_settings", { password });
+            await savePasswords();
+          } catch (e) {
+            notify(String(e), "error");
+          }
+          onClose();
+        }}>Done</Button>
       </DialogActions>
     </Dialog>
   );
