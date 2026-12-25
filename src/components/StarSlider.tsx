@@ -4,57 +4,70 @@ import StarBorderIcon from "@mui/icons-material/StarBorder";
 import { useRef, useState } from "react";
 
 const HOLD_MS = 280;
-const STEP_PX = 32;
+/** Finger movement that turns a press into a slide (or, up and down, a scroll). */
+const SLOP_PX = 12;
+
+type Press = {
+  x: number; y: number; timer: number; sliding: boolean; stars: number;
+  /** The rating and song when the finger went down: the song can change mid-press. */
+  base: number; commit: (v: number) => void;
+};
 
 /**
- * Phone stars you can use without looking: a tap gives five stars (or clears
- * them when there are five already). Hold, then slide left or right: a big
- * star in the middle of the screen shows the number, the phone ticks at each
- * step, and letting go sets it.
+ * Phone stars: tap a star to give that many (tap the current rating again to
+ * clear it). Hold or slide along them and the rating follows the finger, with
+ * a big star in the middle of the screen showing the number; sliding off the
+ * left end clears it, and letting go sets it.
  */
 export default function StarSlider({ value, onChange, size = 26 }: { value: number; onChange: (v: number) => void; size?: number }) {
   const [sliding, setSliding] = useState<number | null>(null);
-  const start = useRef<{ x: number; timer: number; held: boolean; base: number } | null>(null);
+  const start = useRef<Press | null>(null);
 
-  const tick = () => { try { navigator.vibrate?.(12); } catch { /* no vibration */ } };
+  const tick = (ms = 12) => { try { navigator.vibrate?.(ms); } catch { /* no vibration */ } };
+
+  /** The star under the finger: 1 to 5, or 0 left of the first one. */
+  const starAt = (el: Element, x: number) => {
+    const r = el.getBoundingClientRect();
+    return Math.max(0, Math.min(5, Math.floor(((x - r.left) / r.width) * 5) + 1));
+  };
+
+  const slide = (s: Press) => {
+    window.clearTimeout(s.timer);
+    s.sliding = true;
+    setSliding(s.stars);
+    tick(30);
+  };
 
   const down = (e: React.PointerEvent) => {
     e.stopPropagation();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    const s = { x: e.clientX, held: false, base: value, timer: 0 };
-    s.timer = window.setTimeout(() => {
-      s.held = true;
-      setSliding(value);
-      try { navigator.vibrate?.(30); } catch { /* no vibration */ }
-    }, HOLD_MS);
+    if (start.current) return; // A second finger doesn't restart it.
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const s: Press = { x: e.clientX, y: e.clientY, timer: 0, sliding: false, stars: Math.max(1, starAt(e.currentTarget, e.clientX)), base: value, commit: onChange };
+    s.timer = window.setTimeout(() => slide(s), HOLD_MS);
     start.current = s;
   };
 
   const move = (e: React.PointerEvent) => {
     const s = start.current;
     if (!s) return;
-    if (!s.held) {
-      // Moving before the hold is a scroll or a swipe, not a rating.
-      if (Math.abs(e.clientX - s.x) > 12) { window.clearTimeout(s.timer); start.current = null; }
-      return;
+    if (!s.sliding) {
+      if (Math.abs(e.clientY - s.y) > SLOP_PX) { cancel(); return; }
+      if (Math.abs(e.clientX - s.x) <= SLOP_PX) return;
+      slide(s);
     }
-    const v = Math.max(0, Math.min(5, s.base + Math.round((e.clientX - s.x) / STEP_PX)));
-    if (v !== sliding) { tick(); setSliding(v); }
+    const v = starAt(e.currentTarget, e.clientX);
+    if (v !== s.stars) { s.stars = v; tick(); setSliding(v); }
   };
 
   const up = (e: React.PointerEvent) => {
     e.stopPropagation();
     const s = start.current;
-    start.current = null;
     if (!s) return;
-    window.clearTimeout(s.timer);
-    if (s.held) {
-      if (sliding !== null && sliding !== value) onChange(sliding);
-      setSliding(null);
-    } else {
-      onChange(value >= 5 ? 0 : 5);
+    cancel();
+    if (!s.sliding) {
+      s.commit(s.stars === s.base ? 0 : s.stars);
       tick();
-    }
+    } else if (s.stars !== s.base) s.commit(s.stars);
   };
 
   const cancel = () => {
@@ -75,7 +88,7 @@ export default function StarSlider({ value, onChange, size = 26 }: { value: numb
         {[1, 2, 3, 4, 5].map((n) => {
           const on = n <= shown;
           const Icon = on ? StarIcon : StarBorderIcon;
-          return <Icon key={n} sx={{ fontSize: size, color: on ? "#FFC107" : "text.disabled", opacity: on ? 1 : 0.6 }} />;
+          return <Icon key={n} sx={{ boxSizing: "content-box", px: "5px", fontSize: size, color: on ? "#FFC107" : "text.disabled", opacity: on ? 1 : 0.6 }} />;
         })}
       </Box>
       {sliding !== null && (
