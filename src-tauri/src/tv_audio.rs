@@ -175,6 +175,7 @@ pub fn resample_s16(pcm: &[f32], first: u64, src: f64, step: f64, n: usize, out:
 fn run(app: &AppHandle, mut sock: TcpStream, stop: &AtomicBool) {
     let st = app.state::<TvState>();
     // Stream time 0 is the first video frame.
+    let waiting = Instant::now();
     let t0 = loop {
         if stop.load(Ordering::Relaxed) {
             return;
@@ -182,8 +183,17 @@ fn run(app: &AppHandle, mut sock: TcpStream, stop: &AtomicBool) {
         if let Some(t) = *st.t0_ms.lock().unwrap() {
             break t;
         }
+        // No word of the first frame: start the music anyway, or ffmpeg
+        // holds the picture back waiting for it and the TV gets nothing.
+        if waiting.elapsed() > Duration::from_secs(3) {
+            eprintln!("[tv] no first-frame time from the TV window: starting the music now");
+            break now_ms();
+        }
         std::thread::sleep(Duration::from_millis(5));
     };
+    // A first-frame time from the future (a clock that drifted) would hold
+    // the music back by that much.
+    let t0 = t0.min(now_ms());
     eprintln!("[tv] audio started");
     let mut written: u64 = 0;
     let mut follow = Follower::default();

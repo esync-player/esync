@@ -972,7 +972,15 @@ fn now_ms() -> f64 {
 /// From the TV window: the first streamed frame was drawn at `t0` (unix ms).
 #[tauri::command]
 pub fn tv_clock(st: State<'_, TvState>, t0: f64) {
-    eprintln!("[tv] first frame drawn at {t0:.0}");
+    // The page's clock (performance.timeOrigin + now) can drift far from
+    // the system clock, e.g. after the PC sleeps: the music then waited
+    // that long to start and the stream never began. Use our own clock,
+    // read as the message arrives (a few ms after the frame was drawn),
+    // unless the page's time is plausibly close to it.
+    let here = now_ms();
+    let page = t0;
+    let t0 = if (here - page).abs() < 1000.0 { page } else { here };
+    eprintln!("[tv] first frame drawn at {t0:.0} (page said {page:.0})");
     *st.t0_ms.lock().unwrap() = Some(t0);
 }
 
