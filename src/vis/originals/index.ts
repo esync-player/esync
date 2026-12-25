@@ -65,6 +65,7 @@ export const ORIGINALS: Record<string, () => Promise<{ default: OriginalViz }>> 
   "eSync · Under the Canopy": () => import("./under"),
   "eSync · Spellwork": () => import("./spell"),
   "eSync · Glass Weather": () => import("./hall"),
+  "eSync · Geode": () => import("./geode"),
 };
 
 export const isOriginal = (name: string) => name in ORIGINALS;
