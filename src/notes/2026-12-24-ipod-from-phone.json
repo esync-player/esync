@@ -1,0 +1,8 @@
+{
+  "kind": "new",
+  "title": "Fill an iPod from your phone",
+  "text": "Plug an iPod running Rockbox into the phone, then open Library, iPod and pick what to copy.",
+  "on": [
+    "android"
+  ]
+}

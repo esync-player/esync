@@ -20,6 +20,7 @@ import { PaneWidth } from "../phone/wide";
 import { LibraryPlace, SongMenuProvider } from "../components/SongMenu";
 import SoundDialog from "../components/SoundDialog";
 import WelcomeDialog from "../components/WelcomeDialog";
+import WhatsNew from "../components/WhatsNew";
 import { UpdateBanner } from "../components/Updates";
 import DjBanner from "../shell/DjBanner";
 import SectionChips from "../shell/SectionChips";
@@ -153,6 +154,7 @@ function Main({ settings, updateSettings, notify }: ShellApi) {
           </Panel>
         </Box>
       </Box>
+      <WhatsNew settings={settings} />
       <SoundDialog open={soundOpen} onClose={() => setSoundOpen(false)} />
     </SongMenuProvider>
   );

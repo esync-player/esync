@@ -1,0 +1,8 @@
+{
+  "kind": "fixed",
+  "title": "Tapping a star gives that many stars",
+  "text": "The player used to give five stars wherever you tapped.",
+  "on": [
+    "phone"
+  ]
+}

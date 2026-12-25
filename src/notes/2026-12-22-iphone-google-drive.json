@@ -1,0 +1,8 @@
+{
+  "kind": "new",
+  "title": "Your music from Google Drive",
+  "text": "Sign in to Google Drive in Settings and play your library without copying it over first.",
+  "on": [
+    "ios"
+  ]
+}

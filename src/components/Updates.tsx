@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Alert, Box, Button, LinearProgress, Stack, Typography } from "@mui/material";
 import { api } from "../api";
 import { android, isIOS } from "../platform";
+import { WhatsNewButton } from "./WhatsNew";
 
 type Found = { version: string; notes: string | null; date: string | null; url?: string };
 
@@ -102,11 +103,12 @@ export function AboutSection() {
           {progress !== null && <LinearProgress variant={progress ? "determinate" : "indeterminate"} value={progress} sx={{ mt: 1 }} />}
         </Alert>
       ) : (
-        <Box>
+        <Stack direction="row" spacing={1}>
           <Button variant="outlined" onClick={check} disabled={state === "checking"}>
             {state === "checking" ? "Checking…" : "Check for updates"}
           </Button>
-        </Box>
+          <WhatsNewButton />
+        </Stack>
       )}
       {state === "none" && <Alert severity="success">You have the newest version.</Alert>}
       {(checkError || error) && <Alert severity="warning">{checkError || error}</Alert>}

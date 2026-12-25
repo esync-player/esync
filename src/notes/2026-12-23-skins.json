@@ -1,0 +1,8 @@
+{
+  "kind": "new",
+  "title": "Skins and a mini player",
+  "text": "Click the eSync logo and pick Skins to change the whole look, or Mini for a small player. Drag the edges between sections to resize them.",
+  "on": [
+    "computer"
+  ]
+}

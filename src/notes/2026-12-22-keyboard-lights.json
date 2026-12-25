@@ -1,0 +1,8 @@
+{
+  "kind": "new",
+  "title": "Keyboard light shows",
+  "text": "If you have a Logitech G815, its lights can follow the music. Pick a look in Settings, or let it take its colors from the album cover.",
+  "on": [
+    "windows"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "kind": "new",
+  "title": "eSync in the car",
+  "text": "Android Auto now shows your playlists and albums and takes voice requests, so the phone can stay in your pocket.",
+  "on": [
+    "android"
+  ]
+}
