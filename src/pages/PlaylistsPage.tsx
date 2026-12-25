@@ -1,8 +1,8 @@
 import { isPhone } from "../platform";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Box, Button, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, ListItemIcon, Menu, MenuItem, Stack,
-  TextField, Tooltip, Typography,
+  Alert, Box, Button, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Stack,
+  Tooltip, Typography,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import ArrowDownwardIcon from "@mui/icons-material/ArrowDownward";
@@ -14,13 +14,14 @@ import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import QueueMusicIcon from "@mui/icons-material/QueueMusic";
-import QueuePlayNextIcon from "@mui/icons-material/QueuePlayNext";
 import AddToQueueIcon from "@mui/icons-material/AddToQueue";
 import RemoveCircleOutlineIcon from "@mui/icons-material/RemoveCircleOutline";
 import ShuffleIcon from "@mui/icons-material/Shuffle";
 import { api, formatTime, PlaylistInfo, PlaylistItem, Preview, Settings, SmartDef, SmartView, Track } from "../api";
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import TuneIcon from "@mui/icons-material/Tune";
+import NameDialog from "../components/NameDialog";
+import { MenuDots, PLAYLISTS_CHANGED, useSongMenu } from "../components/SongMenu";
 import SmartEditor, { TEMPLATES } from "../components/SmartEditor";
 import { usePlayer } from "../player/PlayerContext";
 import { useOffline } from "../player/offline";
@@ -29,38 +30,6 @@ import DownloadDoneIcon from "@mui/icons-material/OfflinePin";
 import type { Notify } from "../App";
 
 const ROW = isPhone ? 56 : 40;
-
-/** Name prompt for new and renamed playlists. */
-export function NameDialog({ title, initial, onClose, onSubmit }: {
-  title: string; initial: string; onClose: () => void; onSubmit: (name: string) => Promise<void>;
-}) {
-  const [name, setName] = useState(initial);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const submit = async () => {
-    setBusy(true);
-    try {
-      await onSubmit(name.trim());
-    } catch (e) {
-      setError(String(e));
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog open onClose={busy ? undefined : onClose} maxWidth="xs" fullWidth>
-      <DialogTitle>{title}</DialogTitle>
-      <DialogContent>
-        <TextField autoFocus fullWidth label="Name" value={name} sx={{ mt: 1 }} error={!!error} helperText={error ?? " "}
-          onChange={(e) => { setName(e.target.value); setError(null); }}
-          onKeyDown={(e) => { if (e.key === "Enter" && name.trim()) submit(); }} />
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose} disabled={busy}>Cancel</Button>
-        <Button variant="contained" onClick={submit} disabled={busy || !name.trim()}>Save</Button>
-      </DialogActions>
-    </Dialog>
-  );
-}
 
 function SyncStatus({ preview, goToSync }: { preview: Pick<Preview, "playlists"> | null; goToSync: () => void }) {
   const [open, setOpen] = useState(false);
@@ -115,7 +84,7 @@ export default function PlaylistsPage({ preview, goToSync, notify, active = true
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [naming, setNaming] = useState<null | "new" | "rename">(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const songMenu = useSongMenu();
   const [drag, setDrag] = useState<{ from: number[]; over: number | null } | null>(null);
   const anchor = useRef<number | null>(null);
   // Phone: the list of playlists, or one playlist's songs (with a back button).
@@ -134,6 +103,12 @@ export default function PlaylistsPage({ preview, goToSync, notify, active = true
   }, [notify]);
 
   useEffect(() => { refresh(); }, [refresh]);
+  // Songs were added to a playlist from a song's menu.
+  useEffect(() => {
+    const again = () => { refresh(); };
+    window.addEventListener(PLAYLISTS_CHANGED, again);
+    return () => window.removeEventListener(PLAYLISTS_CHANGED, again);
+  }, [refresh]);
 
   useEffect(() => {
     setSelected(new Set());
@@ -178,9 +153,9 @@ export default function PlaylistsPage({ preview, goToSync, notify, active = true
     setDirty(true);
   };
 
-  const removeSelected = () => {
-    if (!selected.size) return;
-    change(items.filter((_, i) => !selected.has(i)));
+  const removeSelected = (which = selected) => {
+    if (!which.size) return;
+    change(items.filter((_, i) => !which.has(i)));
     setSelected(new Set());
   };
 
@@ -253,6 +228,22 @@ export default function PlaylistsPage({ preview, goToSync, notify, active = true
   const curSmart = smarts.find((x) => `smart:${x.id}` === current);
   const cur = lists.find((p) => p.id === current) ?? (curSmart ? { id: current!, name: curSmart.name, songs: curSmart.songs } : undefined);
   const sel = [...selected].sort((a, b) => a - b);
+
+  /** The menu of the song at `i`, or of the whole selection it's part of. */
+  const openMenu = (at: { x: number; y: number }, i: number) => {
+    const isSel = selected.has(i) && !isPhone;
+    const on = isSel ? sel : [i];
+    if (!isSel) setSelected(new Set([i]));
+    const rels = on.map((k) => info(items[k])?.rel).filter((r): r is string => !!r);
+    songMenu({
+      ...at, rels, title: on.length === 1 && !rels.length ? items[i].path.split(/[\\/]/).pop() : undefined,
+      extra: isSmart ? undefined : [
+        { icon: <ArrowUpwardIcon fontSize="small" />, label: "Move to top", run: () => moveTo(on, 0) },
+        { icon: <ArrowDownwardIcon fontSize="small" />, label: "Move to bottom", run: () => moveTo(on, items.length) },
+        { icon: <RemoveCircleOutlineIcon fontSize="small" />, label: `Remove from playlist${on.length > 1 ? ` (${on.length})` : ""}`, run: () => removeSelected(new Set(on)) },
+      ],
+    });
+  };
 
   return (
     <Stack spacing={2} sx={{ height: "100%", minHeight: 0 }}>
@@ -353,14 +344,17 @@ export default function PlaylistsPage({ preview, goToSync, notify, active = true
                     // Phone: tap plays from here, a long press opens the menu.
                     <Box key={`${i}:${it.path}`}
                       onClick={() => { const r = playable(all.slice(i)); if (r.length) player.play(r, 0); }}
-                      onContextMenu={(e) => { e.preventDefault(); setSelected(new Set([i])); setMenu({ x: e.clientX, y: e.clientY }); }}
-                      sx={{ position: "absolute", top: i * ROW, left: 0, right: 0, height: ROW, px: 1.5, display: "flex", flexDirection: "column", justifyContent: "center",
+                      onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, i); }}
+                      sx={{ position: "absolute", top: i * ROW, left: 0, right: 0, height: ROW, pl: 1.5, display: "flex", alignItems: "center",
                         userSelect: "none", WebkitTouchCallout: "none", bgcolor: isSel ? "action.selected" : "transparent",
                         color: playing ? "primary.main" : t || !it.rel ? "text.primary" : "text.disabled" }}>
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
                       <Typography variant="body2" noWrap sx={{ fontWeight: playing ? 700 : 500 }}>{t?.title ?? it.path.split(/[\\/]/).pop()}</Typography>
-                      <Typography variant="caption" noWrap color={playing ? "inherit" : "text.secondary"}>
+                      <Typography variant="caption" noWrap component="div" color={playing ? "inherit" : "text.secondary"}>
                         {t ? [t.artist, t.album].filter(Boolean).join(" · ") : it.rel ? "Not on this phone" : "Outside your library"}
                       </Typography>
+                      </Box>
+                      <MenuDots onOpen={(at) => openMenu(at, i)} />
                     </Box>
                   );
                   return (
@@ -383,7 +377,7 @@ export default function PlaylistsPage({ preview, goToSync, notify, active = true
                       onDragEnd={() => setDrag(null)}
                       onClick={(e) => click(e, i)}
                       onDoubleClick={() => { const r = playable(all.slice(i)); if (r.length) player.play(r, 0); }}
-                      onContextMenu={(e) => { e.preventDefault(); if (!isSel) setSelected(new Set([i])); setMenu({ x: e.clientX, y: e.clientY }); }}
+                      onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, i); }}
                       sx={{
                         position: "absolute", top: i * ROW, left: 0, right: 0, height: ROW, px: 1, display: "flex", alignItems: "center", gap: 1,
                         cursor: "default", userSelect: "none",
@@ -403,6 +397,7 @@ export default function PlaylistsPage({ preview, goToSync, notify, active = true
                       <Typography variant="body2" color="text.secondary" sx={{ width: 56, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
                         {t?.duration_ms ? formatTime(t.duration_ms) : ""}
                       </Typography>
+                      <MenuDots onOpen={(at) => openMenu(at, i)} />
                     </Box>
                   );
                 })}
@@ -411,27 +406,6 @@ export default function PlaylistsPage({ preview, goToSync, notify, active = true
           </Stack>
         )}
       </Stack>
-
-      <Menu open={!!menu} onClose={() => setMenu(null)} anchorReference="anchorPosition" anchorPosition={menu ? { top: menu.y, left: menu.x } : undefined}>
-        <MenuItem onClick={() => { player.play(playable(sel), 0); setMenu(null); }} disabled={!playable(sel).length}>
-          <ListItemIcon><PlayArrowIcon fontSize="small" /></ListItemIcon>Play
-        </MenuItem>
-        <MenuItem onClick={() => { player.enqueue(playable(sel), "next"); setMenu(null); }} disabled={!playable(sel).length}>
-          <ListItemIcon><QueuePlayNextIcon fontSize="small" /></ListItemIcon>Play next
-        </MenuItem>
-        <MenuItem onClick={() => { player.enqueue(playable(sel), "end"); setMenu(null); }} disabled={!playable(sel).length}>
-          <ListItemIcon><AddToQueueIcon fontSize="small" /></ListItemIcon>Add to queue
-        </MenuItem>
-        {!isSmart && <MenuItem onClick={() => { moveTo(sel, 0); setMenu(null); }}>
-          <ListItemIcon><ArrowUpwardIcon fontSize="small" /></ListItemIcon>Move to top
-        </MenuItem>}
-        {!isSmart && <MenuItem onClick={() => { moveTo(sel, items.length); setMenu(null); }}>
-          <ListItemIcon><ArrowDownwardIcon fontSize="small" /></ListItemIcon>Move to bottom
-        </MenuItem>}
-        {!isSmart && <MenuItem onClick={() => { removeSelected(); setMenu(null); }}>
-          <ListItemIcon><RemoveCircleOutlineIcon fontSize="small" /></ListItemIcon>Remove from playlist{sel.length > 1 ? ` (${sel.length})` : ""}
-        </MenuItem>}
-      </Menu>
 
       {naming && (
         <NameDialog title={naming === "new" ? "New playlist" : "Rename playlist"} initial={naming === "rename" ? cur?.name ?? "" : ""}

@@ -377,6 +377,14 @@ impl Queue {
             self.order.push(self.items.len());
             self.items.push(item);
         }
+        self.point_at_first();
+    }
+
+    /// Songs added while nothing was queued: Play starts at the first one.
+    fn point_at_first(&mut self) {
+        if self.pos.is_none() && !self.items.is_empty() {
+            self.pos = Some(0);
+        }
     }
 
     /// Insert right after the current song.
@@ -385,6 +393,7 @@ impl Queue {
         // Keep `items` in display order too when not shuffling.
         let at_items = self.pos.map_or(0, |p| self.order[p] + 1);
         self.insert(paths, at_order, at_items);
+        self.point_at_first();
     }
 
     /// Insert before the current song and make the first one current: the
@@ -612,6 +621,19 @@ mod tests {
         assert_eq!(name(q.current()), "1.flac");
         q.remove(0); // the current song: the next one becomes current
         assert_eq!(name(q.current()), "x.flac");
+    }
+
+    #[test]
+    fn songs_added_to_an_empty_queue_can_be_played() {
+        let mut q = q(1);
+        q.append_last(vec![PathBuf::from("a.flac")]);
+        q.append_last(vec![PathBuf::from("b.flac")]);
+        assert_eq!(name(q.current()), "a.flac");
+        q.play_next(vec![PathBuf::from("x.flac")]);
+        assert_eq!(names(&q), ["a.flac", "x.flac", "b.flac"]);
+        q.replace(Vec::<PathBuf>::new(), 0);
+        q.play_next(vec![PathBuf::from("y.flac"), PathBuf::from("z.flac")]);
+        assert_eq!(name(q.current()), "y.flac");
     }
 
     fn names(q: &Queue) -> Vec<String> {

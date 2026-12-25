@@ -20,7 +20,8 @@ interface PlayerApi {
   patchTracks: (changed: Track[]) => void;
   /** `start` null shuffles the songs, leaving out intros, outros, skits and silence. */
   play: (rels: string[], start: number | null) => Promise<void>;
-  enqueue: (rels: string[], place: QueuePlace) => Promise<void>;
+  /** True once they're in the queue (a failure has been shown already). */
+  enqueue: (rels: string[], place: QueuePlace) => Promise<boolean>;
   /** Move a queue entry from one play position to another. */
   move: (from: number, to: number) => Promise<void>;
   command: (cmd: PlayerCommand, arg?: number) => Promise<void>;
@@ -229,16 +230,19 @@ export function PlayerProvider({ children, onError }: { children: ReactNode; onE
     }
   }, [playingState, playingRel, byRel]);
 
-  const wrap = useCallback(async (p: Promise<unknown>) => {
+  const tryIt = useCallback(async (p: Promise<unknown>) => {
     try {
       await p;
+      return true;
     } catch (e) {
       onError(String(e));
+      return false;
     }
   }, [onError]);
+  const wrap = useCallback(async (p: Promise<unknown>) => { await tryIt(p); }, [tryIt]);
 
   const play = useCallback((rels: string[], start: number | null) => wrap(api.play(rels, start)), [wrap]);
-  const enqueue = useCallback((rels: string[], place: QueuePlace) => wrap(api.enqueue(rels, place)), [wrap]);
+  const enqueue = useCallback((rels: string[], place: QueuePlace) => tryIt(api.enqueue(rels, place)), [tryIt]);
   const move = useCallback((from: number, to: number) => wrap(api.playerMove(from, to)), [wrap]);
   const command = useCallback((cmd: PlayerCommand, arg?: number) => wrap(api.playerCommand(cmd, arg)), [wrap]);
   const updateSettings = useCallback(async (patch: Partial<PlayerSettings>) => {

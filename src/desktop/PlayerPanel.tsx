@@ -16,6 +16,7 @@ import StarIcon from "@mui/icons-material/StarRounded";
 import StarBorderIcon from "@mui/icons-material/StarBorderRounded";
 import MusicNoteIcon from "@mui/icons-material/MusicNoteRounded";
 import { formatQuality, formatTime } from "../api";
+import { MenuDots, useSongMenu } from "../components/SongMenu";
 import { usePlayer } from "../player/PlayerContext";
 import { DISPLAY, MONO, SMALL_R } from "../phone/look";
 import { outputTip } from "../shell/PlayerBar";
@@ -39,6 +40,7 @@ export default function PlayerPanel({ height, width, indent, onSound }: {
   onSound: () => void;
 }) {
   const player = usePlayer();
+  const songMenu = useSongMenu();
   const { status } = player;
   const track = status?.rel ? player.byRel.get(status.rel) : undefined;
   const art = useArt(status, height >= BIG ? 500 : 200);
@@ -64,7 +66,8 @@ export default function PlayerPanel({ height, width, indent, onSound }: {
   const time = { fontFamily: MONO, fontSize: 11.5, color: "text.secondary", flexShrink: 0, minWidth: 36 };
 
   return (
-    <Box sx={{ height: "100%", display: "flex", alignItems: "center", gap: 2, p: 1.5, pl: `${indent}px` }}>
+    <Box onContextMenu={track ? (e) => { e.preventDefault(); songMenu({ x: e.clientX, y: e.clientY, rels: [track.rel], inQueue: {} }); } : undefined}
+      sx={{ height: "100%", display: "flex", alignItems: "center", gap: 2, p: 1.5, pl: `${indent}px` }}>
       <Box sx={{ width: height - 26, height: height - 26, flexShrink: 0, borderRadius: SMALL_R, overflow: "hidden", bgcolor: "action.hover", display: "grid", placeItems: "center" }}>
         {art ? <img src={art} alt="" draggable={false} style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <MusicNoteIcon color="disabled" />}
       </Box>
@@ -93,6 +96,7 @@ export default function PlayerPanel({ height, width, indent, onSound }: {
                 <Typography noWrap color="text.secondary" sx={{ fontSize: 13, lineHeight: 1.3 }}>{by}</Typography>
               </Box>
             )}
+            {track && (big || room > 520) && <Box sx={{ order: 1 }}><MenuDots onOpen={(at) => songMenu({ ...at, rels: [track.rel], inQueue: {} })} /></Box>}
             {track && (big || room > 760) && (
               <Stack direction="row" role="group" aria-label="Rating" sx={{ flexShrink: 0 }}>
                 {[1, 2, 3, 4, 5].map((n) => (

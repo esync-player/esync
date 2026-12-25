@@ -16,12 +16,13 @@ import SearchIcon from "@mui/icons-material/SearchRounded";
 import GraphicEqIcon from "@mui/icons-material/GraphicEqRounded";
 import { Settings } from "../api";
 import { usePlayer } from "../player/PlayerContext";
-import LibraryPage, { Filter, View } from "../pages/LibraryPage";
+import LibraryPage, { Filter, Jump, View } from "../pages/LibraryPage";
 import PlaylistsPage from "../pages/PlaylistsPage";
 import DjPage from "../pages/DjPage";
 import PodcastsPage from "../pages/PodcastsPage";
 import SettingsPage from "../pages/SettingsPage";
 import NowPlayingScreen from "../components/NowPlayingScreen";
+import { LibraryPlace, SongMenuProvider } from "../components/SongMenu";
 import QueueDrawer from "../components/QueueDrawer";
 import BrandMark, { Wordmark } from "../components/BrandMark";
 import type { Notify, ThemePref } from "../App";
@@ -77,7 +78,7 @@ export default function PhoneApp({ settings, onSettings, notify, themePref, onTh
   // The tab under the visualizer, for when it's put away.
   const [lastTab, setLastTab] = useState<Exclude<Tab, "vis">>("home");
   const [section, setSection] = useState<LibrarySection>("songs");
-  const [jump, setJump] = useState<{ seq: number; view: View; filter: Filter } | null>(null);
+  const [jump, setJump] = useState<Jump | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [playerOpen, setPlayerOpen] = useState(false);
@@ -99,10 +100,20 @@ export default function PhoneApp({ settings, onSettings, notify, themePref, onTh
     go("library");
   };
 
+  // Go to album, artist or folder, from any song's menu.
+  const goTo = (to: LibraryPlace) => {
+    setPlayerOpen(false);
+    setQueueOpen(false);
+    openLibrary(to.view);
+    setJump({ ...to, seq: Date.now() });
+  };
+
   // Phone Back: close what's open, then step back toward Home; from Home,
   // Android puts eSync in the background (MainActivity.kt).
   const backRef = useRef<() => boolean>(() => false);
+  const menuBack = useRef<() => boolean>(() => false);
   backRef.current = () => {
+    if (menuBack.current()) return true;
     if (playerOpen) { setPlayerOpen(false); return true; }
     if (queueOpen) { setQueueOpen(false); return true; }
     if (settingsOpen) { setSettingsOpen(false); return true; }
@@ -160,6 +171,7 @@ export default function PhoneApp({ settings, onSettings, notify, themePref, onTh
   );
 
   return (
+    <SongMenuProvider goTo={goTo} notify={notify} back={menuBack}>
     <Box sx={{ position: "relative", height: "100%", overflow: "hidden", bgcolor: "#0A0A0C" }}>
       <Suspense fallback={null}>
         <VisLayer full={isVis} playing={playing} immersive={visFull} onImmersive={setVisFull}
@@ -238,5 +250,6 @@ export default function PhoneApp({ settings, onSettings, notify, themePref, onTh
       <NowPlayingScreen open={playerOpen} onClose={() => setPlayerOpen(false)} onQueue={() => { setPlayerOpen(false); setQueueOpen(true); }} />
       <QueueDrawer open={queueOpen} onClose={() => setQueueOpen(false)} notify={notify} />
     </Box>
+    </SongMenuProvider>
   );
 }

@@ -10,6 +10,7 @@ import { ReactNode, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { usePlayer } from "../player/PlayerContext";
 import { Cover } from "./Browse";
+import { MenuDots, useSongMenu } from "./SongMenu";
 import { isIOS, isPhone } from "../platform";
 import type { Notify } from "../App";
 
@@ -69,6 +70,23 @@ export function QueueList({ open = true, onClose, notify, indent = 2, heading }:
     }, 50);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, isPhone ? null : status?.item_id, isPhone || queue.items.length > 0]);
+
+  // The queue as it is now: a song may end while the menu is open.
+  const live = useRef({ queue, playingIdx });
+  live.current = { queue, playingIdx };
+  const songMenu = useSongMenu();
+  const openMenu = (at: { x: number; y: number }, i: number) => {
+    const { id, rel } = queue.items[i];
+    const now = () => live.current.queue.items.findIndex((q) => q.id === id);
+    const jump = () => { const k = now(); if (k >= 0) player.command("jump", k); };
+    // Taking it out from before the current song moves that one up a place.
+    const next = () => { const k = now(), p = live.current.playingIdx; if (k >= 0 && k !== p) player.move(k, k < p ? p : p + 1); };
+    songMenu({
+      ...at, rels: rel ? [rel] : [], title: rel && player.byRel.has(rel) ? undefined : queue.items[i].podcast?.title ?? queue.items[i].path.split(/[\\/]/).pop(),
+      inQueue: i === playingIdx ? {} : { play: jump, next },
+      extra: [{ icon: <CloseIcon fontSize="small" />, label: "Remove from queue", run: () => { const k = now(); if (k >= 0) player.command("remove", k); } }],
+    });
+  };
 
   // Long queues: show from a little before the current song.
   const start = Math.max(0, playingIdx - 20);
@@ -151,8 +169,9 @@ export function QueueList({ open = true, onClose, notify, indent = 2, heading }:
               <Stack key={q.id} direction="row" alignItems="center" spacing={1}
                 onDoubleClick={isPhone ? undefined : () => player.command("jump", i)}
                 onClick={isPhone ? () => player.command("jump", i) : undefined}
+                onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, i); }}
                 sx={{
-                  height: ROW, px: 1, cursor: "default", opacity: i < playingIdx && !dragging ? 0.5 : 1,
+                  height: ROW, pl: 1, pr: isPhone ? 0 : 0.5, cursor: "default", opacity: i < playingIdx && !dragging ? 0.5 : 1,
                   bgcolor: dragging ? "background.paper" : current ? "action.selected" : "transparent",
                   boxShadow: dragging ? 6 : 0, position: "relative", zIndex: dragging ? 2 : 1,
                   transform: dy ? `translateY(${dy}px)` : undefined,
@@ -178,12 +197,13 @@ export function QueueList({ open = true, onClose, notify, indent = 2, heading }:
                   onClick={(e) => { e.stopPropagation(); player.command("remove", i); }} aria-label="Remove">
                   <CloseIcon fontSize="small" />
                 </IconButton>
+                <MenuDots size={isPhone ? 40 : 28} onOpen={(at) => openMenu(at, i)} />
               </Stack>
             );
           })}
           {!queue.items.length && (
             <Typography color="text.secondary" sx={{ p: 2 }}>
-              {isPhone ? "Tap a song to start playing." : "Double-click a song in the Library to start playing."} Use Play next or Add to queue on songs, albums, playlists and podcast episodes to line them up here.
+              {isPhone ? "Tap a song to start playing." : "Double-click a song in the Library to start playing."} Pick Play next or Add to queue from the three dots on a song, album or podcast episode to line it up here.
             </Typography>
           )}
         </Box>

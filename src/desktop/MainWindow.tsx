@@ -1,14 +1,14 @@
 // The computer's main window: the library, the queue and the player, each
 // in a section that can be resized, over the running visualizer. Everything
 // else has a window of its own, opened from the eSync button (EMenu).
-import { lazy, ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, MutableRefObject, ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { Box, InputBase } from "@mui/material";
 import SearchIcon from "@mui/icons-material/SearchRounded";
 import { listen } from "@tauri-apps/api/event";
 import { api, Preview, Settings } from "../api";
 import Shell, { ShellApi, useSkin } from "../Shell";
 import { usePlayer } from "../player/PlayerContext";
-import LibraryPage, { Filter, View } from "../pages/LibraryPage";
+import LibraryPage, { Filter, Jump, View } from "../pages/LibraryPage";
 import PlaylistsPage from "../pages/PlaylistsPage";
 import DjPage from "../pages/DjPage";
 import PodcastsPage from "../pages/PodcastsPage";
@@ -17,6 +17,7 @@ import type { LibrarySection } from "../phone/SearchPage";
 import { useDjMode } from "../phone/dj";
 import { DISPLAY, SMALL_R } from "../phone/look";
 import { PaneWidth } from "../phone/wide";
+import { LibraryPlace, SongMenuProvider } from "../components/SongMenu";
 import SoundDialog from "../components/SoundDialog";
 import WelcomeDialog from "../components/WelcomeDialog";
 import { UpdateBanner } from "../components/Updates";
@@ -77,6 +78,8 @@ function Main({ settings, updateSettings, notify }: ShellApi) {
   const [layout, setLayout] = useLayout();
   const size = useWindowSize();
   const hidden = useMainHidden();
+  // Go to album, artist or folder, from any section's song menu.
+  const goTo = useRef<(to: LibraryPlace) => void>(() => {});
   const [rolled, setRolled] = useState(false);
   const [soundOpen, setSoundOpen] = useState(false);
   useEffect(() => { reopenWins().catch(() => {}); }, []);
@@ -108,8 +111,13 @@ function Main({ settings, updateSettings, notify }: ShellApi) {
   // The section in the top left corner makes room for the eSync button.
   const corner = playerTop || rolled ? "player" : queueLeft ? "queue" : "library";
 
+  const go = (to: LibraryPlace) => {
+    if (rolled) roll();
+    goTo.current(to);
+  };
+
   return (
-    <>
+    <SongMenuProvider goTo={go} notify={notify}>
       <Backdrop hidden={hidden} bright={layout.bright} own={skin.vis} />
       <Box sx={{ position: "relative", zIndex: 1, height: "100%", display: "flex", flexDirection: "column", overflow: "hidden", userSelect: "none", border: "1px solid var(--line2)" }}>
         <TitleStrip onDoubleClick={fillWin} title={<Box component="span" sx={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 16, letterSpacing: "-.02em" }}>eSync</Box>}
@@ -128,7 +136,7 @@ function Main({ settings, updateSettings, notify }: ShellApi) {
           {/* Rolled up, the library stays loaded (the rest reads songs from it). */}
           <Box sx={{ order: 2, flex: 1, minHeight: 0, display: rolled ? "none" : "flex" }}>
             <Panel order={2} grow>
-              <Library settings={settings} updateSettings={updateSettings} notify={notify} width={inner - SPLIT - queueW} indent={corner === "library" ? BADGE_ROOM - PAD : 0} />
+              <Library goTo={goTo} settings={settings} updateSettings={updateSettings} notify={notify} width={inner - SPLIT - queueW} indent={corner === "library" ? BADGE_ROOM - PAD : 0} />
             </Panel>
             <Splitter across order={queueLeft ? 1 : 3} label="Resize the queue" value={queueW} sign={queueLeft ? 1 : -1} min={MIN.queue} max={Math.max(MIN.queue, inner - SPLIT - MIN.library)}
               onChange={(v) => setLayout({ queueW: v })} onReset={() => setLayout({ queueW: QUEUE_W })} />
@@ -146,12 +154,14 @@ function Main({ settings, updateSettings, notify }: ShellApi) {
         </Box>
       </Box>
       <SoundDialog open={soundOpen} onClose={() => setSoundOpen(false)} />
-    </>
+    </SongMenuProvider>
   );
 }
 
 /** The library section: chips and a search box over the page they pick. */
-function Library({ settings, updateSettings, notify, width, indent }: {
+function Library({ goTo, settings, updateSettings, notify, width, indent }: {
+  /** Set here: opens a place in the library. */
+  goTo: MutableRefObject<(to: LibraryPlace) => void>;
   settings: Settings | null;
   updateSettings: ShellApi["updateSettings"];
   notify: ShellApi["notify"];
@@ -160,7 +170,7 @@ function Library({ settings, updateSettings, notify, width, indent }: {
   indent: number;
 }) {
   const [section, setSection] = useState<Section>("home");
-  const [jump, setJump] = useState<{ seq: number; view: View; filter: Filter } | null>(null);
+  const [jump, setJump] = useState<Jump | null>(null);
   const [query, setQuery] = useState("");
   // Where the search started from, to go back to when it's cleared.
   const before = useRef<Section | null>(null);
@@ -173,6 +183,10 @@ function Library({ settings, updateSettings, notify, width, indent }: {
     setQuery("");
     setSection(s);
     if (MUSIC_VIEWS.includes(s as View)) setJump({ seq: Date.now(), view: s as View, filter: filter ?? null });
+  };
+  goTo.current = (to) => {
+    open(to.view);
+    setJump({ ...to, seq: Date.now() });
   };
   const search = (q: string) => {
     setQuery(q);

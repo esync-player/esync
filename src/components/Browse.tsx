@@ -9,6 +9,7 @@ import ShuffleIcon from "@mui/icons-material/ShuffleRounded";
 import BedtimeIcon from "@mui/icons-material/BedtimeRounded";
 import ArrowUpwardIcon from "@mui/icons-material/ArrowUpwardRounded";
 import { api, formatTime } from "../api";
+import { MenuDots } from "./SongMenu";
 import { SMALL_R } from "../phone/look";
 
 export interface Album {
@@ -130,10 +131,15 @@ export function AlbumGrid({ albums, onOpen, onPlay, onMenu }: {
                 <PlayArrowIcon />
               </IconButton>
             </Box>
-            <Typography variant="body2" noWrap sx={{ mt: 1, fontWeight: 600 }} title={a.title}>{a.title || "Unknown album"}</Typography>
-            <Typography variant="caption" noWrap component="div" color="text.secondary" title={a.artist}>
-              {a.artist || "Unknown artist"}{a.year ? ` · ${a.year}` : ""}
-            </Typography>
+            <Box sx={{ display: "flex", alignItems: "center", mt: 0.75 }}>
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography variant="body2" noWrap sx={{ fontWeight: 600 }} title={a.title}>{a.title || "Unknown album"}</Typography>
+                <Typography variant="caption" noWrap component="div" color="text.secondary" title={a.artist}>
+                  {a.artist || "Unknown artist"}{a.year ? ` · ${a.year}` : ""}
+                </Typography>
+              </Box>
+              {onMenu && <MenuDots label="More for this album" size={isPhone ? 40 : 28} onOpen={({ x, y }) => onMenu(a, x, y)} />}
+            </Box>
           </Box>
         ))}
       </Box>
@@ -181,7 +187,7 @@ export interface FolderSong {
  * this folder in file-name order (which is track order for a tidy library).
  * `folder` is a path like "Artist/Album" ("" is the top).
  */
-export function FolderBrowser({ songs, folder, onFolder, onPlay, onMenu, playingRel, sleepFolders }: {
+export function FolderBrowser({ songs, folder, onFolder, onPlay, onMenu, playingRel, sleepFolders, found }: {
   songs: FolderSong[];
   folder: string;
   onFolder: (f: string) => void;
@@ -192,6 +198,8 @@ export function FolderBrowser({ songs, folder, onFolder, onPlay, onMenu, playing
   playingRel?: string | null;
   /** Folders of sleep sounds, marked with a moon. */
   sleepFolders?: string[];
+  /** The song someone came here for: scrolled to and marked. */
+  found?: string | null;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const { h } = useSize(ref);
@@ -228,6 +236,12 @@ export function FolderBrowser({ songs, folder, onFolder, onPlay, onMenu, playing
   }, [songs, folder]);
 
   const rows = subfolders.length + here.length;
+  const foundAt = found ? here.findIndex((s) => s.rel === found) : -1;
+  useEffect(() => {
+    // Below the list's own "back to the top" for a new folder.
+    if (foundAt >= 0 && ref.current) ref.current.scrollTop = Math.max(0, (subfolders.length + foundAt) * FROW - ref.current.clientHeight / 3);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [found, foundAt, folder]);
   const first = Math.max(0, Math.floor(top / FROW) - 10);
   const last = Math.min(rows, Math.ceil((top + h) / FROW) + 10);
   const parts = folder ? folder.split("/") : [];
@@ -254,11 +268,12 @@ export function FolderBrowser({ songs, folder, onFolder, onPlay, onMenu, playing
               return (
                 <Box key={`d:${f.name}`} onClick={() => onFolder(path)}
                   onContextMenu={onMenu ? (e) => { e.preventDefault(); onMenu(rels(), e.clientX, e.clientY, path); } : undefined}
-                  sx={{ position: "absolute", top: i * FROW, left: 0, right: 0, height: FROW, px: 2, display: "flex", alignItems: "center", gap: 2, cursor: "pointer", userSelect: "none", WebkitTouchCallout: "none", "&:hover": { bgcolor: "action.hover" } }}>
+                  sx={{ position: "absolute", top: i * FROW, left: 0, right: 0, height: FROW, pl: 2, pr: 0.5, display: "flex", alignItems: "center", gap: isPhone ? 1 : 2, cursor: "pointer", userSelect: "none", WebkitTouchCallout: "none", "&:hover": { bgcolor: "action.hover" } }}>
                   <FolderIcon sx={{ color: "text.secondary" }} />
                   <Typography noWrap sx={{ flex: 1 }}>{f.name}</Typography>
                   {sleepFolders?.some((x) => x.toLowerCase() === path.toLowerCase()) && <BedtimeIcon titleAccess="Sleep sounds: plays aren't counted" fontSize="small" sx={{ color: "text.secondary" }} />}
                   <Typography variant="body2" color="text.secondary" sx={{ flexShrink: 0 }}>{f.songs.toLocaleString()}</Typography>
+                  {onMenu && <MenuDots label="More for this folder" onOpen={({ x, y }) => onMenu(rels(), x, y, path)} />}
                 </Box>
               );
             }
@@ -269,7 +284,7 @@ export function FolderBrowser({ songs, folder, onFolder, onPlay, onMenu, playing
             return (
               <Box key={s.rel} onClick={() => onPlay(here.map((x) => x.rel), k)}
                 onContextMenu={onMenu ? (e) => { e.preventDefault(); onMenu([s.rel], e.clientX, e.clientY); } : undefined}
-                sx={{ position: "absolute", top: i * FROW, left: 0, right: 0, height: FROW, px: 2, display: "flex", alignItems: "center", gap: 2, cursor: "pointer", userSelect: "none", WebkitTouchCallout: "none", color: playing ? "primary.main" : "text.primary", "&:hover": { bgcolor: "action.hover" } }}>
+                sx={{ position: "absolute", top: i * FROW, left: 0, right: 0, height: FROW, pl: 2, pr: 0.5, display: "flex", alignItems: "center", gap: isPhone ? 1 : 2, cursor: "pointer", userSelect: "none", WebkitTouchCallout: "none", color: playing ? "primary.main" : "text.primary", bgcolor: found === s.rel ? "action.selected" : undefined, "&:hover": { bgcolor: "action.hover" } }}>
                 <MusicNoteIcon sx={{ color: playing ? "primary.main" : "text.disabled" }} />
                 <Box sx={{ flex: 1, minWidth: 0 }}>
                   <Typography variant="body2" noWrap sx={{ fontWeight: playing ? 700 : 500 }}>{s.title || file}</Typography>
@@ -278,6 +293,7 @@ export function FolderBrowser({ songs, folder, onFolder, onPlay, onMenu, playing
                 <Typography variant="body2" color="text.secondary" sx={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
                   {s.duration_ms ? formatTime(s.duration_ms) : ""}
                 </Typography>
+                {onMenu && <MenuDots onOpen={({ x, y }) => onMenu([s.rel], x, y)} />}
               </Box>
             );
           })}

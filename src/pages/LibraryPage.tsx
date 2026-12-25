@@ -1,22 +1,18 @@
 import { useContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, InputAdornment, LinearProgress, List, ListItem, ListItemIcon,
-  ListItemText, IconButton, Menu, MenuItem, Stack, Tab, Tabs, TextField, Typography,
+  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, InputAdornment, LinearProgress, List, ListItem,
+  ListItemText, IconButton, Stack, Tab, Tabs, TextField, Typography,
 } from "@mui/material";
 import EditIcon from "@mui/icons-material/Edit";
 import HistoryIcon from "@mui/icons-material/History";
-import AlbumIcon from "@mui/icons-material/Album";
-import PersonIcon from "@mui/icons-material/Person";
 import SearchIcon from "@mui/icons-material/Search";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
-import QueuePlayNextIcon from "@mui/icons-material/QueuePlayNext";
 import AddToQueueIcon from "@mui/icons-material/AddToQueue";
 import VolumeUpIcon from "@mui/icons-material/VolumeUp";
 import { android, isPhone } from "../platform";
-import { api, EditBatch, EditResult, formatQuality, formatTime, PlaylistInfo, Settings, Track } from "../api";
-import PlaylistAddIcon from "@mui/icons-material/PlaylistAdd";
-import { NameDialog } from "./PlaylistsPage";
+import { api, EditBatch, EditResult, formatQuality, formatTime, Settings, Track } from "../api";
+import { LibraryPlace, MenuDots, MenuExtra, useSongMenu } from "../components/SongMenu";
 import { DupesDialog, TidyDialog } from "../components/OrganizeDialogs";
 import { StandardDialog } from "../components/StandardDialog";
 import { RipDialog } from "../components/RipDialog";
@@ -51,7 +47,7 @@ export function albumKey(t: Track) {
   return `${fold(artistOf(t))}\u0001${fold(t.album)}`;
 }
 
-function folderOf(rel: string) {
+export function folderOf(rel: string) {
   const i = rel.lastIndexOf("/");
   return i < 0 ? "" : rel.slice(0, i);
 }
@@ -110,8 +106,10 @@ const COLS: { key: SortKey; label: string; width: string; align?: "right" }[] = 
 /** The columns there's room for: the quality goes first, then the album. */
 function columns(width: number | null) {
   const cols = COLS.filter((c) => width === null || !((c.key === "quality" && width < 760) || (c.key === "album" && width < 600)));
-  return { cols, grid: `40px ${cols.map((c) => c.width).join(" ")}` };
+  return { cols, grid: `40px ${cols.map((c) => c.width).join(" ")} 32px` };
 }
+
+export type Jump = LibraryPlace & { seq: number };
 
 /** The phone's Library tab picks the view (its chips stand in for the tabs)
  *  and Search jumps to an artist or album. Search lives on its own tab there. */
@@ -119,8 +117,8 @@ function columns(width: number | null) {
 export interface PhoneNav {
   view: View;
   setView: (v: View) => void;
-  /** Open this view and filter (a new `seq` each time). */
-  jump: { seq: number; view: View; filter: Filter } | null;
+  /** Open this place (a new `seq` each time). */
+  jump: Jump | null;
   /** The computer: the search box is over the page, next to the chips. */
   search?: { query: string; set: (q: string) => void };
 }
@@ -136,7 +134,7 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
   const [scan, setScan] = useState<{ done: number; total: number } | null>(null);
   const [loaded, setLoaded] = useState(tracks.length > 0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [menu, setMenu] = useState<{ x: number; y: number; rels: string[]; folder?: string } | null>(null);
+  const songMenu = useSongMenu();
   const [sleepFolders, setSleepFolders] = useState<string[]>([]);
   const anchor = useRef<number | null>(null);
   const [ownView, setOwnView] = useState<View>("songs");
@@ -144,14 +142,23 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
   const setView = phoneNav?.setView ?? setOwnView;
   // Folders view: the folder being shown ("" is the top of the music folder).
   const [folder, setFolder] = useState("");
+  // The song "Go to folder" came from, shown in its folder.
+  const [found, setFound] = useState<string | null>(null);
+  const goToFolder = (f: string) => { setFound(null); setFolder(f); };
   const [filter, setFilter] = useState<Filter>(null);
   const jumpSeq = phoneNav?.jump?.seq;
   useEffect(() => {
     const j = phoneNav?.jump;
     if (!j) return;
-    setQuery("");
-    setFilter(j.filter);
-    setView(j.view);
+    if (j.rel && offlineOnly && !offline.onPhone.has(j.rel)) setOfflineOnly(false);
+    if (j.folder !== undefined) setFolder(j.folder);
+    setFound(j.folder !== undefined ? j.rel ?? null : null);
+    if (j.filter) openFilter(j.filter, j.view);
+    else {
+      setQuery("");
+      setFilter(null);
+      setView(j.view);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jumpSeq]);
   const [editing, setEditing] = useState<Track[] | null>(null);
@@ -164,8 +171,6 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
   const [ripFolder, setRipFolder] = useState<{ folder: string; pending: boolean } | null>(null);
   const [missingArt, setMissingArt] = useState<Set<string> | null>(null);
   const [checkingArt, setCheckingArt] = useState(false);
-  const [addMenu, setAddMenu] = useState<{ x: number; y: number; rels: string[]; lists: PlaylistInfo[] } | null>(null);
-  const [newList, setNewList] = useState<string[] | null>(null);
   const offline = useOffline();
   const [offlineOnly, setOfflineOnly] = useState(false);
   const haystackCache = useRef<
@@ -331,7 +336,7 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
   // Phone Back goes up a folder first.
   useEffect(() => {
     const w = window as unknown as { esyncPageBack?: () => boolean };
-    w.esyncPageBack = view === "folders" && folder ? () => { setFolder(folder.split("/").slice(0, -1).join("/")); return true; }
+    w.esyncPageBack = view === "folders" && folder ? () => { goToFolder(folder.split("/").slice(0, -1).join("/")); return true; }
       // Phone: Back closes an open album or artist.
       : phoneNav && filter ? () => { setFilter(null); return true; } : undefined;
     return () => { w.esyncPageBack = undefined; };
@@ -397,13 +402,42 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
     }
   };
 
+  /** The menu for `rels`; `f` is set when they're a folder's. */
+  const openMenu = (at: { x: number; y: number }, rels: string[], f?: string) => {
+    const many = rels.length > 1 ? ` (${rels.length.toLocaleString()} songs)` : "";
+    const extra: MenuExtra[] = [];
+    if (f) {
+      const on = sleepFolders.some((x) => x.toLowerCase() === f.toLowerCase());
+      extra.push({
+        icon: <BedtimeIcon fontSize="small" />, label: on ? "Count plays again" : "Sleep sounds: don't count plays",
+        run: () => api.setSleepFolder(f, !on).then((l) => {
+          setSleepFolders(l);
+          notify(on ? `Plays in ${f} count again.` : `Plays in ${f} no longer count, and tidying leaves it alone.`);
+        }).catch((e) => notify(String(e), "error")),
+      });
+    }
+    if (!isPhone) extra.push(
+      { icon: <EditIcon fontSize="small" />, label: `Edit info${many}…`, run: () => editRels(rels) },
+      { icon: <RuleIcon fontSize="small" />, label: "Fix to library standard…", run: () => setStandard(rels) },
+      { icon: <AlbumOutlinedIcon fontSize="small" />, label: "Fix album after a CD rip…", run: () => setRipFolder({ folder: ripFolderOf(rels[0]), pending: false }) },
+      { icon: <DriveFileMoveIcon fontSize="small" />, label: "Tidy file names…", run: () => setTidy(rels) },
+    );
+    songMenu({
+      ...at, rels, extra, title: f?.split("/").pop(),
+      here: view === "folders" ? (f ? undefined : "folder") : view === "songs" && filter?.kind === "album" ? "album" : undefined,
+    });
+  };
+
+  /** The menu of the song in row `i`, or of the whole selection it's part of. */
+  const rowMenu = (at: { x: number; y: number }, i: number) => {
+    const rel = visible[i].rel;
+    if (selected.has(rel)) return openMenu(at, visible.filter((t) => selected.has(t.rel)).map((t) => t.rel));
+    setSelected(new Set([rel]));
+    openMenu(at, [rel]);
+  };
   const contextMenu = (e: React.MouseEvent, i: number) => {
     e.preventDefault();
-    const rel = visible[i].rel;
-    let rels = [rel];
-    if (selected.has(rel)) rels = visible.filter((t) => selected.has(t.rel)).map((t) => t.rel);
-    else setSelected(new Set([rel]));
-    setMenu({ x: e.clientX, y: e.clientY, rels });
+    rowMenu({ x: e.clientX, y: e.clientY }, i);
   };
 
   const openFilter = (f: Filter, v: View = "songs") => {
@@ -668,8 +702,8 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
             <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
               <Button variant="contained" startIcon={<PlayArrowIcon />} onClick={() => player.play(visible.map((t) => t.rel), 0)}>Play</Button>
               {isPhone
-                ? <IconButton aria-label="Add to queue" onClick={() => player.enqueue(visible.map((t) => t.rel), "end").then(() => notify("Album added to the queue", "success"))}><AddToQueueIcon /></IconButton>
-                : <Button startIcon={<AddToQueueIcon />} onClick={() => player.enqueue(visible.map((t) => t.rel), "end").then(() => notify("Album added to the queue", "success"))}>Add to queue</Button>}
+                ? <IconButton aria-label="Add to queue" onClick={() => player.enqueue(visible.map((t) => t.rel), "end").then((ok) => { if (ok) notify("Album added to the queue", "success"); })}><AddToQueueIcon /></IconButton>
+                : <Button startIcon={<AddToQueueIcon />} onClick={() => player.enqueue(visible.map((t) => t.rel), "end").then((ok) => { if (ok) notify("Album added to the queue", "success"); })}>Add to queue</Button>}
               {!isPhone && <Button startIcon={<EditIcon />} onClick={() => editRels(visible.map((t) => t.rel))}>Edit album info</Button>}
               {offline.enabled && (() => {
                 const rels = visible.map((t) => t.rel);
@@ -688,7 +722,7 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
           <AlbumGrid albums={albums}
             onOpen={(a) => openFilter({ kind: "album", value: a.key, label: `Album: ${a.title || "Unknown"}` })}
             onPlay={(a) => player.play(a.rels, 0)}
-            onMenu={(a, x, y) => setMenu({ x, y, rels: a.rels })} />
+            onMenu={(a, x, y) => openMenu({ x, y }, a.rels)} />
         ) : <Typography color="text.secondary">No albums match.</Typography>
       )}
       {view === "artists" && (
@@ -698,9 +732,9 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
         <GroupList groups={genres} onOpen={(g) => openFilter({ kind: "genre", value: fold(g.name), label: `Genre: ${g.name || "None"}` }, "albums")} />
       )}
       {view === "folders" && (
-        <FolderBrowser songs={folderSongs} folder={folder} onFolder={setFolder} playingRel={status?.rel ?? null}
+        <FolderBrowser songs={folderSongs} folder={folder} onFolder={goToFolder} found={found} playingRel={status?.rel ?? null}
           onPlay={(rels, start) => player.play(rels, start)}
-          onMenu={(rels, x, y, f) => setMenu({ x, y, rels, folder: f })} sleepFolders={sleepFolders} />
+          onMenu={(rels, x, y, f) => openMenu({ x, y }, rels, f)} sleepFolders={sleepFolders} />
       )}
       {view === "fix" && fixCounts && (
         <Box sx={{ flex: 1, minHeight: 0, overflow: "auto" }}>
@@ -775,8 +809,8 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
                 // Phone: tap plays from here, a long press opens the menu.
                 <Box key={t.rel} onClick={() => playFrom(i)} onContextMenu={(e) => contextMenu(e, i)}
                   sx={{
-                    position: "absolute", top: i * ROW, left: 0, right: 0, height: ROW, px: 1.5,
-                    display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", columnGap: 1, alignItems: "center", userSelect: "none",
+                    position: "absolute", top: i * ROW, left: 0, right: 0, height: ROW, pl: 1.5,
+                    display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto auto", columnGap: 0.75, alignItems: "center", userSelect: "none",
                     WebkitTouchCallout: "none", bgcolor: sel ? "action.selected" : "transparent",
                     color: playing ? "primary.main" : "text.primary",
                   }}>
@@ -792,6 +826,7 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
                   <Box onClick={(e) => e.stopPropagation()}>
                     <Stars value={t.rating} onChange={(v) => rateSongs([t.rel], v)} />
                   </Box>
+                  <MenuDots onOpen={(at) => rowMenu(at, i)} />
                 </Box>
               );
               return (
@@ -813,113 +848,13 @@ export default function LibraryPage({ settings, notify, phoneNav, active = true 
                     <Stars value={t.rating} onChange={(v) => rateSongs([t.rel], v)} />
                   </Box>
                   {cols.some((c) => c.key === "quality") && <Typography variant="caption" noWrap sx={{ px: 1 }} color="text.secondary">{formatQuality(t.codec, t.bits, t.sample_rate)}</Typography>}
+                  <MenuDots onOpen={(at) => rowMenu(at, i)} />
                 </Box>
               );
             })}
           </Box>
         </Box>
       </Box>}
-
-      <Menu open={!!menu} onClose={() => setMenu(null)} anchorReference="anchorPosition" anchorPosition={menu ? { top: menu.y, left: menu.x } : undefined}>
-        <MenuItem onClick={() => { if (menu) player.play(menu.rels, 0); setMenu(null); }}>
-          <ListItemIcon><PlayArrowIcon fontSize="small" /></ListItemIcon>Play{menu && menu.rels.length > 1 ? ` ${menu.rels.length} songs` : ""}
-        </MenuItem>
-        <MenuItem onClick={() => { if (menu) player.enqueue(menu.rels, "next"); setMenu(null); }}>
-          <ListItemIcon><QueuePlayNextIcon fontSize="small" /></ListItemIcon>Play next
-        </MenuItem>
-        <MenuItem onClick={() => { if (menu) player.enqueue(menu.rels, "end"); setMenu(null); }}>
-          <ListItemIcon><AddToQueueIcon fontSize="small" /></ListItemIcon>Add to queue
-        </MenuItem>
-        <MenuItem onClick={async () => {
-          if (!menu) return;
-          const m = menu;
-          setMenu(null);
-          try {
-            setAddMenu({ x: m.x, y: m.y, rels: m.rels, lists: await api.playlistsList() });
-          } catch (e) {
-            notify(String(e), "error");
-          }
-        }}>
-          <ListItemIcon><PlaylistAddIcon fontSize="small" /></ListItemIcon>Add to playlist…
-        </MenuItem>
-        {offline.enabled && menu && (() => {
-          const kept = menu.rels.every((r) => offline.kept.has(r));
-          return <MenuItem onClick={() => { offline.keep(menu.rels, !kept).catch((e) => notify(String(e), "error")); setMenu(null); }}>
-            <ListItemIcon>{kept ? <DownloadDoneIcon fontSize="small" /> : <DownloadIcon fontSize="small" />}</ListItemIcon>{kept ? "Remove download" : "Download"}
-          </MenuItem>;
-        })()}
-        {menu?.folder && (() => {
-          const f = menu.folder;
-          const on = sleepFolders.some((x) => x.toLowerCase() === f.toLowerCase());
-          return <MenuItem onClick={() => {
-            api.setSleepFolder(f, !on).then((l) => {
-              setSleepFolders(l);
-              notify(on ? `Plays in ${f} count again.` : `Plays in ${f} no longer count, and tidying leaves it alone.`);
-            }).catch((e) => notify(String(e), "error"));
-            setMenu(null);
-          }}>
-            <ListItemIcon><BedtimeIcon fontSize="small" /></ListItemIcon>{on ? "Count plays again" : "Sleep sounds: don't count plays"}
-          </MenuItem>;
-        })()}
-        {!isPhone && <Divider />}
-        {!isPhone && <MenuItem onClick={() => { if (menu) editRels(menu.rels); setMenu(null); }}>
-          <ListItemIcon><EditIcon fontSize="small" /></ListItemIcon>Edit info{menu && menu.rels.length > 1 ? ` (${menu.rels.length} songs)` : ""}…
-        </MenuItem>}
-        {!isPhone && <MenuItem onClick={() => { if (menu) setStandard(menu.rels); setMenu(null); }}>
-          <ListItemIcon><RuleIcon fontSize="small" /></ListItemIcon>Fix to library standard…
-        </MenuItem>}
-        {!isPhone && <MenuItem onClick={() => { if (menu) setRipFolder({ folder: ripFolderOf(menu.rels[0]), pending: false }); setMenu(null); }}>
-          <ListItemIcon><AlbumOutlinedIcon fontSize="small" /></ListItemIcon>Fix album after a CD rip…
-        </MenuItem>}
-        {!isPhone && <MenuItem onClick={() => { if (menu) setTidy(menu.rels); setMenu(null); }}>
-          <ListItemIcon><DriveFileMoveIcon fontSize="small" /></ListItemIcon>Tidy file names…
-        </MenuItem>}
-        {menu && menu.rels.length === 1 && (() => {
-          const t = tracks.find((x) => x.rel === menu.rels[0]);
-          if (!t) return null;
-          return [
-            <MenuItem key="album" onClick={() => { openFilter({ kind: "album", value: albumKey(t), label: `Album: ${t.album || "Unknown"}` }); setMenu(null); }}>
-              <ListItemIcon><AlbumIcon fontSize="small" /></ListItemIcon>Go to album
-            </MenuItem>,
-            <MenuItem key="artist" onClick={() => { openFilter({ kind: "artist", value: fold(artistOf(t)), label: `Artist: ${artistOf(t) || "Unknown"}` }, "albums"); setMenu(null); }}>
-              <ListItemIcon><PersonIcon fontSize="small" /></ListItemIcon>Go to artist
-            </MenuItem>,
-          ];
-        })()}
-        <Divider />
-        <MenuItem disableRipple sx={{ "&:hover": { bgcolor: "transparent" } }}>
-          <Typography variant="body2" sx={{ mr: 1.5 }}>Rate</Typography>
-          <Stars value={0} size={20} onChange={(v) => { if (menu) rateSongs(menu.rels, v); setMenu(null); }} />
-        </MenuItem>
-      </Menu>
-
-      <Menu open={!!addMenu} onClose={() => setAddMenu(null)} anchorReference="anchorPosition" anchorPosition={addMenu ? { top: addMenu.y, left: addMenu.x } : undefined}
-        slotProps={{ paper: { sx: { maxHeight: 420 } } }}>
-        <MenuItem onClick={() => { if (addMenu) setNewList(addMenu.rels); setAddMenu(null); }}>
-          <ListItemIcon><PlaylistAddIcon fontSize="small" /></ListItemIcon>New playlist…
-        </MenuItem>
-        {addMenu && addMenu.lists.length > 0 && <Divider />}
-        {addMenu?.lists.map((p) => (
-          <MenuItem key={p.id} onClick={async () => {
-            const rels = addMenu.rels;
-            setAddMenu(null);
-            try {
-              const n = await api.playlistAdd(p.id, rels);
-              notify(n === 0 ? `Already in "${p.name}".` : `Added ${n === 1 ? "1 song" : `${n} songs`} to "${p.name}".`, "success");
-            } catch (e) {
-              notify(String(e), "error");
-            }
-          }}>{p.name}</MenuItem>
-        ))}
-      </Menu>
-
-      {newList && (
-        <NameDialog title="New playlist" initial="" onClose={() => setNewList(null)} onSubmit={async (name) => {
-          const p = await api.playlistCreate(name, newList);
-          notify(`Made "${p.name}" with ${p.songs === 1 ? "1 song" : `${p.songs} songs`}.`, "success");
-          setNewList(null);
-        }} />
-      )}
 
       {tidy && <TidyDialog rels={tidy} onClose={() => setTidy(null)} onDone={(r) => movedDone(r, "Renamed")} />}
       {ripFolder && (

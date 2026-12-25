@@ -6,6 +6,7 @@ import { Box, Button, ButtonBase, CircularProgress, Stack, Typography } from "@m
 import PlayArrowIcon from "@mui/icons-material/PlayArrowRounded";
 import StarIcon from "@mui/icons-material/StarRounded";
 import { api, formatTime, PodcastsView, Track } from "../api";
+import { MenuDots, useSongMenu } from "../components/SongMenu";
 import { usePlayer, usePlayerClock } from "../player/PlayerContext";
 import { Cover } from "../components/Browse";
 import { albumKey, artistOf } from "../pages/LibraryPage";
@@ -47,6 +48,7 @@ function albumsOf(rels: string[], byLower: Map<string, Track>, albumSongs: Map<s
 export default function HomePage({ active, djOn, notify, openDj, openSettings }: { active: boolean; djOn: boolean; notify: Notify; openDj: () => void; openSettings: () => void }) {
   const player = usePlayer();
   const { tracks, tracksVersion, status } = player;
+  const songMenu = useSongMenu();
   const [feed, setFeed] = useState<{ recent: [string, number][]; rated: [string, number, number][] } | null>(null);
   const [pods, setPods] = useState<PodcastsView | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -190,17 +192,21 @@ export default function HomePage({ active, djOn, notify, openDj, openSettings }:
           <Typography component="h2" sx={sectionTitle}>You rated these highly lately</Typography>
           <Box sx={{ bgcolor: "background.paper", borderRadius: CARD_R, overflow: "hidden" }}>
             {rated.map((t, i) => (
-              <ButtonBase key={t.rel} onClick={() => player.play(rated.map((x) => x.rel), i)}
-                sx={{ width: "100%", display: "flex", alignItems: "center", gap: 1.5, px: 1.5, height: 56, justifyContent: "flex-start", textAlign: "left", borderBottom: 1, borderColor: "divider" }}>
-                <Typography sx={{ fontFamily: MONO, fontSize: 12, color: "text.secondary", width: 20 }}>{String(i + 1).padStart(2, "0")}</Typography>
-                <Box sx={{ flex: 1, minWidth: 0 }}>
-                  <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>{t.title}</Typography>
-                  <Typography variant="caption" noWrap component="div" color="text.secondary">{t.artist}</Typography>
-                </Box>
-                <Stack direction="row" sx={{ color: "primary.main" }} aria-label={`${t.rating} stars`}>
-                  {Array.from({ length: t.rating }, (_, k) => <StarIcon key={k} sx={{ fontSize: 15 }} />)}
-                </Stack>
-              </ButtonBase>
+              <Box key={t.rel} onContextMenu={(e) => { e.preventDefault(); songMenu({ x: e.clientX, y: e.clientY, rels: [t.rel] }); }}
+                sx={{ display: "flex", alignItems: "center", userSelect: "none", WebkitTouchCallout: "none", borderBottom: 1, borderColor: "divider" }}>
+                <ButtonBase onClick={() => player.play(rated.map((x) => x.rel), i)}
+                  sx={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 1.5, pl: 1.5, height: 56, justifyContent: "flex-start", textAlign: "left" }}>
+                  <Typography sx={{ fontFamily: MONO, fontSize: 12, color: "text.secondary", width: 20 }}>{String(i + 1).padStart(2, "0")}</Typography>
+                  <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>{t.title}</Typography>
+                    <Typography variant="caption" noWrap component="div" color="text.secondary">{t.artist}</Typography>
+                  </Box>
+                  <Stack direction="row" sx={{ color: "primary.main" }} aria-label={`${t.rating} stars`}>
+                    {Array.from({ length: t.rating }, (_, k) => <StarIcon key={k} sx={{ fontSize: 15 }} />)}
+                  </Stack>
+                </ButtonBase>
+                <MenuDots onOpen={(at) => songMenu({ ...at, rels: [t.rel] })} />
+              </Box>
             ))}
           </Box>
         </Stack>
@@ -239,12 +245,14 @@ function ContinueRow({ rel, title, sub, pct, onPlay }: { rel?: string; title: st
 }
 
 function AlbumShelf({ title, albums, wide, onPlay }: { title: string; albums: AlbumTile[]; wide: boolean; onPlay: (a: AlbumTile) => void }) {
+  const songMenu = useSongMenu();
   return (
     <Stack spacing={1.25} component="section" sx={wide ? { gridColumn: "1 / -1", order: title.startsWith("Fresh") ? 6 : 5 } : undefined}>
       <Typography component="h2" sx={sectionTitle}>{title}</Typography>
       <Box sx={{ display: "grid", gridTemplateColumns: wide ? "repeat(6, minmax(0, 1fr))" : "repeat(3, minmax(0, 1fr))", gap: wide ? 2 : 1 }}>
         {albums.map((a) => (
           <ButtonBase key={a.key} onClick={() => onPlay(a)} aria-label={`Play ${a.title}`}
+            onContextMenu={(e) => { e.preventDefault(); songMenu({ x: e.clientX, y: e.clientY, rels: a.rels, title: a.title }); }}
             sx={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: 0.75, textAlign: "left" }}>
             <Cover rel={a.rels[0]} size={256} px="100%" />
             <Box sx={{ minWidth: 0 }}>

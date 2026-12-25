@@ -16,6 +16,7 @@ import MusicNoteIcon from "@mui/icons-material/MusicNoteRounded";
 import { api, formatQuality, formatTime, SleepView } from "../api";
 import { usePlayer, usePlayerClock } from "../player/PlayerContext";
 import { isIOS } from "../platform";
+import { MenuDots, useSongMenu } from "./SongMenu";
 import StarSlider from "./StarSlider";
 import LyricsPanel from "../lyrics/LyricsPanel";
 
@@ -36,6 +37,7 @@ const SAFE = {
 export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boolean; onClose: () => void; onQueue: () => void }) {
   const player = usePlayer();
   const clock = usePlayerClock();
+  const songMenu = useSongMenu();
   const { status } = player;
   const [seek, setSeek] = useState<number | null>(null);
   const [art, setArt] = useState<string | null>(null);
@@ -91,7 +93,8 @@ export default function NowPlayingScreen({ open, onClose, onQueue }: { open: boo
           <IconButton aria-label="Close player" edge="start" onClick={onClose}><ExpandMoreIcon fontSize="large" /></IconButton>
           <Typography variant="body2" color="text.secondary" noWrap sx={{ flex: 1, textAlign: "center", px: 1 }}>{track?.album ?? ""}</Typography>
           {track && <IconButton aria-label="Lyrics" aria-pressed={words} color={words ? "primary" : "default"} onClick={() => setWords(!words)}><LyricsIcon /></IconButton>}
-          <IconButton aria-label="Queue" edge="end" onClick={onQueue}><QueueMusicIcon /></IconButton>
+          <IconButton aria-label="Queue" edge={track ? false : "end"} onClick={onQueue}><QueueMusicIcon /></IconButton>
+          {track && <MenuDots size={40} onOpen={(at) => songMenu({ ...at, rels: [track.rel], inQueue: {} })} />}
         </Stack>
 
         {words && track ? (

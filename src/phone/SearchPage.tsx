@@ -5,6 +5,7 @@ import SearchIcon from "@mui/icons-material/SearchRounded";
 import CloseIcon from "@mui/icons-material/CloseRounded";
 import PersonIcon from "@mui/icons-material/PersonRounded";
 import { Track } from "../api";
+import { MenuDots, useSongMenu } from "../components/SongMenu";
 import { usePlayer } from "../player/PlayerContext";
 import { Cover } from "../components/Browse";
 import { albumKey, artistOf, Filter, fold, View } from "../pages/LibraryPage";
@@ -44,6 +45,7 @@ export default function SearchPage({ active, openLibrary }: {
 }) {
   const player = usePlayer();
   const { tracks, tracksVersion } = player;
+  const songMenu = useSongMenu();
   const [q, setQ] = useState("");
   const deferredQ = useDeferredValue(q);
   const [recent, setRecent] = useState<string[]>(loadRecent);
@@ -182,14 +184,18 @@ export default function SearchPage({ active, openLibrary }: {
             {results.songs.length === 0 && <Typography color="text.secondary">Nothing in your library matches "{q}".</Typography>}
             <Box sx={{ bgcolor: "background.paper" }}>
               {results.songs.map((t, i) => (
-                <ButtonBase key={t.rel} onClick={() => { remember(); player.play(results.songs.map((s) => s.rel), i); }}
-                  sx={{ width: "100%", display: "flex", alignItems: "center", gap: 1.5, px: 1.5, py: 1, justifyContent: "flex-start", textAlign: "left", borderBottom: 1, borderColor: "divider" }}>
-                  <Cover rel={t.rel} size={160} px={44} />
-                  <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Typography variant="body2" noWrap sx={{ fontWeight: 600, color: t.rel === player.status?.rel ? "primary.main" : "text.primary" }}>{t.title}</Typography>
-                    <Typography variant="caption" noWrap component="div" color="text.secondary">{t.artist} · {t.album}</Typography>
-                  </Box>
-                </ButtonBase>
+                <Box key={t.rel} onContextMenu={(e) => { e.preventDefault(); remember(); songMenu({ x: e.clientX, y: e.clientY, rels: [t.rel] }); }}
+                  sx={{ display: "flex", alignItems: "center", userSelect: "none", WebkitTouchCallout: "none", borderBottom: 1, borderColor: "divider" }}>
+                  <ButtonBase onClick={() => { remember(); player.play(results.songs.map((s) => s.rel), i); }}
+                    sx={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 1.5, pl: 1.5, py: 1, justifyContent: "flex-start", textAlign: "left" }}>
+                    <Cover rel={t.rel} size={160} px={44} />
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      <Typography variant="body2" noWrap sx={{ fontWeight: 600, color: t.rel === player.status?.rel ? "primary.main" : "text.primary" }}>{t.title}</Typography>
+                      <Typography variant="caption" noWrap component="div" color="text.secondary">{t.artist} · {t.album}</Typography>
+                    </Box>
+                  </ButtonBase>
+                  <MenuDots onOpen={(at) => { remember(); songMenu({ ...at, rels: [t.rel] }); }} />
+                </Box>
               ))}
             </Box>
           </Stack>
