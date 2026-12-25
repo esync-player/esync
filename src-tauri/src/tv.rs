@@ -1022,6 +1022,18 @@ const DISPLAY_MS: f64 = 430.0;
 
 /// How far behind the PC the TV is showing the picture right now: from where
 /// the TV says it is in the stream and when the PC drew that frame.
+/// Where in our stream the TV is, in ms from stream time 0. The TV's own
+/// position counts from where it joined the live stream; the segment it
+/// is playing (sequence number, and where in its playback that began)
+/// tells us where that was.
+fn stream_time(pos: u64, segment: Option<(u64, u64)>, seg_ms: f64) -> f64 {
+    let joined = match segment {
+        Some((seq, at)) if seg_ms > 0.0 => (seq as f64 * seg_ms - at as f64).max(0.0),
+        _ => 0.0,
+    };
+    joined + pos as f64
+}
+
 fn sample_lag(st: &TvState, ip: &str, n: usize) -> Option<f64> {
     let t0 = (*st.t0_ms.lock().unwrap())?;
     let mut lags = Vec::new();
@@ -1029,9 +1041,10 @@ fn sample_lag(st: &TvState, ip: &str, n: usize) -> Option<f64> {
         let a = now_ms();
         let m = roku::media_player(ip);
         let b = now_ms();
-        if let Ok(roku::MediaPlayer { state, position_ms: Some(pos) }) = m {
+        if let Ok(roku::MediaPlayer { state, position_ms: Some(pos), segment }) = m {
             if state == "play" {
-                lags.push((a + b) / 2.0 - (t0 + pos as f64) + DISPLAY_MS);
+                let seg_ms = st.seg_ms.load(std::sync::atomic::Ordering::Relaxed) as f64;
+                lags.push((a + b) / 2.0 - (t0 + stream_time(pos, segment, seg_ms)) + DISPLAY_MS);
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -1139,6 +1152,13 @@ fn measure_lag(app: &AppHandle, ips: &[String], run: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tv_position_counts_from_where_it_joined() {
+        // Measured on a Roku TV: joined at segment 79 of 1 s segments.
+        assert_eq!(stream_time(117039, Some((196, 117009)), 1000.0), 78991.0 + 117039.0);
+        assert_eq!(stream_time(5000, None, 1000.0), 5000.0);
+    }
 
     #[test]
     fn reads_the_ffmpeg_version() {

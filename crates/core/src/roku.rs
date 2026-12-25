@@ -117,6 +117,20 @@ pub struct MediaPlayer {
     /// "play", "pause", "buffer", "startup", "close", ...
     pub state: String,
     pub position_ms: Option<u64>,
+    /// For live HLS: the segment playing now (its media sequence number)
+    /// and how far into the TV's own playback it started, in ms. The
+    /// TV's position counts from where it joined the stream, not from
+    /// the stream's start; these say where that was.
+    pub segment: Option<(u64, u64)>,
+}
+
+/// An attribute of the first `<tag ...>` element.
+fn xml_attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
+    let i = xml.find(&format!("<{tag} "))?;
+    let el = &xml[i..i + xml[i..].find('>')?];
+    let key = format!(" {attr}=\"");
+    let j = el.find(&key)? + key.len();
+    Some(el[j..].split('"').next()?.to_string())
 }
 
 /// What the TV's video player is doing right now.
@@ -125,7 +139,10 @@ pub fn media_player(ip: &str) -> Result<MediaPlayer> {
     let x = String::from_utf8_lossy(&r.body);
     let state = x.find("state=\"").map(|i| x[i + 7..].split('"').next().unwrap_or("").to_string()).unwrap_or_default();
     let position_ms = xml_field(&x, "position").and_then(|p| p.trim_end_matches("ms").trim().parse().ok());
-    Ok(MediaPlayer { state, position_ms })
+    let segment = xml_attr(&x, "stream_segment", "media_sequence")
+        .and_then(|q| q.parse().ok())
+        .zip(xml_attr(&x, "stream_segment", "time").and_then(|t| t.parse().ok()));
+    Ok(MediaPlayer { state, position_ms, segment })
 }
 
 /// Press a remote key (e.g. "PowerOn", "Home").
@@ -593,5 +610,18 @@ mod tests {
             .unwrap();
         assert!(m.contains("build_version=7"));
         assert!(a.by_name("images/icon_focus_fhd.png").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod media_player_tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_live_segment() {
+        let x = r#"<player error="false" state="play"><position>117039 ms</position><stream_segment bitrate="0" media_sequence="196" segment_type="mux" time="117009"/></player>"#;
+        assert_eq!(xml_attr(x, "stream_segment", "media_sequence").as_deref(), Some("196"));
+        assert_eq!(xml_attr(x, "stream_segment", "time").as_deref(), Some("117009"));
+        assert_eq!(xml_attr(x, "stream_segment", "nope"), None);
     }
 }
