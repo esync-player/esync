@@ -109,7 +109,11 @@ const viz: OriginalViz = {
   title: "Geode",
   sub: "Inside a closed geode, crystal in every direction: lamps drift with the music, every point glows with its own pitch",
   setup(E) {
-    const s = E.tier.scale * (E.tier.name === "mobile" ? .8 : .85);
+    // Every pixel marches two rays (view + mirror), so cap the pixel count: on a 4K screen a
+    // full-size frame could keep the GPU busy long enough for the system to reset it.
+    const cap = E.tier.name === "mobile" ? 5.5e5 : 1.3e6;
+    const s0 = E.tier.scale * (E.tier.name === "mobile" ? .8 : .85);
+    const s = Math.min(s0, Math.sqrt(cap / (E.W * E.H)));
     this.mob = E.tier.name === "mobile";
     E.buffer("scn", E.W * s, E.H * s);
     E.buffer("half", E.W * s / 2, E.H * s / 2);
@@ -170,7 +174,7 @@ const viz: OriginalViz = {
     // kicks start a ring of light from a random spot on the wall
     const U = new Float32Array(32); U.set(this.sp);
     const H = E.bufs.scn.h, fd = .75 + .3 * Math.sin(t * .23) + .1 * Math.sin(t * .61);
-    E.pass("scene", "scn", {}, { uCam: cam, uFw: fw, uUp: up, uPd: this.pd, uPulse: this.pulse, uPush: this.push, uFlash: this.flash, uSteps: this.mob ? 60 : 120, uRSteps: this.mob ? 16 : 48, uSp: U, uA: this.col[0], uB: this.col[1], uC: this.col[2], uLp: Lp, uLc: Lc });
+    E.pass("scene", "scn", {}, { uCam: cam, uFw: fw, uUp: up, uPd: this.pd, uPulse: this.pulse, uPush: this.push, uFlash: this.flash, uSteps: this.mob ? 60 : 120, uRSteps: this.mob ? 16 : 40, uSp: U, uA: this.col[0], uB: this.col[1], uC: this.col[2], uLp: Lp, uLc: Lc });
     const K = H * .03, fz = .5 / fd;
     E.pass("down", "half", { tA: "scn" });
     E.pass("blur", "blur", { tH: "half" }, { uFz: fz, uK: K / 2, uR: H * .022, uN: this.mob ? 24 : 48 });

@@ -207,8 +207,9 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
             origEl.width = w;
             origEl.height = h;
             orig = new OriginalRenderer(origEl, lowTier());
+            orig.onRestored = () => setFailed(null);
           }
-          orig.select(name).catch((e) => setFailed(`${name} couldn't start: ${e}`));
+          orig.select(name).then(() => setFailed(null)).catch((e) => setFailed(`${name} couldn't start: ${e}`));
         } catch (e) {
           setFailed(String(e));
         }

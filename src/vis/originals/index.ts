@@ -90,6 +90,12 @@ export class OriginalRenderer {
   private wantKeys = false;
   private w: number;
   private h: number;
+  /** The graphics card was reset (driver crash, GPU process restart, too much GPU work):
+   *  everything on it is gone until the browser hands the context back. */
+  private lost = false;
+  private listeners: [string, EventListener][] = [];
+  /** Called once a visualizer is running again after a graphics reset. */
+  onRestored: (() => void) | null = null;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -100,6 +106,24 @@ export class OriginalRenderer {
     this.gl = gl;
     this.w = canvas.width;
     this.h = canvas.height;
+    // Without preventDefault the browser never gives the context back.
+    const onLost: EventListener = (e) => {
+      e.preventDefault();
+      this.lost = true;
+      this.engine = null; // its textures and programs died with the context
+      this.viz = null;
+    };
+    const onRestored: EventListener = () => {
+      this.lost = false;
+      try {
+        this.start(); // rebuild the current visualizer from scratch
+        if (this.viz) this.onRestored?.();
+      } catch {
+        // lost again while rebuilding: the next restore tries again
+      }
+    };
+    this.listeners = [["webglcontextlost", onLost], ["webglcontextrestored", onRestored]];
+    for (const [k, f] of this.listeners) canvas.addEventListener(k, f);
   }
 
   get current() {
@@ -120,6 +144,12 @@ export class OriginalRenderer {
   }
 
   private start() {
+    if (this.lost || this.gl.isContextLost()) {
+      // Nothing can be built now; the restore event starts it.
+      this.engine = null;
+      this.viz = null;
+      return;
+    }
     this.engine?.dispose();
     this.engine = null;
     this.viz = null;
@@ -205,7 +235,8 @@ export class OriginalRenderer {
 
   dispose() {
     this.loading++;
-    this.engine?.dispose();
+    for (const [k, f] of this.listeners) this.canvas.removeEventListener(k, f);
+    if (!this.lost) this.engine?.dispose();
     this.engine = null;
     this.gl.getExtension("WEBGL_lose_context")?.loseContext();
   }
