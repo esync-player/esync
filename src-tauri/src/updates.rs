@@ -130,6 +130,15 @@ pub async fn check_for_update(app: AppHandle, st: State<'_, UpdateState>) -> Cmd
     if !is_installed_build(&app) {
         return Err("This copy runs from the code folder. Update and Run keeps it up to date.".into());
     }
+    let found = find_update(&app).await?;
+    let info = found.as_ref().map(|u| UpdateInfo { version: u.version.clone(), notes: u.body.clone(), date: u.date.map(|d| d.to_string()), url: None });
+    *st.pending.lock().unwrap() = found;
+    Ok(info)
+}
+
+/// Read `latest.json` for a version newer than this one.
+#[cfg(desktop)]
+async fn find_update(app: &AppHandle) -> Result<Option<Update>, String> {
     let b = app
         .updater_builder()
         .endpoints(vec![contents_url("latest.json", UPDATE_BRANCH).parse().map_err(err)?])
@@ -141,16 +150,13 @@ pub async fn check_for_update(app: AppHandle, st: State<'_, UpdateState>) -> Cmd
         .header("X-GitHub-Api-Version", "2022-11-28")
         .map_err(err)?
         .timeout(Duration::from_secs(300));
-    let found = match b.build().map_err(err)?.check().await {
+    match b.build().map_err(err)?.check().await {
         // The newest version has no build for this system (Mac builds are
         // made only now and then): nothing to install.
         Err(tauri_plugin_updater::Error::TargetNotFound(_) | tauri_plugin_updater::Error::TargetsNotFound(_)) => Ok(None),
         r => r,
     }
-    .map_err(|e| format!("Couldn't check for updates: {e}"))?;
-    let info = found.as_ref().map(|u| UpdateInfo { version: u.version.clone(), notes: u.body.clone(), date: u.date.map(|d| d.to_string()), url: None });
-    *st.pending.lock().unwrap() = found;
-    Ok(info)
+    .map_err(|e| format!("Couldn't check for updates: {e}"))
 }
 
 /// Download and install the update found by `check_for_update`. The installer
@@ -161,7 +167,14 @@ pub async fn install_update(app: AppHandle, state: State<'_, AppState>, st: Stat
     if state.running.load(Ordering::SeqCst) {
         return Err("Wait for the sync to finish before updating.".into());
     }
-    let update = st.pending.lock().unwrap().take().ok_or("Check for updates first.")?;
+    let known = st.pending.lock().unwrap().take().ok_or("Check for updates first.")?;
+    // The check may be hours old. If a newer version came out since, the
+    // installer at the feed's address can be the new one, which the older
+    // version's signature refuses. So read the feed again first.
+    let update = match find_update(&app).await {
+        Ok(Some(newest)) => newest,
+        _ => known,
+    };
     let mut done = 0usize;
     let h = app.clone();
     let progress = move |chunk: usize, total: Option<u64>| {

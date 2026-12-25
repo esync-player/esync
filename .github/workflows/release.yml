@@ -524,12 +524,16 @@ jobs:
           test -s rockbox-sync-setup.exe.sig
           notes=$(printf '%s' "$COMMIT_MESSAGE" | head -1)
           [ -n "$notes" ] || notes="Built from ${GITHUB_SHA::10} on main."
+          # Windows and Fedora download from the release, where each version has
+          # its own address. The files on this branch are replaced by the next
+          # version, and an app that checked before that would then get a file
+          # its signature doesn't match. The Mac's update file is only here.
           jq -n \
             --arg v "$VERSION" \
             --arg notes "$notes" \
             --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg sig "$(cat rockbox-sync-setup.exe.sig)" \
-            --arg url "https://api.github.com/repos/${GITHUB_REPOSITORY}/contents/rockbox-sync-setup.exe?ref=app-updates" \
+            --arg url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/eSync-${VERSION}-setup.exe" \
             '{version: $v, notes: $notes, pub_date: $date, platforms: {"windows-x86_64": {signature: $sig, url: $url}}}' > latest.json
           # The Mac app, when this run built one. Without it the feed has no Mac
           # entry, and Macs see no update until the next Mac build.
@@ -540,7 +544,7 @@ jobs:
           fi
           if [ -s esync-linux.rpm.sig ]; then
             jq --arg sig "$(cat esync-linux.rpm.sig)" \
-               --arg url "https://api.github.com/repos/${GITHUB_REPOSITORY}/contents/esync-linux.rpm?ref=app-updates" \
+               --arg url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/eSync-${VERSION}-fedora.rpm" \
                '.platforms["linux-x86_64-rpm"] = {signature: $sig, url: $url}' latest.json > l && mv l latest.json
           fi
           # Phones download the APK from the release in their browser.
@@ -595,7 +599,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --title "eSync ${VERSION}" --notes "$notes"
           fi
-          # The feed points phones at these files, so check they are there
+          # The feed points the apps at these files, so check they are there
           # before the next step announces the update.
           for f in "${files[@]}"; do
             gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx "$(basename "$f")"
