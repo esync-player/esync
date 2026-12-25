@@ -1,5 +1,5 @@
-// MilkDrop (via butterchurn) driven by the exact audio the player is
-// sending to the device.
+// eSync's own visualizers, driven by the exact audio the player is sending
+// to the device.
 import { useEffect, useRef, useState } from "react";
 import { Box, Typography } from "@mui/material";
 import { invoke } from "@tauri-apps/api/core";
@@ -24,56 +24,18 @@ export interface VisPresetInfo {
   names: string[];
 }
 
-let presetCache: Record<string, object> | null = null;
-let primaryPresetCache: Record<string, object> | null = null;
-let extraPresetPromise: Promise<Record<string, object>> | null = null;
-
-function extractPresets(m: unknown): Record<string, object> {
-  const pack = (m as { default?: { getPresets(): Record<string, object> } }).default ?? (m as { getPresets(): Record<string, object> });
-  return pack.getPresets();
-}
-
-async function loadPrimaryPresets(): Promise<Record<string, object>> {
-  if (primaryPresetCache) return primaryPresetCache;
-  primaryPresetCache = extractPresets(await import("butterchurn-presets"));
-  return primaryPresetCache;
-}
-
-function loadExtraPresets(): Promise<Record<string, object>> {
-  if (!extraPresetPromise) {
-    extraPresetPromise = Promise.all([
-      import("butterchurn-presets/lib/butterchurnPresetsExtra.min.js"),
-      import("butterchurn-presets/lib/butterchurnPresetsExtra2.min.js"),
-      import("butterchurn-presets/lib/butterchurnPresetsMD1.min.js"),
-    ]).then((packs) => {
-      const extra: Record<string, object> = {};
-      for (const m of packs) Object.assign(extra, extractPresets(m));
-      return extra;
-    });
-  }
-  return extraPresetPromise;
-}
-
-/** Every preset pack butterchurn ships (about 450 presets). */
-export async function loadPresets(): Promise<Record<string, object>> {
-  if (presetCache) return presetCache;
-  const [primary, extra] = await Promise.all([loadPrimaryPresets(), loadExtraPresets()]);
-  presetCache = { ...primary, ...extra };
-  return presetCache;
-}
-
 export interface VisCanvasProps {
   showName?: boolean;
   /** "tv": the canvas streamed to the TV. While one runs it picks the
-   *  presets and every other canvas follows it. "follow": a second look at
+   *  visualizers and every other canvas follows it. "follow": a second look at
    *  the visualizer (the small preview, the mini player), which shows what
-   *  the main one shows, and picks presets itself only when it's alone. */
+   *  the main one shows, and picks visualizers itself only when it's alone. */
   role?: "normal" | "tv" | "follow";
   /** Fixed drawing size in pixels (else the box size). */
   fixedSize?: { w: number; h: number };
   /** Overrides the lead preference (ms). */
   leadMs?: number;
-  /** Called right after each frame is drawn, with the preset label to show
+  /** Called right after each frame is drawn, with the name to show
    *  (or null). */
   onFrame?: (canvas: HTMLCanvasElement, label: string | null) => void;
   /** "low": the phone's background behind the menus, drawn small (about a
@@ -93,7 +55,7 @@ export interface VisCanvasProps {
   own?: string;
 }
 
-/** How canvases in different windows find out who is choosing the presets. */
+/** How canvases in different windows find out who is choosing the visualizer. */
 interface Lead {
   id: string;
   /** "normal" outranks "follow". */
@@ -105,8 +67,7 @@ const LEAD_GONE_MS = 2600;
 
 export default function VisCanvas({ showName = true, role = "normal", fixedSize, leadMs, onFrame, power = "full", fps = 15, detail = 0.5, paused = false, changing = false, own }: VisCanvasProps) {
   const box = useRef<HTMLDivElement>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
-  // eSync's own visualizers draw into their own canvas (their own WebGL2 context).
+  // The visualizers draw into this canvas (their own WebGL2 context).
   const origCanvas = useRef<HTMLCanvasElement>(null);
   const [label, setLabel] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -131,7 +92,6 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
     let timer = 0;
     let labelTimer = 0;
     const unlisten: Promise<() => void>[] = [];
-    const ctx = new AudioContext();
     // Reading localStorage every frame is cheap, but cache it for a second.
     let cached = loadVisPrefs();
     let cachedAt = 0;
@@ -146,23 +106,14 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
     const cleanup: (() => void)[] = [];
 
     (async () => {
-      const [{ default: butterchurn }, primary] = await Promise.all([import("butterchurn"), loadPrimaryPresets()]);
-      if (!alive || !canvas.current || !box.current) return;
-      const presets: Record<string, object> = { ...primary };
-      // eSync's own visualizers come first in the list.
+      if (!alive || !origCanvas.current || !box.current) return;
+      // Every visualizer by name (the value is unused: kept so lookups read `name in presets`).
+      const presets: Record<string, object> = {};
       for (const n of Object.keys(ORIGINALS)) presets[n] = {};
-      const sortNames = () => [...Object.keys(ORIGINALS), ...Object.keys(presets).filter((n) => !isOriginal(n)).sort((a, b) => a.localeCompare(b))];
-      let names = sortNames();
-      const el = canvas.current;
-      const origEl = origCanvas.current!;
+      const names = Object.keys(ORIGINALS);
+      const origEl = origCanvas.current;
       let orig: OriginalRenderer | null = null;
-      let origOn = false;
       const lowTier = () => isPhone || live.current.power === "low";
-      const showOrig = (on: boolean) => {
-        origOn = on;
-        origEl.style.display = on ? "block" : "none";
-        el.style.display = on ? "none" : "block";
-      };
       let scale = live.current.power === "low" ? 1 : loadVisPrefs().renderScale;
       const size = () => {
         if (fixedSize) return { w: fixedSize.w, h: fixedSize.h };
@@ -175,47 +126,33 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         return { w, h };
       };
       let { w, h } = size();
-      el.width = w;
-      el.height = h;
-      let viz: ReturnType<typeof butterchurn.createVisualizer>;
-      try {
-        viz = butterchurn.createVisualizer(ctx, el, { width: w, height: h, pixelRatio: 1, textureRatio: 1 });
-      } catch (e) {
-        setFailed(`The visualizer couldn't start: ${e}`);
-        return;
-      }
+      origEl.width = w;
+      origEl.height = h;
       const L = new Uint8Array(1024);
       const R = new Uint8Array(1024);
-      const M = new Uint8Array(1024);
-      const renderStatic = () => {
-        if (!alive || origOn) return;
-        viz.render({ audioLevels: { timeByteArray: M, timeByteArrayL: L, timeByteArrayR: R } });
-        live.current.onFrame?.(el, live.current.label);
-      };
       const resize = () => {
         scale = live.current.power === "low" ? 1 : loadVisPrefs().renderScale;
         const next = size();
         if (next.w === w && next.h === h) return;
         ({ w, h } = next);
-        el.width = w;
-        el.height = h;
-        viz.setRendererSize(w, h);
         if (orig) {
           orig.setMobile(lowTier());
           orig.resize(w, h);
+        } else {
+          origEl.width = w;
+          origEl.height = h;
         }
-        if (live.current.paused) renderStatic();
       };
       live.current.resize = resize;
       const ro = new ResizeObserver(resize);
       ro.observe(box.current);
 
-      // Preset choice: history for Previous, favourites, auto-change.
+      // Which one shows: history for Previous, favourites, auto-change.
       const history: string[] = [];
       let current = "";
       let locked = false;
       let changedAt = performance.now();
-      // Another canvas (the TV's) is choosing presets: follow it.
+      // Another canvas (the TV's) is choosing: follow it.
       let following = false;
       // Another canvas on this computer is: when it was last heard from.
       const me: Lead = { id: Math.random().toString(36).slice(2), rank: role === "follow" ? 1 : 2, drawing: false };
@@ -254,37 +191,26 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       const pool = () => {
         const p = loadVisPrefs();
         const favs = p.favorites.filter((f) => f in presets);
-        let list = p.favoritesOnly && favs.length ? favs : names;
-        if (p.originalsOnly) {
-          const own = list.filter(isOriginal);
-          list = own.length ? own : Object.keys(ORIGINALS);
-        }
-        return list;
+        return p.favoritesOnly && favs.length ? favs : names;
       };
       const announce = () => {
         const info: VisPresetInfo = { name: current, locked, names };
         emit("vis-preset", info);
       };
-      const select = (name: string, blend: number, remember = true) => {
-        if (!(name in presets)) return;
+      const select = (name: string, _blend: number, remember = true) => {
+        if (!isOriginal(name)) return;
         if (remember && current) history.push(current);
         if (history.length > 100) history.shift();
         current = name;
-        if (isOriginal(name)) {
-          try {
-            if (!orig) {
-              origEl.width = w;
-              origEl.height = h;
-              orig = new OriginalRenderer(origEl, lowTier());
-            }
-            orig.select(name).catch((e) => setFailed(`${name} couldn't start: ${e}`));
-            showOrig(true);
-          } catch (e) {
-            setFailed(String(e));
+        try {
+          if (!orig) {
+            origEl.width = w;
+            origEl.height = h;
+            orig = new OriginalRenderer(origEl, lowTier());
           }
-        } else {
-          viz.loadPreset(presets[name], blend);
-          showOrig(false);
+          orig.select(name).catch((e) => setFailed(`${name} couldn't start: ${e}`));
+        } catch (e) {
+          setFailed(String(e));
         }
         changedAt = performance.now();
         const p = loadVisPrefs();
@@ -296,7 +222,6 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
           setLabel(null);
           live.current.label = null;
         }, 4000);
-        if (live.current.paused) renderStatic();
         if (!following) announce();
       };
       const random = (blend: number) => {
@@ -315,17 +240,6 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       const last = live.current.own ?? loadVisPrefs().lastPreset;
       if (last && last in presets) select(last, 0, false);
       else random(0);
-
-      // Load the remaining preset packs in the background so startup stays snappy.
-      loadExtraPresets()
-        .then((extra) => {
-          if (!alive) return;
-          Object.assign(presets, extra);
-          presetCache = Object.fromEntries(Object.entries(presets).filter(([n]) => !isOriginal(n)));
-          names = sortNames();
-          if (!following) announce();
-        })
-        .catch(() => {});
 
       unlisten.push(
         listen<VisControl>("vis-control", (e) => {
@@ -372,7 +286,6 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
             if (b.length >= 2048) {
               L.set(b.subarray(0, 1024));
               R.set(b.subarray(1024, 2048));
-              for (let i = 0; i < 1024; i++) M[i] = (L[i] + R[i]) >> 1;
             }
           })
           .catch(() => {})
@@ -393,7 +306,7 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         fetchAudio();
         const p = loadPrefsCached();
         if (!following && !staying() && p.autoSeconds > 0 && performance.now() - changedAt > p.autoSeconds * 1000) random(p.blendSeconds);
-        if (origOn && orig) {
+        if (orig) {
           orig.render(L, R);
           // Its own keyboard show, if it has one. (The TV's picture runs ahead of the speakers.)
           if (p.keyboard && p.keyboardMatch && role !== "tv" && !(lead?.drawing && !tvOn) && !isPhone) {
@@ -401,9 +314,6 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
             sendKeys((tag) => o.keys(tag));
           }
           live.current.onFrame?.(origEl, live.current.label);
-        } else {
-          viz.render({ audioLevels: { timeByteArray: M, timeByteArrayL: L, timeByteArrayR: R } });
-          live.current.onFrame?.(el, live.current.label);
         }
         next();
       };
@@ -425,10 +335,6 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
         () => ro.disconnect(),
         () => orig?.dispose(),
         () => { live.current.resize = null; live.current.toOwn = null; },
-        () => {
-          const gl = el.getContext("webgl2") ?? el.getContext("webgl");
-          gl?.getExtension("WEBGL_lose_context")?.loseContext();
-        },
       );
     })().catch((e) => setFailed(String(e)));
 
@@ -439,14 +345,12 @@ export default function VisCanvas({ showName = true, role = "normal", fixedSize,
       window.clearTimeout(labelTimer);
       cleanup.forEach((f) => f());
       unlisten.forEach((p) => p.then((f) => f()));
-      ctx.close();
     };
   }, []);
 
   return (
     <Box ref={box} sx={{ position: "relative", width: "100%", height: "100%", bgcolor: "#000", overflow: "hidden" }}>
-      <canvas ref={canvas} style={{ width: "100%", height: "100%", display: "block" }} />
-      <canvas ref={origCanvas} style={{ width: "100%", height: "100%", display: "none", position: "absolute", inset: 0 }} />
+      <canvas ref={origCanvas} style={{ width: "100%", height: "100%", display: "block" }} />
       {showName && label && (
         <Typography sx={{ position: "absolute", left: 16, bottom: 12, color: "#fff", textShadow: "0 1px 4px #000", fontSize: 14, opacity: 0.85, pointerEvents: "none" }}>
           {label}

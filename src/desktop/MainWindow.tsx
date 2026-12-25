@@ -32,7 +32,7 @@ import { miniSize } from "./mini";
 import { PLAYER_H, QUEUE_W, useLayout } from "./layout";
 import { closeWin, fillWin, minimizeWin, openMini, openWin, quit, reopenWins, rollWin, useMainHidden, WinId } from "./windows";
 
-// Loaded after the first paint: Butterchurn and its presets are a few MB.
+// Loaded after the first paint, so startup stays quick.
 const DesktopBackdrop = lazy(() => import("../vis/DesktopBackdrop"));
 
 type Section = "home" | LibrarySection;

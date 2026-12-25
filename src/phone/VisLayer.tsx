@@ -1,4 +1,4 @@
-// Phone: eSync's own visualizer (MilkDrop, fed the audio the player sends
+// Phone: eSync's own visualizers (fed the audio the player sends
 // out) behind the whole app. Behind the menus it's dimmed, drawn small and
 // slow; on the Visualizer tab the panels slide away and it runs at full
 // quality. It stops drawing when nothing plays or the screen is off.

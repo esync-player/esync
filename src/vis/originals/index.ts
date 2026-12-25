@@ -1,4 +1,4 @@
-// eSync's own visualizers, shown in the preset list beside the MilkDrop-style presets.
+// eSync's own visualizers: the only ones in the app.
 // Each one is a separate GPU simulation (not a reskin of one engine); all of them share
 // the engine in engine.ts and the audio analysis in dsp.ts.
 import { Engine, OriginalViz, TIERS } from "./engine";
@@ -63,6 +63,8 @@ export const ORIGINALS: Record<string, () => Promise<{ default: OriginalViz }>> 
   "eSync · Cloud Whales": () => import("./whales"),
   "eSync · Burrow": () => import("./burrow"),
   "eSync · Under the Canopy": () => import("./under"),
+  "eSync · Spellwork": () => import("./spell"),
+  "eSync · Glass Weather": () => import("./hall"),
 };
 
 export const isOriginal = (name: string) => name in ORIGINALS;

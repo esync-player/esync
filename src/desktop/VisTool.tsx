@@ -111,7 +111,7 @@ function Picker({ info }: { info: VisPresetInfo | null }) {
           <SearchIcon sx={{ fontSize: 18 }} />
           <InputBase type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search all of them" inputProps={{ "aria-label": "Search visualizers" }} sx={{ flex: 1, fontSize: 13.5 }} />
         </Box>
-        <SectionChips<Show> items={[{ id: "own", label: "eSync originals" }, { id: "favorites", label: "Favorites" }, { id: "all", label: "All" }]} active={show} onPick={(s) => { setQ(""); setShow(s); }} px={0} wrap />
+        <SectionChips<Show> items={[{ id: "own", label: "All" }, { id: "favorites", label: "Favorites" }]} active={show} onPick={(s) => { setQ(""); setShow(s); }} px={0} wrap />
       </Box>
       <Box ref={list} onScroll={(e) => { const top = e.currentTarget.scrollTop; setView((v) => ({ ...v, top })); }} sx={{ flex: 1, minHeight: 0, overflow: "auto" }}>
         {info && !names.length && <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>{q ? "None by that name." : "Star the ones you like and they show up here."}</Typography>}
@@ -229,7 +229,6 @@ function Options({ notify }: { notify: Notify }) {
       </Box>
       <Stack>
         {toggle(`Change between favorites only (${prefs.favorites.length})`, prefs.favoritesOnly, (v) => setPrefs({ favoritesOnly: v }))}
-        {toggle("Change between eSync originals only", prefs.originalsOnly, (v) => setPrefs({ originalsOnly: v }))}
         {toggle("Fill the whole screen (off: a window you can move)", prefs.fullscreen, (v) => (onScreen ? screen(true, { fullscreen: v }) : setPrefs({ fullscreen: v })))}
         {toggle("Show the song's lyrics over it (L in full screen)", prefs.lyrics, (v) => setPrefs({ lyrics: v }))}
         {toggle("Light up the keyboard to match", prefs.keyboard, (v) => { setPrefs({ keyboard: v }); setKeyboardLighting({ ...prefs, keyboard: v }); })}

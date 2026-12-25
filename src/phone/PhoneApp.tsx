@@ -38,7 +38,7 @@ import PlayerBar from "../shell/PlayerBar";
 import DjBanner from "../shell/DjBanner";
 import SectionChips from "../shell/SectionChips";
 
-// Butterchurn and its presets are a few MB: loaded after the first paint.
+// Loaded after the first paint, so startup stays quick.
 const VisLayer = lazy(() => import("./VisLayer"));
 
 type Tab = "home" | "library" | "search" | "vis";

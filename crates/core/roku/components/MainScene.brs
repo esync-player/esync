@@ -103,13 +103,13 @@ end sub
 function onKeyEvent(key as String, press as Boolean) as Boolean
     if not press then return false
     if key = "right"
-        send("next", "Next preset")
+        send("next", "Next visualizer")
     else if key = "left"
-        send("prev", "Previous preset")
+        send("prev", "Previous visualizer")
     else if key = "OK"
-        send("random", "Random preset")
+        send("random", "Random visualizer")
     else if key = "up"
-        send("lock", "Preset lock on/off")
+        send("lock", "Stay on this visualizer on/off")
     else if key = "down"
         send("fav", "Favorite on/off")
     else if key = "play"

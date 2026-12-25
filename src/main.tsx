@@ -48,7 +48,7 @@ if (os === "linux") {
   });
 }
 
-// The visualizer (Butterchurn and its presets, a few MB) loads only when it's opened.
+// The visualizer loads only when it's opened.
 const App = lazy(() => import("./App"));
 const MainWindow = lazy(() => import("./desktop/MainWindow"));
 const ToolWindow = lazy(() => import("./desktop/ToolWindow"));

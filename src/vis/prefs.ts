@@ -10,6 +10,7 @@ export interface VisPrefs {
   favorites: string[];
   favoritesOnly: boolean;
   /** Auto-change picks only eSync's own visualizers. */
+  /** Unused since only eSync originals remain; kept so old saved settings still read. */
   originalsOnly: boolean;
   /** Draw this far ahead of what's heard (ms), for displays that lag. */
   leadMs: number;
