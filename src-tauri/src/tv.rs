@@ -1034,6 +1034,45 @@ fn stream_time(pos: u64, segment: Option<(u64, u64)>, seg_ms: f64) -> f64 {
     joined + pos as f64
 }
 
+/// The last few lag readings of one TV.
+#[derive(Default)]
+struct LagHistory(std::collections::VecDeque<f64>);
+
+impl LagHistory {
+    /// Add a reading; returns the average to follow. A reading far from
+    /// the rest means the TV really moved (it rejoined): start over there.
+    fn add(&mut self, lag: f64) -> f64 {
+        let mean = |v: &std::collections::VecDeque<f64>| v.iter().sum::<f64>() / v.len() as f64;
+        if !self.0.is_empty() && (lag - mean(&self.0)).abs() > 400.0 {
+            self.0.clear();
+        }
+        self.0.push_back(lag);
+        if self.0.len() > 5 {
+            self.0.pop_front();
+        }
+        mean(&self.0)
+    }
+}
+
+/// How far the delay moves per check while following a TV. The music
+/// glides to a new delay at up to 2 ms a second (too little to hear), so
+/// a step this size is done before the next check.
+const STEP_MS: f64 = 40.0;
+
+/// The next delay on the way from `cur` to `want`: small steps the music
+/// can glide through, unless it is far off (a TV rejoined), then all at
+/// once. None when close enough already.
+fn step_toward(cur: f64, want: f64) -> Option<f64> {
+    let d = want - cur;
+    if d.abs() <= STEP_MS {
+        None
+    } else if d.abs() > 400.0 {
+        Some(want)
+    } else {
+        Some(cur + d.signum() * STEP_MS)
+    }
+}
+
 fn sample_lag(st: &TvState, ip: &str, n: usize) -> Option<f64> {
     let t0 = (*st.t0_ms.lock().unwrap())?;
     let mut lags = Vec::new();
@@ -1095,15 +1134,25 @@ fn measure_lag(app: &AppHandle, ips: &[String], run: u64) {
     // A TV whose hold didn't stick (it jumped back to live) twice is left be.
     let mut failed_holds: std::collections::HashMap<String, u32> = Default::default();
     let mut held: Vec<(String, f64)> = Vec::new();
+    let mut history: std::collections::HashMap<String, LagHistory> = Default::default();
     while current() {
         let n = if applied.is_none() { 24 } else { 12 };
         // Each TV at the same time.
         let trims = load(app).tvs;
         let trim = |ip: &str| trims.iter().find(|t| t.ip == ip).map_or(0.0, |t| t.trim_ms as f64);
-        let lags: Vec<(String, f64)> = std::thread::scope(|sc| {
+        let raw: Vec<(String, f64)> = std::thread::scope(|sc| {
             let hs: Vec<_> = ips.iter().map(|ip| (ip.clone(), sc.spawn(|| sample_lag(&st, ip, n)))).collect();
             hs.into_iter().filter_map(|(ip, h)| h.join().ok().flatten().map(|l| { let t = trim(&ip); (ip, l + t) })).collect()
         });
+        // Each reading is rough (the TV reports its place in half-second
+        // steps): follow the average of the last few, per TV.
+        let lags: Vec<(String, f64)> = raw
+            .iter()
+            .map(|(ip, l)| {
+                eprintln!("[tv] lag reading {l:.0} ms on {ip}");
+                (ip.clone(), history.entry(ip.clone()).or_default().add(*l))
+            })
+            .collect();
         if !lags.is_empty() {
             for (ip, lag) in &lags {
                 eprintln!("[tv] measured lag {lag:.0} ms on {ip}");
@@ -1117,7 +1166,11 @@ fn measure_lag(app: &AppHandle, ips: &[String], run: u64) {
             held.clear();
             let usable: Vec<(String, f64)> = lags.iter().filter(|(ip, _)| failed_holds.get(ip).copied().unwrap_or(0) < 2).cloned().collect();
             let (delay, holds) = plan_sync(if usable.is_empty() { &lags } else { &usable }, 150.0);
-            if applied.is_none_or(|d| (d - delay).abs() > 150.0) && current() && load(app).auto_delay {
+            let next = match applied {
+                None => Some(delay),
+                Some(d) => step_toward(d, delay),
+            };
+            if let Some(delay) = next.filter(|_| current() && load(app).auto_delay) {
                 set_delay(app, delay.round() as u32);
                 let msg = if ips.len() > 1 {
                     format!("On {} TVs (lag {:.1} s, matched automatically)", lags.len(), delay / 1000.0)
@@ -1134,6 +1187,8 @@ fn measure_lag(app: &AppHandle, ips: &[String], run: u64) {
                 eprintln!("[tv] holding {ip} back {ms} ms");
                 let before = lags.iter().find(|(i, _)| *i == ip).map(|(_, l)| *l).unwrap_or(0.0);
                 if roku::input(&ip, &[("a", "hold"), ("ms", &ms.to_string())]).is_ok() {
+                    // Its lag changes on purpose: start its average afresh.
+                    history.remove(&ip);
                     held.push((ip, before));
                 }
             }
@@ -1152,6 +1207,19 @@ fn measure_lag(app: &AppHandle, ips: &[String], run: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follows_the_tv_in_small_steps() {
+        assert_eq!(step_toward(8000.0, 8030.0), None);
+        assert_eq!(step_toward(8000.0, 8200.0), Some(8040.0));
+        assert_eq!(step_toward(8000.0, 7800.0), Some(7960.0));
+        assert_eq!(step_toward(8000.0, 9000.0), Some(9000.0));
+        let mut h = LagHistory::default();
+        assert_eq!(h.add(8000.0), 8000.0);
+        assert_eq!(h.add(8200.0), 8100.0);
+        // A rejoin: start over.
+        assert_eq!(h.add(9500.0), 9500.0);
+    }
 
     #[test]
     fn the_tv_position_counts_from_where_it_joined() {
