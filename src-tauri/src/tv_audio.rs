@@ -198,6 +198,7 @@ fn run(app: &AppHandle, mut sock: TcpStream, stop: &AtomicBool) {
     let mut written: u64 = 0;
     let mut follow = Follower::default();
     let mut buf = Vec::new();
+    let mut last_lead: Option<u32> = None;
     while !stop.load(Ordering::Relaxed) {
         let due = ((now_ms() - t0).max(0.0) / 1000.0 * OUT_RATE as f64) as u64;
         if due <= written + OUT_RATE as u64 / 200 {
@@ -207,6 +208,11 @@ fn run(app: &AppHandle, mut sock: TcpStream, stop: &AtomicBool) {
         // Never more than 2 s at once (after a stall), so it keeps up.
         let n = (due - written).min(2 * OUT_RATE as u64) as usize;
         let lead = st.lead_ms.load(Ordering::Relaxed);
+        // A new delay (the automatic timing, or the slider) jumps the
+        // music within the stream; the TVs play on through it. Restarting
+        // them would make them rejoin, which moves their lag again.
+        let lead_moved = last_lead.is_some_and(|l| l != lead);
+        last_lead = Some(lead);
         let player = app.state::<crate::player::PlayerState>();
         let p = player.player();
         let now = p.vis_now(lead);
@@ -216,6 +222,7 @@ fn run(app: &AppHandle, mut sock: TcpStream, stop: &AtomicBool) {
         let (plan, cue) = follow.plan(now.gen, target, rate, now.running, Instant::now());
         match cue {
             TvCue::Pause => crate::tv::tell_tvs(app, &[("a", "pause")]),
+            TvCue::Restart if lead_moved => {}
             TvCue::Restart => crate::tv::tell_tvs(app, &[("a", "restart")]),
             TvCue::None => {}
         }

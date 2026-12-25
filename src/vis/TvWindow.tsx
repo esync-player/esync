@@ -147,17 +147,25 @@ async function webCodecsSink(): Promise<{ sink: Sink; stop: () => void } | null>
     }
     const due = Math.floor(((now - t0) * FPS) / 1000);
     if (n > due) return;
-    // Behind (a slow frame): repeat this picture so the stream keeps time.
+    // ffmpeg numbers the frames it gets at 60 a second, and the music is
+    // laid against that count. So every frame time must be filled: a lost
+    // one would put the picture (and the TV) 1/60 s later for good, and
+    // the TV would run dry and stall. Behind (a slow frame or a stall):
+    // repeat this picture, a burst at a time, until caught up.
+    if (due - n > FPS * 3) {
+      // Hopelessly behind (the encoder can't keep up): give up that time.
+      console.warn(`[tv] ${due - n} frames behind, skipping ahead`);
+      n = due;
+    }
     const src = comp(canvas, label, words);
-    for (let k = 0; n <= due && k < 4; k++, n++) {
-      if (enc.encodeQueueSize > 6) continue; // encoder swamped: drop
+    for (let k = 0; n <= due && k < 30; k++, n++) {
+      if (enc.encodeQueueSize > FPS) break; // swamped: catch up next time
       const f = new VideoFrame(src, { timestamp: Math.round((n * 1e6) / FPS) });
       // A new encoder must start on a key frame.
       enc.encode(f, { keyFrame: fresh || n % gop === 0 });
       fresh = false;
       f.close();
     }
-    if (n <= due) n = due + 1; // way behind: skip ahead
   };
   return {
     sink,
