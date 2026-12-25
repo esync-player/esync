@@ -5081,6 +5081,7 @@ dependencies = [
  "include_dir",
  "jni 0.21.1",
  "keyring",
+ "libc",
  "libloading 0.8.9",
  "objc2",
  "objc2-avf-audio",

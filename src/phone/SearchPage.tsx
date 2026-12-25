@@ -10,6 +10,7 @@ import { Cover } from "../components/Browse";
 import { albumKey, artistOf, Filter, fold, View } from "../pages/LibraryPage";
 import { DISPLAY, ink, kicker, pageTitle, scrim, sectionTitle } from "./look";
 import { useWide } from "./wide";
+import { canFillIpod } from "../platform";
 
 const RECENT_KEY = "esync.phone.searches";
 
@@ -22,7 +23,7 @@ function loadRecent(): string[] {
   }
 }
 
-export type LibrarySection = View | "playlists" | "dj" | "podcasts";
+export type LibrarySection = View | "playlists" | "dj" | "podcasts" | "ipod";
 
 const BROWSE: { label: string; sub: string; to: LibrarySection }[] = [
   { label: "Folders", sub: "Your drive, as it is on disk", to: "folders" },
@@ -33,6 +34,7 @@ const BROWSE: { label: string; sub: string; to: LibrarySection }[] = [
   { label: "DJ", sub: "Shows and stations", to: "dj" },
   { label: "Podcasts", sub: "NPR, BBC and more", to: "podcasts" },
   { label: "Songs", sub: "Everything, with Play all", to: "songs" },
+  ...(canFillIpod ? [{ label: "iPod", sub: "Copy music to it by USB", to: "ipod" as const }] : []),
 ];
 
 export default function SearchPage({ active, openLibrary }: {

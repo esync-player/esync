@@ -238,6 +238,39 @@ export interface Track {
   rating: number;
 }
 
+/** The iPod on an Android phone's USB port (phone_ipod.rs). */
+export type PhoneIpodPhase = "unplugged" | "checking" | "allow" | "unreadable" | "stuck" | "ready";
+
+export interface PhoneIpodDone {
+  report: {
+    copied: number;
+    already: number;
+    bytes: number;
+    failed: [string, string][];
+    playlists: number;
+    cancelled: boolean;
+    stopped: string | null;
+  };
+  auto_database: boolean;
+}
+
+export interface PhoneIpodProgress {
+  done: number;
+  total: number;
+  current: string;
+  bytes: number;
+}
+
+export interface PhoneIpodState {
+  phase: PhoneIpodPhase;
+  target: string | null;
+  free_bytes: number | null;
+  error: string;
+  running: boolean;
+  progress: PhoneIpodProgress | null;
+  last: PhoneIpodDone | null;
+}
+
 export interface DjPick {
   rel: string;
   /** Why the DJ picked it, e.g. "Deep cut · Your #3 artist · Played twice". */
@@ -808,6 +841,13 @@ export const api = {
   removeTheme: (pkg: string) => invoke<void>("remove_theme", { package: pkg }),
   appVersion: () => invoke<{ version: string; installed: boolean }>("app_version"),
   playerSleep: (minutes: number | null, endOfSong: boolean) => invoke<SleepView | null>("player_sleep", { minutes, endOfSong }),
+  phoneIpodState: () => invoke<PhoneIpodState>("phone_ipod_state"),
+  phoneIpodCopy: (rels: string[], playlists: { name: string; rels: string[] }[]) => invoke<void>("phone_ipod_copy", { rels, playlists }),
+  phoneIpodCancel: () => invoke<void>("phone_ipod_cancel"),
+  onPhoneIpodProgress: (cb: (p: PhoneIpodProgress) => void): Promise<UnlistenFn> =>
+    listen<PhoneIpodProgress>("phone-ipod-progress", (e) => cb(e.payload)),
+  onPhoneIpodDone: (cb: (d: PhoneIpodDone) => void): Promise<UnlistenFn> =>
+    listen<PhoneIpodDone>("phone-ipod-done", (e) => cb(e.payload)),
   driveStatus: () => invoke<DriveStatus>("drive_status"),
   driveSync: () => invoke<DriveStatus>("drive_sync"),
   driveFindFolders: (name: string) => invoke<DriveFolder[]>("drive_find_folders", { name }),

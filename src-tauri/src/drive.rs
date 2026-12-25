@@ -403,6 +403,31 @@ pub fn install_opener(app: &AppHandle) {
     }));
 }
 
+/// Have all of a song on the phone at `path` (its place in the mirror),
+/// downloading it if it isn't there. Gives up waiting when `cancelled`.
+pub(crate) fn fetch_whole(app: &AppHandle, rel: &str, path: &Path, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    if path.is_file() {
+        // Recently used songs stay in the cache longest.
+        if let Ok(f) = std::fs::File::options().write(true).open(path) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+        return Ok(());
+    }
+    let idx = index(app);
+    let e = idx.songs.get(rel).ok_or("it isn't in your cloud music folder any more")?;
+    let dl = start_download(remote::backend(app), path, e).map_err(|e| e.to_string())?;
+    let mut st = dl.state.lock().unwrap();
+    loop {
+        if let Some(r) = &st.1 {
+            return r.clone();
+        }
+        if cancelled() {
+            return Err("cancelled".into()); // the download finishes into the cache
+        }
+        st = dl.cv.wait_timeout(st, Duration::from_millis(500)).unwrap().0;
+    }
+}
+
 // ------------------------------------------------------------ downloads/pins
 
 fn pins_path(app: &AppHandle) -> CmdResult<PathBuf> {
@@ -430,7 +455,7 @@ pub fn local_rels(app: &AppHandle) -> HashSet<String> {
 
 /// Keep streamed songs within the cache size: the least recently played go first.
 /// Never evicts pinned songs, active downloads, or anything currently playing/queued.
-fn trim_cache(app: &AppHandle) {
+pub(crate) fn trim_cache(app: &AppHandle) {
     let (Ok(root), s) = (mirror_root(app), load(app)) else { return };
     let mut keep = pins(app);
     if let Some(st) = app.try_state::<PlayerState>() {

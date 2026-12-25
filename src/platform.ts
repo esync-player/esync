@@ -16,6 +16,10 @@ interface AndroidBridge {
   /** JSON: what works on this phone and why not (PhoneCheck.kt). */
   phoneCheck?(): string;
   phoneFix?(what: string): void;
+  /** Android's file picker, to let eSync open the iPod on the USB port. */
+  ipodPick?(): void;
+  /** Android's storage screen, to eject the iPod. */
+  ipodEject?(): void;
 }
 
 export interface PhoneCheckItem {
@@ -59,6 +63,9 @@ export function phoneCheck(): PhoneCheck | null {
 }
 
 export const android: AndroidBridge | undefined = (window as unknown as { eSyncAndroid?: AndroidBridge }).eSyncAndroid;
+
+/** This phone can copy music to an iPod on its USB port. */
+export const canFillIpod = !!android?.ipodPick;
 
 /** "windows", "macos", "linux", "android" or "ios", set by the app before the page loads. */
 export const os: string = (window as unknown as { eSyncPlatform?: string }).eSyncPlatform ?? "";

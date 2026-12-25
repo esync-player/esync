@@ -42,6 +42,7 @@ rand = "0.8"
 # The phone's lock-screen and Bluetooth controls call into the player.
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

@@ -28,9 +28,28 @@ object EsyncNative {
   @JvmStatic private external fun nativeRateSong(rel: String, stars: Long)
   @JvmStatic private external fun nativeQueue(): String
   @JvmStatic private external fun nativeOpenWindow()
+  @JvmStatic private external fun nativeIpodCancel()
 
   /** Called from Rust (android.rs): the DJ's line, spoken into a WAV. "" when it worked. */
   @JvmStatic fun speakToFile(text: String, path: String): String = Speech.toFile(text, path)
+
+  // Called from Rust (phone_ipod.rs) for the iPod on the USB port. Each
+  // answers "=" and its result when it worked, else what went wrong.
+  private fun answer(f: () -> String): String = try { "=" + f() } catch (e: Throwable) { e.message?.takeIf { it.isNotEmpty() && !it.startsWith("=") } ?: e.toString() }
+
+  @JvmStatic fun ipodState(): String = answer { Ipod.state().toString() }
+  @JvmStatic fun ipodList(rel: String): String = answer { Ipod.list(rel) }
+  @JvmStatic fun ipodMake(parent: String, name: String, dir: Boolean): String = answer { Ipod.make(parent, name, dir); "" }
+  @JvmStatic fun ipodRename(rel: String, name: String): String = answer { Ipod.rename(rel, name); "" }
+  @JvmStatic fun ipodDelete(rel: String): String = answer { Ipod.delete(rel); "" }
+  @JvmStatic fun ipodOpen(rel: String, write: Boolean): String = answer { Ipod.open(rel, write).toString() }
+  /** Copying began ("start"), moved on ("song"), or ended ("stop"). */
+  @JvmStatic fun ipodCopying(what: String, song: String, done: Int, total: Int): String = answer { Ipod.copying(what, song, done, total); "" }
+
+  /** Stop copying to the iPod after the song in hand. */
+  fun ipodCancel() {
+    if (loaded) try { nativeIpodCancel() } catch (e: Throwable) { }
+  }
 
   /** The player is running (the app has started at least once in this process). */
   fun ready(): Boolean = status().has("state")

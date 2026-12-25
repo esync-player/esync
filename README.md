@@ -31,6 +31,7 @@ Get the newest installer from [Releases](https://github.com/esync-player/esync/r
 - **Ask the DJ:** type a mood, moment, artist, genre or era in plain words ("calm rainy night", "start mellow and build up, 45 minutes") and get a show made for it, each set taking a different side of the scene ("Snow coming down", "By the fire"). Songs are matched by style as well as by how they sound, and on a computer with the DJ's AI set up, it checks each song against its set. Songs crossfade, and the DJ talks over the ends; albums played in order stay gapless.
 - **DJ voice:** a small language model (Llama 3.1 8B through llama.cpp) writes each intro from the set's facts, and a local voice reads it: 15 Kokoro voices, or the Maya1 studio voice. Intros never invent facts; if the AI isn't available the DJ uses written lines.
 - **iPod sync (Rockbox):** fast delta sync that detects renames and moves, two-way playlist sync, star ratings and play counts both ways, album art, optional conversion for the iPod copy, DJ shows with spoken intros on the iPod, built-in Rockbox themes, and firmware install with backup and restore for the iPod Classic.
+- **iPod from an Android phone:** plug a Rockbox iPod into the phone and pick playlists, albums, artists or songs under Library > iPod. It only adds music; the computer's sync stays in charge.
 - **Winamp, optional:** import ratings, play counts and playlists from Winamp on Windows.
 
 ## Your data

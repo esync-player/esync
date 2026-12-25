@@ -73,6 +73,42 @@ pub fn speak_to_file(text: &str, out: &Path) -> Result<(), String> {
     }
 }
 
+/// Call one of `EsyncNative`'s functions that answer "=result", or a
+/// sentence saying what went wrong. Never call it on the main thread.
+pub fn kotlin<F>(name: &str, sig: &str, args: F) -> Result<String, String>
+where
+    F: for<'l> FnOnce(&mut JNIEnv<'l>) -> jni::errors::Result<Vec<jni::objects::JValueOwned<'l>>>,
+{
+    let vm = JVM.get().ok_or("eSync is still starting.")?;
+    let class = NATIVE_CLASS.get().ok_or("eSync is still starting.")?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let class: &JClass = class.as_obj().into();
+    let answer = env.with_local_frame(16, |env| -> jni::errors::Result<String> {
+        let args = args(env)?;
+        let args: Vec<_> = args.iter().map(|a| a.borrow()).collect();
+        let r = env.call_static_method(class, name, sig, &args)?.l()?;
+        let r = JString::from(r);
+        let s = env.get_string(&r)?.into();
+        Ok(s)
+    });
+    match answer {
+        Ok(s) => match s.strip_prefix('=') {
+            Some(r) => Ok(r.to_string()),
+            None => Err(s),
+        },
+        Err(e) => {
+            let _ = env.exception_clear();
+            Err(e.to_string())
+        }
+    }
+}
+
+/// Android's time limit for background copying ran out.
+#[no_mangle]
+pub extern "system" fn Java_dev_rbsync_app_EsyncNative_nativeIpodCancel<'l>(_: JNIEnv<'l>, _: JClass<'l>) {
+    crate::phone_ipod::cancel();
+}
+
 pub fn init(app: &AppHandle) {
     let _ = APP.set(app.clone());
     // The car and the lock screen need the library too, and the page that

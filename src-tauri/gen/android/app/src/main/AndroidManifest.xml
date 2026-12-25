@@ -8,6 +8,8 @@
     <!-- Keep playing with the screen off. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Keep copying to an iPod with the screen off. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- "Allow" under Settings > This phone: asks to leave eSync out of the battery saver
@@ -15,6 +17,7 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- AndroidTV support -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
     <!-- The text-to-speech engine, for the DJ's spoken intros on the phone. -->
@@ -80,6 +83,12 @@
             <action android:name="android.media.browse.MediaBrowserService" />
           </intent-filter>
         </service>
+
+        <!-- Copying music to an iPod on the USB port. -->
+        <service
+          android:name=".IpodService"
+          android:exported="false"
+          android:foregroundServiceType="dataSync" />
 
         <!-- Android Auto: eSync is a media app. -->
         <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />

@@ -50,6 +50,7 @@ mod lyrics;
 mod manage;
 mod media;
 mod player;
+mod phone_ipod;
 mod playlists;
 mod podcasts;
 mod smart;
@@ -1361,6 +1362,9 @@ pub fn run() {
             voice::dj_write_intros,
             voice::dj_play_show,
             pc_shows::dj_pc_show,
+            phone_ipod::phone_ipod_state,
+            phone_ipod::phone_ipod_copy,
+            phone_ipod::phone_ipod_cancel,
             voice::voice_sample,
             voice::voice_builtin_names,
             voice::voice_try_name,

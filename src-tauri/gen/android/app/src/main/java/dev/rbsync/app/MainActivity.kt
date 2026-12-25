@@ -34,6 +34,7 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     Thread({ EsyncNative.openWindow() }, "esync-window").start()
     Speech.init(this) // the DJ's voice warms up in the background
+    Ipod.init(this)
     // Keep the app clear of the status bar, the navigation bar and the keyboard.
     val content = findViewById<View>(android.R.id.content)
     content.setBackgroundColor(Color.parseColor("#0A0A0C")) // eSync obsidian
@@ -121,6 +122,10 @@ class MainActivity : TauriActivity() {
 
   private val driveScreens = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
     DriveAuth.finish(this, r.data)
+  }
+
+  private val ipodPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+    if (r.resultCode == RESULT_OK) Thread { Ipod.picked(applicationContext, r.data?.data) }.start()
   }
 
   private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -236,6 +241,16 @@ class MainActivity : TauriActivity() {
     /** Open the screen that fixes one of phoneCheck's items. */
     @JavascriptInterface
     fun phoneFix(what: String) = runOnUiThread { PhoneCheck.fix(this@MainActivity, what) }
+
+    /** Android's file picker, for the person to let eSync open the iPod. */
+    @JavascriptInterface
+    fun ipodPick() = runOnUiThread {
+      try { ipodPicker.launch(Ipod.pickIntent(this@MainActivity)) } catch (e: Exception) { android.util.Log.w("eSync", "ipod picker: $e") }
+    }
+
+    /** Android's storage screen, to eject the iPod. */
+    @JavascriptInterface
+    fun ipodEject() = runOnUiThread { Ipod.openStorageSettings(this@MainActivity) }
 
     @JavascriptInterface
     fun openUrl(url: String) {

@@ -30,6 +30,7 @@ pub mod nde;
 pub mod organize;
 pub mod pathmap;
 pub mod pc_playlists;
+pub mod phone_ipod;
 pub mod plan;
 pub mod podcast;
 pub mod rip;

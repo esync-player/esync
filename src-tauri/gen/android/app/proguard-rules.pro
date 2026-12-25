@@ -30,9 +30,10 @@
     native <methods>;
 }
 
-# Rust calls these back by name (the DJ's voice on the phone).
+# Rust calls these back by name (the DJ's voice, the iPod on the USB port).
 -keep class dev.rbsync.app.EsyncNative {
     public static java.lang.String speakToFile(java.lang.String, java.lang.String);
+    public static java.lang.String ipod*(...);
 }
 
 # Made by class, not by name in the manifest (see Engine.kt).

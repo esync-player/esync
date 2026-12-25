@@ -28,10 +28,11 @@ import type { Notify, ThemePref } from "../App";
 import { UpdateBanner } from "../components/Updates";
 import MiniPlayer from "./MiniPlayer";
 import HomePage from "./HomePage";
+import IpodPage from "./IpodPage";
 import SearchPage, { LibrarySection } from "./SearchPage";
 import { useDjMode } from "./dj";
 import { MONO } from "./look";
-import { TABLET_QUERY } from "../platform";
+import { canFillIpod, TABLET_QUERY } from "../platform";
 import Rail, { RAIL_W, RailItem } from "../shell/Rail";
 import PlayerBar from "../shell/PlayerBar";
 import DjBanner from "../shell/DjBanner";
@@ -59,6 +60,7 @@ const SECTIONS: { id: LibrarySection; label: string }[] = [
   { id: "dj", label: "DJ" },
   { id: "podcasts", label: "Podcasts" },
   { id: "genres", label: "Genres" },
+  ...(canFillIpod ? [{ id: "ipod" as const, label: "iPod" }] : []),
 ];
 
 export default function PhoneApp({ settings, onSettings, notify, themePref, onThemeChange }: {
@@ -146,6 +148,12 @@ export default function PhoneApp({ settings, onSettings, notify, themePref, onTh
           </Box>
         )}
         {view === "library" && section === "dj" && <Box sx={{ pt: 0.5 }}><DjPage notify={notify} /></Box>}
+        {/* Stays, so what's ticked is still ticked after a look elsewhere. */}
+        {seen.has("ipod") && (
+          <Box sx={{ display: view === "library" && section === "ipod" ? "block" : "none", pt: 0.5 }}>
+            <IpodPage active={view === "library" && section === "ipod"} notify={notify} />
+          </Box>
+        )}
         {view === "library" && section === "podcasts" && <Box sx={{ pt: 0.5 }}><PodcastsPage notify={notify} /></Box>}
       </Box>
     </Box>
