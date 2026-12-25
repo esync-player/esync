@@ -40,6 +40,10 @@ struct TvEntry {
     on: bool,
     /// Version of our app last installed on it (see [`CHANNEL_VERSION`]).
     channel: u32,
+    /// Fine adjustment for this TV, in ms, added to its measured lag
+    /// (positive = its sound reaches the room later than measured).
+    /// Measured once with a microphone that hears the TV and the PC.
+    trim_ms: i32,
 }
 
 /// Bumped when the TV app changes in a way the PC relies on: "Send to TV"
@@ -132,7 +136,7 @@ fn load(app: &AppHandle) -> TvSettings {
     // One TV from an older version: it becomes the first in the list.
     if !s.ip.is_empty() {
         if !s.tvs.iter().any(|t| t.ip == s.ip) {
-            s.tvs.insert(0, TvEntry { ip: std::mem::take(&mut s.ip), name: std::mem::take(&mut s.name), on: true, channel: 1 });
+            s.tvs.insert(0, TvEntry { ip: std::mem::take(&mut s.ip), name: std::mem::take(&mut s.name), on: true, channel: 1, ..Default::default() });
         }
         s.ip.clear();
         s.name.clear();
@@ -690,7 +694,7 @@ pub fn tv_set_settings(
             s.tvs.retain(|t| &t.ip != ip);
         } else {
             if !s.tvs.iter().any(|t| &t.ip == ip) {
-                s.tvs.push(TvEntry { ip: ip.clone(), name: String::new(), on: true, channel: 0 });
+                s.tvs.push(TvEntry { ip: ip.clone(), name: String::new(), on: true, channel: 0, ..Default::default() });
             }
             let t = s.tvs.iter_mut().find(|t| &t.ip == ip).expect("just added");
             if let Some(v) = name {
@@ -1081,9 +1085,11 @@ fn measure_lag(app: &AppHandle, ips: &[String], run: u64) {
     while current() {
         let n = if applied.is_none() { 24 } else { 12 };
         // Each TV at the same time.
+        let trims = load(app).tvs;
+        let trim = |ip: &str| trims.iter().find(|t| t.ip == ip).map_or(0.0, |t| t.trim_ms as f64);
         let lags: Vec<(String, f64)> = std::thread::scope(|sc| {
             let hs: Vec<_> = ips.iter().map(|ip| (ip.clone(), sc.spawn(|| sample_lag(&st, ip, n)))).collect();
-            hs.into_iter().filter_map(|(ip, h)| h.join().ok().flatten().map(|l| (ip, l))).collect()
+            hs.into_iter().filter_map(|(ip, h)| h.join().ok().flatten().map(|l| { let t = trim(&ip); (ip, l + t) })).collect()
         });
         if !lags.is_empty() {
             for (ip, lag) in &lags {
