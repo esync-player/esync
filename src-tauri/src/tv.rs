@@ -408,6 +408,30 @@ fn h264_encoder(ffmpeg: &std::path::Path) -> &'static str {
     pick_h264(&list.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default())
 }
 
+/// This ffmpeg's major version (0 if it can't be told).
+fn ffmpeg_major(ffmpeg: &std::path::Path) -> u32 {
+    let out = hidden(Command::new(ffmpeg).args(["-hide_banner", "-version"])).output();
+    parse_major(&out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default())
+}
+
+fn parse_major(version: &str) -> u32 {
+    // "ffmpeg version 9.1-full_build-www.gyan.dev ..." / "ffmpeg version n7.0.2 ..."
+    let v = version.split_whitespace().nth(2).unwrap_or("");
+    let digits: String = v.trim_start_matches('n').chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().unwrap_or(0)
+}
+
+/// ffmpeg notes that are not errors (kept out of error messages).
+fn harmless(line: &str) -> bool {
+    line.contains("Guessed Channel Layout")
+}
+
+/// The last `n` real ffmpeg messages, for an error.
+fn log_tail(log: &[String], n: usize) -> String {
+    let real: Vec<&str> = log.iter().map(String::as_str).filter(|l| !harmless(l)).collect();
+    real[real.len().saturating_sub(n)..].join(" / ")
+}
+
 fn pick_h264(encoders: &str) -> &'static str {
     // Fedora's own ffmpeg comes without x264; it has Cisco's encoder.
     ["h264_nvenc", "libx264", "libopenh264"].into_iter().find(|e| encoders.split_whitespace().any(|w| w == *e)).unwrap_or("libx264")
@@ -456,11 +480,17 @@ fn start_encoder(app: &AppHandle, input: &str, fps: u32, seg_ms: u32, list_size:
                     "h264",
                     "-framerate",
                     &fps_s,
-                    "-i",
-                    "pipe:0",
                 ]
                 .map(String::from),
             );
+            // Raw H.264 carries no timestamps. ffmpeg 7 and later schedule
+            // inputs by timestamp, so without them on the way in it stops
+            // reading the music after a second and the stream stalls.
+            // Number the frames as they arrive (input filters need 7+).
+            if ffmpeg_major(&ffmpeg) >= 7 {
+                args.extend(["-bsf:v".to_string(), format!("setts=ts=N/({fps}*TB)")]);
+            }
+            args.extend(["-i", "pipe:0"].map(String::from));
             args.extend(audio_in.iter().cloned());
             args.extend(audio_out.iter().cloned());
             args.extend(
@@ -589,17 +619,7 @@ fn start_encoder(app: &AppHandle, input: &str, fps: u32, seg_ms: u32, list_size:
         while let Ok(buf) = rx.recv() {
             if stdin.write_all(&buf).is_err() {
                 let st = app2.state::<TvState>();
-                let tail = st
-                    .log
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .rev()
-                    .take(3)
-                    .rev()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(" / ");
+                let tail = log_tail(&st.log.lock().unwrap(), 3);
                 set_status(&app2, |s| {
                     s.error = Some(format!("The video encoder stopped. {tail}"))
                 });
@@ -898,7 +918,7 @@ pub fn tv_stream_start(app: AppHandle, input: String, fps: u32) -> CmdResult<Str
         }
         let fresh = std::fs::metadata(hls_dir().join("live.m3u8")).and_then(|m| m.modified()).is_ok_and(|t| t >= started);
         if !fresh {
-            let tail = st.log.lock().unwrap().iter().rev().take(2).rev().cloned().collect::<Vec<_>>().join(" / ");
+            let tail = log_tail(&st.log.lock().unwrap(), 2);
             eprintln!("[tv] no stream after 8 s");
             set_status(&app2, |s| s.error = Some(format!("The TV stream didn't start. {tail}")));
         } else {
@@ -1113,6 +1133,16 @@ fn measure_lag(app: &AppHandle, ips: &[String], run: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_ffmpeg_version() {
+        assert_eq!(parse_major("ffmpeg version 9.1-full_build-www.gyan.dev Copyright"), 9);
+        assert_eq!(parse_major("ffmpeg version n7.0.2 Copyright"), 7);
+        assert_eq!(parse_major("ffmpeg version 6.1.1-3ubuntu5 Copyright"), 6);
+        assert_eq!(parse_major("garbage"), 0);
+        let log = vec!["a".to_string(), "x Guessed Channel Layout: stereo".to_string(), "b".to_string()];
+        assert_eq!(log_tail(&log, 2), "a / b");
+    }
 
     #[test]
     fn picks_an_encoder_this_ffmpeg_has() {
