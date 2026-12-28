@@ -24,11 +24,14 @@ import WhatsNew from "../components/WhatsNew";
 import { UpdateBanner } from "../components/Updates";
 import DjBanner from "../shell/DjBanner";
 import SectionChips from "../shell/SectionChips";
+import type { Skin } from "../skins/skin";
 import { useVisPrefs } from "../vis/prefs";
 import EMenu from "./EMenu";
 import SidePanel from "./SidePanel";
 import PlayerPanel from "./PlayerPanel";
-import Splitter, { SPLIT } from "./Splitter";
+import LiveFrame from "./LiveFrame";
+import { SURFACES } from "../skins/surfaces";
+import Splitter, { SPLIT as GAP } from "./Splitter";
 import TitleStrip, { STRIP_H, StripButton } from "./TitleStrip";
 import { miniSize } from "./mini";
 import { PLAYER_H, QUEUE_W, useLayout } from "./layout";
@@ -54,7 +57,7 @@ const SECTIONS: { id: Section; label: string }[] = [
 ];
 
 /** Space around the sections, and the least each one can shrink to. */
-const PAD = 10;
+const EDGE = 10;
 const MIN = { queue: 220, player: 104, library: 400, upper: 180 };
 /** Room for the eSync button in the section under it. */
 const BADGE_ROOM = 82;
@@ -91,16 +94,23 @@ function Main({ settings, updateSettings, notify }: ShellApi) {
     Promise.resolve(go).catch((e) => notify(String(e), "error"));
   };
 
+  // Living panels need air around them, and their contents kept off their edges.
+  const alive = SURFACES[skin.tex].live;
+  // (A small window has less of it to give.)
+  const SPLIT = alive ? Math.max(16, Math.min(alive.room, Math.round(Math.min(size.w, size.h) * 0.047))) : GAP;
+  const PAD = alive ? Math.round(alive.room * 0.7) : EDGE;
+  const inset = alive ? Math.min(alive.inset, Math.round(SPLIT * 0.55)) : 0;
+  const top = STRIP_H + (alive ? SPLIT : 0);
   const inner = size.w - PAD * 2;
   const queueW = Math.max(MIN.queue, Math.min(layout.queueW, inner - SPLIT - MIN.library));
-  const maxPlayer = Math.max(MIN.player, size.h - STRIP_H - PAD - SPLIT - MIN.upper);
-  const playerH = rolled ? size.h - STRIP_H - PAD : Math.max(MIN.player, Math.min(layout.playerH, maxPlayer));
+  const maxPlayer = Math.max(MIN.player, size.h - top - PAD - SPLIT - MIN.upper);
+  const playerH = rolled ? size.h - top - PAD : Math.max(MIN.player, Math.min(layout.playerH, maxPlayer));
   // Only the strip and the player are left when it's rolled up.
   const roll = async () => {
     const next = !rolled;
     setRolled(next);
     try {
-      await rollWin(next ? STRIP_H + playerH + PAD : null);
+      await rollWin(next ? top + playerH + PAD : null);
     } catch (e) {
       setRolled(!next);
       notify(String(e), "error");
@@ -120,9 +130,10 @@ function Main({ settings, updateSettings, notify }: ShellApi) {
   return (
     <SongMenuProvider goTo={go} notify={notify}>
       <Backdrop hidden={hidden} bright={layout.bright} own={skin.vis} />
+      {alive && <Alive skin={skin} room={SPLIT} hidden={hidden} />}
       <Box sx={{ position: "relative", zIndex: 1, height: "100%", display: "flex", flexDirection: "column", overflow: "hidden", userSelect: "none", border: "1px solid var(--line2)" }}>
-        <TitleStrip onDoubleClick={fillWin} title={<Box component="span" sx={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 16, letterSpacing: "-.02em" }}>eSync</Box>}
-          sx={{ pl: "94px", background: "linear-gradient(color-mix(in srgb, var(--bg) 88%, transparent), color-mix(in srgb, var(--bg) 60%, transparent))" }}>
+        <TitleStrip live={!!alive} onDoubleClick={fillWin} title={<Box component="span" sx={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 16, letterSpacing: "-.02em" }}>eSync</Box>}
+          sx={{ pl: "94px", ...(alive ? { mb: `${SPLIT}px` } : { background: "linear-gradient(color-mix(in srgb, var(--bg) 88%, transparent), color-mix(in srgb, var(--bg) 60%, transparent))" }) }}>
           <StripButton icon={rolled ? "unroll" : "roll"} label={rolled ? "Unroll" : "Roll up to the player"} onClick={roll} />
           <StripButton icon="min" label="Minimize" onClick={minimizeWin} />
           <StripButton icon="fill" label="Fill the screen" onClick={() => { if (rolled) setRolled(false); (rolled ? rollWin(null) : Promise.resolve()).then(fillWin); }} />
@@ -136,21 +147,21 @@ function Main({ settings, updateSettings, notify }: ShellApi) {
         <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", p: `0 ${PAD}px ${PAD}px` }}>
           {/* Rolled up, the library stays loaded (the rest reads songs from it). */}
           <Box sx={{ order: 2, flex: 1, minHeight: 0, display: rolled ? "none" : "flex" }}>
-            <Panel order={2} grow>
-              <Library goTo={goTo} settings={settings} updateSettings={updateSettings} notify={notify} width={inner - SPLIT - queueW} indent={corner === "library" ? BADGE_ROOM - PAD : 0} />
+            <Panel inset={inset} order={2} grow>
+              <Library goTo={goTo} settings={settings} updateSettings={updateSettings} notify={notify} width={inner - SPLIT - queueW - inset * 2} indent={corner === "library" ? BADGE_ROOM - PAD : 0} />
             </Panel>
-            <Splitter across order={queueLeft ? 1 : 3} label="Resize the queue" value={queueW} sign={queueLeft ? 1 : -1} min={MIN.queue} max={Math.max(MIN.queue, inner - SPLIT - MIN.library)}
+            <Splitter across size={SPLIT} order={queueLeft ? 1 : 3} label="Resize the queue" value={queueW} sign={queueLeft ? 1 : -1} min={MIN.queue} max={Math.max(MIN.queue, inner - SPLIT - MIN.library)}
               onChange={(v) => setLayout({ queueW: v })} onReset={() => setLayout({ queueW: QUEUE_W })} />
-            <Panel order={queueLeft ? 0 : 4} width={queueW}>
+            <Panel inset={inset} order={queueLeft ? 0 : 4} width={queueW}>
               <SidePanel notify={notify} indent={corner === "queue" ? `${BADGE_ROOM}px` : 1.75} />
             </Panel>
           </Box>
           {!rolled && (
-            <Splitter across={false} order={playerTop ? 1 : 3} label="Resize the player" value={playerH} sign={playerTop ? 1 : -1} min={MIN.player} max={maxPlayer}
+            <Splitter across={false} size={SPLIT} order={playerTop ? 1 : 3} label="Resize the player" value={playerH} sign={playerTop ? 1 : -1} min={MIN.player} max={maxPlayer}
               onChange={(v) => setLayout({ playerH: v })} onReset={() => setLayout({ playerH: PLAYER_H })} />
           )}
-          <Panel order={playerTop ? 0 : 4} height={playerH}>
-            <PlayerPanel height={playerH} width={inner} indent={corner === "player" ? BADGE_ROOM : 12} onSound={() => setSoundOpen(true)} />
+          <Panel inset={inset} order={playerTop ? 0 : 4} height={playerH}>
+            <PlayerPanel height={playerH - inset * 2} width={inner - inset * 2} indent={corner === "player" ? BADGE_ROOM : 12} onSound={() => setSoundOpen(true)} />
           </Panel>
         </Box>
       </Box>
@@ -265,15 +276,20 @@ function Library({ goTo, settings, updateSettings, notify, width, indent }: {
   );
 }
 
-/** One see-through section over the visualizer. */
-function Panel({ order, grow, width, height, children }: { order: number; grow?: boolean; width?: number; height?: number; children: ReactNode }) {
+/** One see-through section over the visualizer. `inset`: its look is drawn by LiveFrame, and what's in it stays this far from the edge. */
+function Panel({ inset, order, grow, width, height, children }: { inset: number; order: number; grow?: boolean; width?: number; height?: number; children: ReactNode }) {
   return (
-    <Box component="section" sx={{ order, minWidth: 0, minHeight: 0, overflow: "hidden", bgcolor: "var(--pan)", backgroundImage: "var(--tex)", borderStyle: "solid", borderWidth: "var(--edge)", borderColor: "var(--edgec)", borderRadius: "var(--r)",
-      outline: "var(--stitch)", outlineOffset: "-6px", boxShadow: "var(--shadow)",
+    <Box component="section" data-live={inset ? "" : undefined} sx={{ order, minWidth: 0, minHeight: 0, overflow: "hidden", borderRadius: "var(--r)",
+      ...(inset ? { p: `${inset}px` } : { bgcolor: "var(--pan)", backgroundImage: "var(--tex)", borderStyle: "solid", borderWidth: "var(--edge)", borderColor: "var(--edgec)",
+        outline: "var(--stitch)", outlineOffset: "-6px", boxShadow: "var(--shadow)" }),
       ...(grow ? { flex: 1 } : { flexShrink: 0, width, height }) }}>
       {children}
     </Box>
   );
+}
+
+function Alive({ skin, room, hidden }: { skin: Skin; room: number; hidden: boolean }) {
+  return <LiveFrame skin={skin} room={room} playing={usePlayer().status?.state === "playing"} hidden={hidden} />;
 }
 
 function Backdrop({ hidden, bright, own }: { hidden: boolean; bright: number; own?: string }) {

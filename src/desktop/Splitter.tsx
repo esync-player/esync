@@ -5,7 +5,7 @@ import { Box, ButtonBase } from "@mui/material";
 
 export const SPLIT = 12;
 
-export default function Splitter({ across, value, sign, min, max, onChange, onReset, label, order }: {
+export default function Splitter({ across, value, sign, min, max, onChange, onReset, label, order, size = SPLIT }: {
   /** Splits left from right (else top from bottom). */
   across: boolean;
   value: number;
@@ -17,6 +17,8 @@ export default function Splitter({ across, value, sign, min, max, onChange, onRe
   onReset: () => void;
   label: string;
   order: number;
+  /** How wide the bar is. */
+  size?: number;
 }) {
   const from = useRef<{ at: number; value: number } | null>(null);
   const set = (v: number) => onChange(Math.round(Math.max(min, Math.min(max, v))));
@@ -39,7 +41,7 @@ export default function Splitter({ across, value, sign, min, max, onChange, onRe
         e.preventDefault();
         set(value + d * sign);
       }}
-      sx={{ order, flexShrink: 0, touchAction: "none", cursor: across ? "col-resize" : "row-resize", ...(across ? { width: SPLIT, alignSelf: "stretch" } : { height: SPLIT, width: "100%" }),
+      sx={{ order, flexShrink: 0, touchAction: "none", cursor: across ? "col-resize" : "row-resize", ...(across ? { width: size, alignSelf: "stretch" } : { height: size, width: "100%" }),
         "&:hover > div, &:active > div, &.Mui-focusVisible > div": { bgcolor: "var(--acc)" } }}>
       <Box sx={{ borderRadius: 9, bgcolor: "var(--line2)", transition: "background-color .15s", ...(across ? { width: 3, height: 44 } : { width: 44, height: 3 }) }} />
     </ButtonBase>

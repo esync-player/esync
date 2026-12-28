@@ -3,6 +3,7 @@
 // the engine in engine.ts and the audio analysis in dsp.ts.
 import { Engine, OriginalViz, TIERS } from "./engine";
 import { AudioFrame, LiveDsp } from "./dsp";
+import { hear } from "../pulse";
 import { Board } from "../keys/board";
 import { KeyShow, KEY_SHOWS } from "../keys/shows";
 
@@ -208,6 +209,7 @@ export class OriginalRenderer {
     const dt = fixedDt ?? (this.last ? Math.min((now - this.last) / 1000, 0.1) : 1 / 60);
     this.last = now;
     const a = this.dsp.feed(l, r, dt);
+    hear(a);
     if (!this.engine || !this.viz) return;
     const rate = this.viz.fixedRate;
     if (!rate) {

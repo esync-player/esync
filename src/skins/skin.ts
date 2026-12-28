@@ -61,6 +61,11 @@ export const STARTERS: Skin[] = [
   { ...base, id: "scroll", name: "Calligraphy Scroll", bg: "#ddd2b8", acc: "#b3261e", a: 74, player: "top", queue: "left", tex: "rice", mini: "disc", vis: "eSync · Calligraphy Scroll" },
   { ...base, id: "notebook", name: "The S", bg: "#dfe6f2", acc: "#2451c4", a: 76, r: 4, font: "bricolage", tex: "notebook", mini: "pill", vis: "eSync · The S" },
   { ...base, id: "retro", name: "Not Responding", bg: "#b9bbc4", acc: "#14148f", a: 76, font: "plain", queue: "left", tex: "retro", mini: "pill", vis: "eSync · Not Responding" },
+  { ...base, id: "hackles", name: "Hackles", bg: "#160a1e", acc: "#ff7a5c", a: 84, r: 14, font: "bricolage", tex: "hair", mini: "disc" },
+  { ...base, id: "nofloor", name: "No Floor", bg: "#0b1470", acc: "#ff5a1f", a: 86, queue: "left", tex: "towers", mini: "pill" },
+  { ...base, id: "standing", name: "Standing Wave", bg: "#e9e7df", acc: "#e8330c", a: 90, r: 10, player: "top", tex: "waves", mini: "disc" },
+  { ...base, id: "quicksilver", name: "Quicksilver", bg: "#0d1014", acc: "#c6ff3d", a: 80, r: 16, font: "plain", player: "top", queue: "left", tex: "mercury", mini: "disc" },
+  { ...base, id: "comingapart", name: "Coming Apart", bg: "#ffc400", acc: "#c4126b", a: 90, r: 12, font: "bricolage", tex: "powder", mini: "pill" },
 ];
 
 // ------------------------------------------------------------------ colours

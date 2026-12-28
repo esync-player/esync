@@ -34,11 +34,11 @@ export function StripButton({ icon, label, onClick }: { icon: keyof typeof ICONS
   );
 }
 
-export default function TitleStrip({ title, onDoubleClick, children, sx }: { title: ReactNode; onDoubleClick?: () => void; children: ReactNode; sx?: object }) {
+export default function TitleStrip({ title, onDoubleClick, children, live, sx }: { title: ReactNode; /** LiveFrame draws it. */ live?: boolean; onDoubleClick?: () => void; children: ReactNode; sx?: object }) {
   const drag = useWinDrag();
   return (
-    <Box component="header" {...drag} onDoubleClick={(e: React.MouseEvent) => { if (!(e.target as HTMLElement).closest("button, [data-nodrag]")) onDoubleClick?.(); }}
-      sx={{ height: STRIP_H, flexShrink: 0, display: "flex", alignItems: "center", userSelect: "none", touchAction: "none", cursor: "default", ...sx }}>
+    <Box component="header" data-live={live ? "" : undefined} {...drag} onDoubleClick={(e: React.MouseEvent) => { if (!(e.target as HTMLElement).closest("button, [data-nodrag]")) onDoubleClick?.(); }}
+      sx={{ position: "relative", height: STRIP_H, flexShrink: 0, display: "flex", alignItems: "center", userSelect: "none", touchAction: "none", cursor: "default", ...sx }}>
       <Box sx={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{title}</Box>
       {children}
     </Box>

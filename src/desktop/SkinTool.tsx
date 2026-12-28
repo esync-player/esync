@@ -11,6 +11,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { Notify, useSkin, useThemePref } from "../Shell";
 import { DISPLAY, sectionTitle, SMALL_R } from "../phone/look";
 import { FONTS, fromFile, look, mix, newId, saveSkins, Skin, SKIN_EXT, SkinFont, STARTERS, toFile, useSkins } from "../skins/skin";
+import { pictureOf } from "../skins/living";
 import { Surface, SURFACES } from "../skins/surfaces";
 import { isOriginal, ORIGINALS } from "../vis/originals";
 import { shortName, stillOf } from "../vis/stills";
@@ -154,6 +155,8 @@ function SkinCard({ skin: s, on, onUse, onRemove }: { skin: Skin; on: boolean; o
   const m = SURFACES[s.tex];
   // Like the real thing: the visualizer at the back, the panels over it.
   const behind = s.vis && stillOf(s.vis);
+  // Living panels: a picture of them drawn for this card.
+  const alive = m.live ? pictureOf(s) : null;
   const piece = {
     bgcolor: behind ? alpha(l.solid, Math.max(0.5, s.a / 100)) : panel, backgroundImage: m.tex, borderRadius: `${r2}px`,
     ...(m.edge ? { border: `${Math.min(2, m.edge[0])}px solid`, borderColor: m.edge[1] } : {}),
@@ -162,19 +165,19 @@ function SkinCard({ skin: s, on, onUse, onRemove }: { skin: Skin; on: boolean; o
   return (
     <Box sx={{ position: "relative", minWidth: 0, "&:hover .rm": { opacity: 1 } }}>
       <ButtonBase onClick={onUse} aria-pressed={on} sx={{ display: "block", width: "100%", textAlign: "left" }}>
-        <Box sx={{ display: "flex", flexDirection: "column", gap: "4px", aspectRatio: "16 / 10", p: "6px", bgcolor: s.bg, backgroundImage: behind ? `linear-gradient(${alpha(s.bg, 0.3)}, ${alpha(s.bg, 0.3)}), url("${behind}")` : undefined, backgroundSize: "cover", borderRadius: `${r}px`, outline: `3px solid ${on ? "var(--acc)" : "var(--line)"}`, outlineOffset: 1 }}>
+        <Box sx={{ display: "flex", flexDirection: "column", gap: "4px", aspectRatio: "16 / 10", p: "6px", bgcolor: s.bg, backgroundImage: alive ? `url("${alive}")${behind ? `, url("${behind}")` : ""}` : behind ? `linear-gradient(${alpha(s.bg, 0.3)}, ${alpha(s.bg, 0.3)}), url("${behind}")` : undefined, backgroundSize: "cover", borderRadius: `${r}px`, outline: `3px solid ${on ? "var(--acc)" : "var(--line)"}`, outlineOffset: 1 }}>
           <Box sx={{ display: "flex", alignItems: "center", gap: "5px", height: "14%" }}>
             <Box sx={{ height: "100%", aspectRatio: "1", borderRadius: "50%", bgcolor: s.acc }} />
-            <Box sx={{ fontFamily: FONTS[s.font].css, fontWeight: 700, fontSize: 11, color: l.text, ...(behind ? { px: 0.5, bgcolor: alpha(s.bg, 0.75), borderRadius: "3px" } : {}) }}>eSync</Box>
+            <Box sx={{ fontFamily: FONTS[s.font].css, fontWeight: 700, fontSize: 11, color: l.text, ...(behind || alive ? { px: 0.5, bgcolor: alpha(s.bg, 0.75), borderRadius: "3px" } : {}) }}>eSync</Box>
           </Box>
-          <Box sx={{ order: 2, flex: 1, display: "flex", gap: "4px" }}>
+          {!alive && <Box sx={{ order: 2, flex: 1, display: "flex", gap: "4px" }}>
             <Box sx={{ order: 2, flex: 1, ...piece }} />
             <Box sx={{ order: s.queue === "left" ? 1 : 3, width: "30%", ...piece }} />
-          </Box>
-          <Box sx={{ order: s.player === "top" ? 1 : 3, height: "20%", px: 1, display: "flex", alignItems: "center", gap: 1, ...piece }}>
+          </Box>}
+          {!alive && <Box sx={{ order: s.player === "top" ? 1 : 3, height: "20%", px: 1, display: "flex", alignItems: "center", gap: 1, ...piece }}>
             <Box sx={{ width: 12, height: 12, bgcolor: l.text, borderRadius: `${r2}px` }} />
             <Box sx={{ flex: 1, height: 3, background: `linear-gradient(to right, ${s.acc} 45%, ${l.line2} 45%)` }} />
-          </Box>
+          </Box>}
         </Box>
         <Typography noWrap sx={{ mt: 1.1, fontWeight: 600, fontSize: 14, fontFamily: DISPLAY }}>{s.name}</Typography>
       </ButtonBase>

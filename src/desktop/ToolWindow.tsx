@@ -3,7 +3,7 @@
 import { lazy, ReactNode, Suspense, useEffect, useState } from "react";
 import { Box } from "@mui/material";
 import { emit } from "@tauri-apps/api/event";
-import Shell, { Notify, ShellApi } from "../Shell";
+import Shell, { Notify, ShellApi, useSkin } from "../Shell";
 import type { Preview, Settings } from "../api";
 import RipPage from "../pages/RipPage";
 import DevicePage from "../pages/DevicePage";
@@ -11,6 +11,8 @@ import SyncPage from "../pages/SyncPage";
 import ThemesPage from "../pages/ThemesPage";
 import SettingsPage from "../pages/SettingsPage";
 import SectionChips from "../shell/SectionChips";
+import { SURFACES } from "../skins/surfaces";
+import LiveFrame from "./LiveFrame";
 import SkinTool from "./SkinTool";
 import { STRIP_H, ToolStrip } from "./TitleStrip";
 import WindowSettings from "./WindowSettings";
@@ -20,19 +22,28 @@ const VisTool = lazy(() => import("./VisTool"));
 
 const TITLES: Record<ToolId, string> = { vis: "Visualizer", rip: "Rip CD", ipod: "iPod", set: "Settings", skin: "Skins" };
 
+/** The living frame round a window whose skin has one. */
+const LIVE_EDGE = 16;
+
 export default function ToolWindow({ id }: { id: ToolId }) {
   const [rolled, setRolled] = useState(false);
+  const skin = useSkin();
+  const alive = !!SURFACES[skin.tex].live;
+  const edge = alive ? LIVE_EDGE : 0;
   const roll = () => {
     setRolled(!rolled);
     // (The 2 is the window's own outline.)
-    rollWin(rolled ? null : STRIP_H + 2).catch(() => setRolled(rolled));
+    rollWin(rolled ? null : STRIP_H + 2 + edge * 2).catch(() => setRolled(rolled));
   };
   return (
     <Shell tool>
       {(shell) => (
-        <Box sx={{ height: "100%", display: "flex", flexDirection: "column", border: "1px solid var(--line2)", backgroundImage: "var(--tex)" }}>
+        <Box sx={{ height: "100%", display: "flex", flexDirection: "column", border: "1px solid var(--line2)", backgroundImage: "var(--tex)", p: `${edge}px` }}>
+          {/* Still, but it feels the pointer: only the main window hears the music. */}
+          {alive && <LiveFrame skin={skin} room={LIVE_EDGE * 2} playing={false} />}
+          {alive && <Box data-live="" sx={{ position: "absolute", inset: edge - 4, pointerEvents: "none" }} />}
           <ToolStrip id={id} title={TITLES[id]} rolled={rolled} onRoll={roll} />
-          <Box component="main" sx={{ flex: 1, minHeight: 0, visibility: rolled ? "hidden" : "visible" }}><Content id={id} {...shell} /></Box>
+          <Box component="main" sx={{ flex: 1, minHeight: 0, position: "relative", ...(alive ? { p: "0 6px 10px" } : {}), visibility: rolled ? "hidden" : "visible" }}><Content id={id} {...shell} /></Box>
         </Box>
       )}
     </Shell>

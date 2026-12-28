@@ -3,7 +3,9 @@
 // The visualizer never appears in these; it only plays behind the panels.
 
 export type Surface = "none" | "brushed" | "linen" | "denim" | "canvas" | "glass" | "paper"
-  | "retro" | "notebook" | "rice" | "sequins" | "planks" | "rock" | "film" | "lacquer";
+  | "retro" | "notebook" | "rice" | "sequins" | "planks" | "rock" | "film" | "lacquer"
+  // Alive: drawn by skins/living.ts.
+  | "hair" | "towers" | "waves" | "mercury" | "powder";
 
 const svg = (w: number, h: number, body: string) =>
   `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${body}</svg>`)}")`;
@@ -37,6 +39,8 @@ interface Make {
   cards?: boolean;
   /** Sewn: the "e" is embroidered and the big buttons are stitched on. */
   sewn?: boolean;
+  /** Alive (skins/living.ts): the space between panels, and from a panel's edge to what's in it. */
+  live?: { room: number; inset: number };
 }
 
 export const SURFACES: Record<Surface, Make> = {
@@ -138,4 +142,9 @@ export const SURFACES: Record<Surface, Make> = {
     stitch: "1px solid rgba(240,191,85,.5)",
     shadow: "0 4px 14px rgba(0,0,0,.5)",
   },
+  hair: { label: "Living hair", tex: "none", live: { room: 34, inset: 8 } },
+  towers: { label: "Bottomless towers", tex: "none", live: { room: 38, inset: 6 } },
+  waves: { label: "Standing waves", tex: "none", whiten: 0.6, live: { room: 34, inset: 18 } },
+  mercury: { label: "Liquid metal", tex: "none", live: { room: 34, inset: 12 } },
+  powder: { label: "Blown powder", tex: "none", whiten: 0.55, live: { room: 38, inset: 19 } },
 };
