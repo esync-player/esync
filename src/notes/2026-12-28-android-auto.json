@@ -1,0 +1,6 @@
+{
+  "kind": "fixed",
+  "title": "Android Auto: eSync stays off your phone's screen",
+  "text": "While the car is connected, eSync no longer opens over what's on the phone. If Android Auto seems to be hiding eSync's menus, Settings > This phone tells you which switch shows them.",
+  "on": ["android"]
+}

@@ -86,6 +86,13 @@ object PhoneCheck {
       else "eSync needs access to files to play music stored on this phone. Music from the cloud works without it.",
       if (hasMusicAccess) "" else "music", if (hasMusicAccess) "" else "Allow"))
 
+    // Android Auto, once the phone has been in a car.
+    if (CarSeen.hidden(a)) items.put(item("car", false, "Android Auto may be hiding eSync",
+      "This phone has been in a car, but eSync's menus never opened there. Android Auto leaves out apps that aren't from the Play Store. In its settings, tap Version until it offers developer settings, " +
+        "then open the three-dot menu, Developer settings, and turn on Unknown sources. Then plug into the car again.",
+      "car", "Open"))
+    else if (CarSeen.works(a)) items.put(item("car", true, "Android Auto", "eSync's menus open on the car's screen."))
+
     // The app's screens and visualizer run in Android System WebView.
     val wv = try { WebViewCompat.getCurrentWebViewPackage(a) } catch (e: Throwable) { null }
     val wvMajor = wv?.versionName?.substringBefore('.')?.toIntOrNull() ?: 0
@@ -131,6 +138,9 @@ object PhoneCheck {
         if (!open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))) open(appInfo)
       "notifications" -> if (Build.VERSION.SDK_INT < 26 ||
         !open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg))) open(appInfo)
+      // Android Auto's settings: the page has moved between versions.
+      "car" -> if (!open(Intent("com.google.android.projection.gearhead.SETTINGS")))
+        open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.google.android.projection.gearhead")))
       "music" -> (a as? MainActivity)?.askMusicAccess()
       else -> open(appInfo)
     }

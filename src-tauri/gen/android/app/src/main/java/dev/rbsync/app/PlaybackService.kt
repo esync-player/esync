@@ -173,7 +173,6 @@ class PlaybackService : MediaBrowserServiceCompat() {
           if (action == ACTION_DJ) work { EsyncNative.playItem("show") }
         }
       })
-      setSessionActivity(openApp())
       isActive = true
     }
     sessionToken = session.sessionToken
@@ -269,17 +268,26 @@ class PlaybackService : MediaBrowserServiceCompat() {
   }
 
   /** Ask Android whether Android Auto is running, off the main thread. */
+  private fun carConnected(): Boolean = try {
+    contentResolver.query(Uri.parse("content://androidx.car.app.connection"), arrayOf("CarConnectionState"), null, null, null)?.use {
+      it.moveToFirst() && it.getInt(0) != 0
+    } ?: false
+  } catch (e: Exception) { false }
+
   private fun checkCar() = background {
-    val connected = try {
-      contentResolver.query(Uri.parse("content://androidx.car.app.connection"), arrayOf("CarConnectionState"), null, null, null)?.use {
-        it.moveToFirst() && it.getInt(0) != 0
-      } ?: false
-    } catch (e: Exception) { false }
+    val connected = carConnected()
     val dock = (getSystemService(Context.UI_MODE_SERVICE) as android.app.UiModeManager).currentModeType == android.content.res.Configuration.UI_MODE_TYPE_CAR
     handler.post {
-      if (alive && car != (connected || dock)) {
-        car = connected || dock
-        update()
+      if (!alive) return@post
+      if (connected) CarSeen.connected(this)
+      val now = connected || dock
+      // Android Auto opens this shortcut when the song's card is tapped and it
+      // has no car screen for the app. That puts eSync over whatever is on the
+      // phone, or asks the driver to unlock it, so there is none in the car.
+      session.setSessionActivity(if (now) null else openApp())
+      if (car != now) {
+        car = now
+        update(force = true)
       }
     }
   }
@@ -337,6 +345,8 @@ class PlaybackService : MediaBrowserServiceCompat() {
     handler.post(start)
     val started = try { start.get(10, java.util.concurrent.TimeUnit.SECONDS) } catch (e: Exception) { false }
     // This phone won't start it that way: try with the screen (Android may refuse).
+    // Not in the car: the phone's screen is no use to a driver.
+    if (!started && carConnected()) return false
     if (!started) try {
       startActivity(
         Intent(this, MainActivity::class.java)
@@ -358,6 +368,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
   override fun onGetRoot(clientPackageName: String, clientUid: Int, rootHints: Bundle?): BrowserRoot {
     // The car is asking: start the player now, so the lists are there when they're wanted.
     if (clientPackageName == "com.google.android.projection.gearhead") {
+      CarSeen.opened(this)
       checkCar()
       background { ensureReady() }
     }
@@ -587,7 +598,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
       .setContentTitle(title.ifEmpty { "eSync" })
       .setContentText(artist)
       .setLargeIcon(cover)
-      .setContentIntent(openApp())
+      .setContentIntent(if (car) null else openApp())
       .setDeleteIntent(MediaButtonReceiver.buildMediaButtonPendingIntent(this, PlaybackStateCompat.ACTION_STOP))
       .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .setOnlyAlertOnce(true)
