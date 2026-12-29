@@ -52,6 +52,8 @@ mod media;
 mod player;
 mod phone_ipod;
 mod playlists;
+#[cfg(target_os = "android")]
+mod phone_voice;
 mod podcasts;
 mod smart;
 mod secret;
@@ -1359,6 +1361,7 @@ pub fn run() {
             voice::voice_status,
             voice::voice_setup,
             voice::voice_cancel_setup,
+            voice::voice_remove_phone,
             voice::dj_write_intros,
             voice::dj_play_show,
             pc_shows::dj_pc_show,

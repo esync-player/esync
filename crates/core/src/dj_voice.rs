@@ -107,6 +107,13 @@ pub const TTS_PARTS: [Part; 2] = [
     },
 ];
 
+/// The voice for an Android phone, where the engine is part of the app.
+pub const PHONE_PART: Part = Part { id: "phone-voice", label: "Fenrir's voice (Kokoro)", ..TTS_PARTS[1] };
+
+/// What the phone needs out of that download (the rest is for Chinese and
+/// American voices).
+pub const PHONE_FILES: &[&str] = &["model.onnx", "voices.bin", "tokens.txt", "lexicon-gb-en.txt", "LICENSE"];
+
 /// Windows with an NVIDIA card: llama.cpp's CUDA build, plus the CUDA
 /// runtime it needs (both unpack into the same folder).
 pub const LLM_PARTS_CUDA: [Part; 2] = [
@@ -296,7 +303,7 @@ impl Layout {
     pub fn installed(&self, part: &Part) -> bool {
         match part.id {
             "tts-program" => self.tts_exe().is_some(),
-            "tts-model" => self.kokoro_dir().is_some(),
+            "tts-model" | "phone-voice" => self.kokoro_dir().is_some(),
             "llm-program" => self.llm_server().is_some(),
             "llm-cuda" => !cfg!(windows) || find_file(&self.root.join("llm"), "cudart64_12.dll").is_some(),
             _ => self.llm_model(part.dest).is_file(),
@@ -326,6 +333,24 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<()> {
         return Err(Error::Other(format!("don't know how to unpack {name}")));
     }
     Ok(())
+}
+
+/// Unpack only the files with these names from a `.tar.bz2` into `dest`,
+/// side by side.
+pub fn unpack_only(archive: &Path, dest: &Path, names: &[&str]) -> Result<()> {
+    std::fs::create_dir_all(dest)?;
+    let dec = bzip2::read::BzDecoder::new(std::io::BufReader::new(std::fs::File::open(archive)?));
+    for entry in tar::Archive::new(dec).entries()? {
+        let mut entry = entry?;
+        let name = entry.path()?.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if entry.header().entry_type().is_file() && names.contains(&name.as_str()) {
+            entry.unpack(dest.join(name))?;
+        }
+    }
+    match names.iter().find(|n| !dest.join(n).is_file()) {
+        Some(n) => Err(Error::Other(format!("the download has no {n} in it"))),
+        None => Ok(()),
+    }
 }
 
 // ---------------------------------------------------------------- words
@@ -704,7 +729,7 @@ pub fn load_lexicon(path: &Path) -> std::collections::HashMap<String, String> {
 }
 
 /// The made-up word that stands in for a name in the text the voice reads.
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     let h = blake3::hash(name.to_lowercase().as_bytes());
     let letters: String = h.as_bytes()[..8].iter().map(|b| (b'a' + b % 26) as char).collect();
     format!("zz{letters}")
@@ -1166,6 +1191,11 @@ mod tests {
         assert!(l.tts_exe().is_some());
         assert!(l.installed(&TTS_PARTS[0]));
         assert!(!l.installed(&TTS_PARTS[1]));
+        // Just the files asked for, and an error when one isn't there.
+        let some = d.path().join("some");
+        unpack_only(&archive, &some, &["sherpa-onnx-offline-tts"]).unwrap();
+        assert_eq!(std::fs::read_dir(&some).unwrap().count(), 1);
+        assert!(unpack_only(&archive, &some, &["model.onnx"]).is_err());
         assert!(clip_name("am_michael", "hi", "Three from 1995").starts_with("DJ - Three from 1995 ["));
     }
 

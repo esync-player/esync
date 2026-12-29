@@ -363,6 +363,8 @@ export interface DjSettings {
   analyze_enabled: boolean;
   /** How the studio voice sounds, in words. */
   studio_description: string;
+  /** Android: use the phone's built-in voice even when Fenrir's is downloaded. */
+  phone_own_voice: boolean;
   /** The listener's star sign ("scorpio"), for a daily sign set; "" = off. */
   star_sign: string;
 }
@@ -378,6 +380,8 @@ export interface VoiceStatus {
   setup_running: boolean;
   /** [id, label] */
   voices: [string, string][];
+  /** Android: the classic DJ voice on the phone. `cannot` says why it can't run here ("" when it can). */
+  phone?: { cannot: string; size: number; installed: boolean; failed: boolean };
 }
 
 export type VoiceSetupEvent =
@@ -926,6 +930,8 @@ export const api = {
   /** Phone: the PC's newest recorded show (spoken in the DJ's own voice) not yet played. */
   djPcShow: () => invoke<{ made: number; voice: string; show: DjShow } | null>("dj_pc_show"),
   voiceStatus: () => invoke<VoiceStatus>("voice_status"),
+  /** Android: take Fenrir's voice off the phone again. */
+  voiceRemovePhone: () => invoke<void>("voice_remove_phone"),
   voiceSetup: (which?: "studio") => invoke<void>("voice_setup", { which: which ?? null }),
   voiceCancelSetup: () => invoke<void>("voice_cancel_setup"),
   voiceSample: (voice: string, depth: number, accent: number) => invoke<void>("voice_sample", { voice, depth, accent }),

@@ -347,6 +347,9 @@ jobs:
           } > src-tauri/gen/android/keystore.properties
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
+      - name: Get the DJ voice's engine
+        run: scripts/get-android-voice.sh
+
       - name: Build the APK
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"

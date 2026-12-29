@@ -83,6 +83,9 @@ pub struct VoiceStatus {
     words_ready: bool,
     setup_running: bool,
     voices: Vec<(String, String)>,
+    /// Android: Fenrir's voice on the phone.
+    #[cfg(target_os = "android")]
+    phone: crate::phone_voice::PhoneVoice,
 }
 
 #[tauri::command]
@@ -106,6 +109,8 @@ pub fn voice_status(app: AppHandle, vs: State<'_, VoiceState>) -> CmdResult<Voic
         parts,
         setup_running: vs.setup_running.load(Ordering::SeqCst),
         voices,
+        #[cfg(target_os = "android")]
+        phone: crate::phone_voice::status(&l),
     })
 }
 
@@ -203,6 +208,13 @@ fn install_part(l: &Layout, p: &Part, cancel: &AtomicBool, emit: &dyn Fn(SetupEv
     let archive = l.root.join("downloads").join(name);
     download(p.url, &archive, p.size, cancel, &progress)?;
     emit(SetupEvent::Unpacking { part: p.id.into(), label: p.label.into() });
+    #[cfg(target_os = "android")]
+    if p.id == "phone-voice" {
+        let unpacked = crate::phone_voice::unpack(l, &archive);
+        // A bad download would fail the same way each time: fetch it anew.
+        let _ = std::fs::remove_file(&archive);
+        return unpacked;
+    }
     dv::unpack(&archive, &l.root.join(p.dest)).map_err(err)?;
     let _ = std::fs::remove_file(&archive);
     Ok(())
@@ -211,7 +223,8 @@ fn install_part(l: &Layout, p: &Part, cancel: &AtomicBool, emit: &dyn Fn(SetupEv
 /// Download and unpack whatever the voice is missing, in the background.
 /// Progress arrives as `voice-setup` events.
 /// `which` is "studio" for the studio voice (and the AI program it runs
-/// on); anything else sets up the writer and the classic voice.
+/// on); anything else sets up the writer and the classic voice. On an
+/// Android phone it's always Fenrir's voice.
 #[tauri::command]
 pub fn voice_setup(app: AppHandle, vs: State<'_, VoiceState>, which: Option<String>) -> CmdResult<()> {
     let studio = which.as_deref() == Some("studio");
@@ -222,13 +235,19 @@ pub fn voice_setup(app: AppHandle, vs: State<'_, VoiceState>, which: Option<Stri
         return Ok(());
     }
     vs.cancel_setup.store(false, Ordering::SeqCst);
-    let l = layout(&app)?;
+    let l = layout(&app).inspect_err(|_| vs.setup_running.store(false, Ordering::SeqCst))?;
     std::thread::spawn(move || {
         let emit = |e: SetupEvent| {
             let _ = app.emit("voice-setup", e);
         };
         let st = app.state::<VoiceState>();
         let mut result = Ok(());
+        #[cfg(target_os = "android")]
+        let parts: Vec<Part> = {
+            crate::phone_voice::forgive(&l);
+            vec![crate::phone_voice::part()]
+        };
+        #[cfg(not(target_os = "android"))]
         let parts: Vec<Part> = if studio { dv::llm_parts().into_iter().chain(dv::STUDIO_PARTS).collect() } else { dv::all_parts() };
         for p in parts {
             if l.installed(&p) {
@@ -541,11 +560,15 @@ const PHONE_VOICE: &str = "android-tts";
 /// The voice to speak with: the studio voice when chosen and downloaded,
 /// else the classic one ("am_fenrir@1@1.5"). None if neither is set up.
 fn voice_of(cfg: &DjSettings, l: &Layout) -> Option<String> {
-    // The phone speaks with its own voice (Android's text-to-speech, the
-    // iPhone's speech voices): the PC's voices need its graphics card and
-    // gigabytes of models.
+    // A phone speaks with its own voice (Android's text-to-speech, the
+    // iPhone's speech voices), or on Android with the classic one once it's
+    // downloaded. The studio voice needs a computer's graphics card.
     #[cfg(mobile)]
     {
+        #[cfg(target_os = "android")]
+        if cfg.voice_enabled && !cfg.phone_own_voice && crate::phone_voice::ready(l) {
+            return Some(rbsync_core::dj_local::ID.into());
+        }
         let _ = l;
         return cfg.voice_enabled.then_some(PHONE_VOICE.to_string());
     }
@@ -615,12 +638,29 @@ fn render(app: &AppHandle, l: &Layout, voice: &str, text: &str, label: &str) -> 
 
 /// [`render`] with your own names list (name, sounds like).
 fn render_with(app: &AppHandle, l: &Layout, voice: &str, own: &[(String, String)], text: &str, label: &str) -> CmdResult<PathBuf> {
+    // Recorded on the PC in the DJ's own voice? Then that.
+    #[cfg(mobile)]
+    if let Some(p) = crate::pc_shows::clip_for(app, text) {
+        return Ok(p);
+    }
+    #[cfg(target_os = "android")]
+    if voice == rbsync_core::dj_local::ID {
+        let names = dv::merged_names(own);
+        let mut key = voice.to_string();
+        names.iter().for_each(|(n, s)| key.push_str(&format!("|{n}={s}")));
+        let out = l.clips().join(dv::clip_name(&key, text, label));
+        if out.is_file() {
+            return Ok(out);
+        }
+        match crate::phone_voice::say(l, &names, text, &out) {
+            Ok(()) => return Ok(out),
+            // The phone's own voice says it instead.
+            Err(e) => crate::android::log(&format!("the DJ's voice didn't speak: {e}")),
+        }
+        return render_with(app, l, PHONE_VOICE, own, text, label);
+    }
     #[cfg(mobile)]
     if voice == PHONE_VOICE {
-        // Recorded on the PC in the DJ's own voice? Then that.
-        if let Some(p) = crate::pc_shows::clip_for(app, text) {
-            return Ok(p);
-        }
         let swaps: Vec<(String, String)> = own.iter().filter(|(n, s)| !n.trim().is_empty() && !s.trim().is_empty()).cloned().collect();
         let said = dv::swap_names(&dv::strip_tags(text), &swaps);
         let out = l.clips().join(dv::clip_name(voice, &said, label));
@@ -687,6 +727,35 @@ fn spoken(r: CmdResult<PathBuf>) -> Option<PathBuf> {
             eprintln!("DJ intro not spoken: {e}");
             None
         }
+    }
+}
+
+/// A new show is on the page: speak its first lines now, so that Play finds
+/// them ready. (Fenrir takes a few seconds a line on a phone; the phone's own
+/// voice is quick enough without.)
+#[cfg(target_os = "android")]
+pub(crate) fn warm_up(app: &AppHandle, show: &Show) {
+    let Some(first) = show.sets.first() else { return };
+    let lines = [(show.opener.clone(), "Welcome".to_string()), (first.intro.clone(), first.title.clone())];
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let Ok(l) = layout(&app) else { return };
+        let Some(voice) = voice_of(&load_dj_settings(&app), &l).filter(|v| v == rbsync_core::dj_local::ID) else { return };
+        for (text, label) in lines {
+            let _ = spoken(render(&app, &l, &voice, &text, &label));
+        }
+    });
+}
+
+/// Android: take Fenrir's voice off the phone again.
+#[tauri::command]
+pub async fn voice_remove_phone(app: AppHandle) -> CmdResult<()> {
+    #[cfg(target_os = "android")]
+    return crate::phone_voice::remove(&layout(&app)?);
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(())
     }
 }
 
@@ -784,7 +853,13 @@ pub async fn voice_sample(app: AppHandle, st: State<'_, PlayerState>, voice: Str
         }
         (format!("maya@{}", load_dj_settings(&app).studio_description.trim()), "Evening, it's your DJ. Right then, everything tonight comes from your own library, picked for you and nobody else.")
     } else {
-        (format!("{voice}@{}@{}", depth.unwrap_or(0), accent.unwrap_or(0.0)), "Hey, it's your DJ. Everything tonight comes from your own library, picked for you and nobody else.")
+        #[cfg(target_os = "android")]
+        let voice = voice_of(&load_dj_settings(&app), &l).unwrap_or_else(|| PHONE_VOICE.into());
+        #[cfg(target_os = "android")]
+        let _ = (depth, accent);
+        #[cfg(not(target_os = "android"))]
+        let voice = format!("{voice}@{}@{}", depth.unwrap_or(0), accent.unwrap_or(0.0));
+        (voice, "Hey, it's your DJ. Everything tonight comes from your own library, picked for you and nobody else.")
     };
     let p = render(&app, &l, &voice, line, "Voice sample")?;
     play_now(&st, p);

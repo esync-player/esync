@@ -49,6 +49,9 @@ pub struct DjSettings {
     pub analyze_enabled: bool,
     /// How the studio voice sounds, in words.
     pub studio_description: String,
+    /// Android: speak with the phone's built-in voice even when Fenrir's is
+    /// downloaded.
+    pub phone_own_voice: bool,
     /// The listener's star sign ("scorpio"), for a daily sign set; empty = off.
     /// Settings saved before this existed were made for a Scorpio.
     #[serde(default = "legacy_sign")]
@@ -67,7 +70,7 @@ impl DjSettings {
 
 impl Default for DjSettings {
     fn default() -> Self {
-        DjSettings { sync_stations: true, station_length: 100, sync_show: true, show_minutes: 90, ipod_shows: 3, voice_enabled: true, voice: "am_fenrir".into(), ai_intros: true, voice_depth: 1, voice_accent: 1.5, names: Vec::new(), news_enabled: true, analyze_enabled: true, studio_description: rbsync_core::dj_voice::DEFAULT_STUDIO_DESCRIPTION.into(), star_sign: String::new() }
+        DjSettings { sync_stations: true, station_length: 100, sync_show: true, show_minutes: 90, ipod_shows: 3, voice_enabled: true, voice: "am_fenrir".into(), ai_intros: true, voice_depth: 1, voice_accent: 1.5, names: Vec::new(), news_enabled: true, analyze_enabled: true, studio_description: rbsync_core::dj_voice::DEFAULT_STUDIO_DESCRIPTION.into(), phone_own_voice: false, star_sign: String::new() }
     }
 }
 
@@ -222,7 +225,10 @@ pub async fn dj_show(app: AppHandle, st: State<'_, PlayerState>, minutes: Option
     let cfg = load_dj_settings(&app);
     let minutes = minutes.unwrap_or(cfg.show_minutes);
     refresh_news(&app, &p);
-    Ok(dj::show(&p, &ShowOptions { minutes, seed: seed_value.unwrap_or_else(seed), history: load_history(&app), news: crate::news::load_news(&app), sounds: crate::sound::load_sounds(&app), ipod: false, sign: cfg.sign() }))
+    let show = dj::show(&p, &ShowOptions { minutes, seed: seed_value.unwrap_or_else(seed), history: load_history(&app), news: crate::news::load_news(&app), sounds: crate::sound::load_sounds(&app), ipod: false, sign: cfg.sign() });
+    #[cfg(target_os = "android")]
+    crate::voice::warm_up(&app, &show);
+    Ok(show)
 }
 
 /// A show made to a request in plain words ("calm rainy night", "upbeat 80s,

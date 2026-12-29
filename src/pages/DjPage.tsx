@@ -12,6 +12,7 @@ import RefreshIcon from "@mui/icons-material/Refresh";
 import ReplayIcon from "@mui/icons-material/Replay";
 import { api, DjHeldBack, DjPick, DjSettings, DjShow, DjStation, formatTime, Track, VoiceStatus } from "../api";
 import DjVoiceCard from "../components/DjVoiceCard";
+import PhoneVoiceCard from "../components/PhoneVoiceCard";
 import DjNewsCard from "../components/DjNewsCard";
 import DjMoodCard from "../components/DjMoodCard";
 import CrossfadeSetting from "../components/CrossfadeSetting";
@@ -281,16 +282,7 @@ export default function DjPage({ notify }: { notify: Notify }) {
         <CrossfadeSetting />
       </Box>
 
-      {/* On the phone the DJ speaks with the phone's own voice. */}
-      {settings && isPhone && (
-        <Box sx={{ bgcolor: "background.paper", borderRadius: 4, p: 2 }}>
-          <FormControlLabel control={<Switch checked={settings.voice_enabled} onChange={(e) => saveSettings({ ...settings, voice_enabled: e.target.checked })} />}
-            label="The DJ speaks the intros" />
-          <Typography variant="body2" color="text.secondary">
-            On the phone the DJ uses the phone's own voice. The first intro takes a few seconds to get ready.
-          </Typography>
-        </Box>
-      )}
+      {settings && isPhone && <PhoneVoiceCard settings={settings} onSettings={saveSettings} notify={notify} />}
 
       {/* The DJ's voice runs on a computer's graphics card. */}
       {settings && !isPhone && (

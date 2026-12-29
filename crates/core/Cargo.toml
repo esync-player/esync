@@ -29,10 +29,13 @@ base64 = "0.22"
 crc32fast = "1"
 flacenc = { version = "0.5", default-features = false, features = ["par"] }
 claxon = "0.4"
+libloading = "0.8"
 
 [dev-dependencies]
 tempfile = "3"
+
 # Only for examples/rip_test.rs (the app uses it from src-tauri).
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
 cd-da-reader = "1"
 
 [target.'cfg(windows)'.dependencies]

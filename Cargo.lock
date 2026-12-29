@@ -4868,6 +4868,7 @@ dependencies = [
  "fs2",
  "image",
  "libc",
+ "libloading 0.8.9",
  "lofty",
  "md5",
  "quick-xml 0.36.2",
