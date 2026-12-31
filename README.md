@@ -55,4 +55,4 @@ Every merge to `main` runs the *Release* workflow: it builds the Windows install
 
 ## License
 
-eSync is MIT licensed (see `LICENSE`). The Rockbox patches in `firmware/` are under Rockbox's GPL-2.0. The DJ downloads third-party models under their own licenses: Llama 3.1 (Llama 3.1 Community License), Kokoro (Apache-2.0), Maya1 (Apache-2.0) and SNAC (MIT). The Android app includes sherpa-onnx (Apache-2.0) and ONNX Runtime (MIT). Pronunciations of names come from the CMU Pronouncing Dictionary (`crates/core/data/CMUDICT-LICENSE`).
+eSync is MIT licensed (see `LICENSE`). The Rockbox patches in `firmware/` are under Rockbox's GPL-2.0. The DJ downloads third-party models under their own licenses: Llama 3.1 (Llama 3.1 Community License), Kokoro (Apache-2.0), Maya1 (Apache-2.0), SNAC (MIT) and, to hear how songs feel, vibe-embed (Apache-2.0). The Android app includes sherpa-onnx (Apache-2.0) and ONNX Runtime (MIT). Pronunciations of names come from the CMU Pronouncing Dictionary (`crates/core/data/CMUDICT-LICENSE`).

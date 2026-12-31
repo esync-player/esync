@@ -341,6 +341,13 @@ export interface DjNews {
   enabled: boolean;
 }
 
+/** How far the DJ is with listening: first the plain measurements, then how songs feel. */
+export interface AnalysisStatus { done: number; total: number; running: boolean; enabled: boolean; heard: number; to_hear: number; can_get_ear: boolean; problem: string | null }
+
+/** A kind of music of the listener's own, shown by a few artists. */
+export interface Lane { name: string; artists: string[]; say: string }
+export interface Taste { at: number; lanes: Lane[]; avoid: string[] }
+
 export interface DjSettings {
   sync_stations: boolean;
   station_length: number;
@@ -909,7 +916,10 @@ export const api = {
   djSaveSettings: (settings: DjSettings) => invoke<void>("dj_save_settings", { settings }),
   djStations: (length?: number) => invoke<DjStation[]>("dj_stations", { length: length ?? null }),
   djNews: () => invoke<DjNews>("dj_news"),
-  djAnalysisStatus: () => invoke<{ done: number; total: number; running: boolean; enabled: boolean }>("dj_analysis_status"),
+  djAnalysisStatus: () => invoke<AnalysisStatus>("dj_analysis_status"),
+  djTaste: () => invoke<{ taste: Taste; avoidable: [string, string][] }>("dj_taste"),
+  djSetTaste: (taste: Taste) => invoke<Taste>("dj_set_taste", { taste }),
+  djHear: () => invoke<void>("dj_hear"),
   djAnalysisStart: () => invoke<void>("dj_analysis_start"),
   onDjAnalysis: (cb: () => void): Promise<UnlistenFn> => listen("dj-analysis", () => cb()),
   onDjNews: (cb: () => void): Promise<UnlistenFn> => listen("dj-news", () => cb()),

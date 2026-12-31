@@ -224,6 +224,19 @@ pub const STUDIO_PARTS: [Part; 2] = [
     },
 ];
 
+/// The model the DJ listens to songs with (vibe-embed v1.2, Apache-2.0), a
+/// bare file in `models/`. It runs on the engine inside the voice program.
+pub const EAR_MODEL: Part = Part {
+    id: "ear-model",
+    label: "Listening model (vibe-embed)",
+    url: "https://huggingface.co/Divi19/vibe-embed/resolve/85ea0ccbce16e6c89a69b2f4f04825f3f9e72f7c/mn20_as/audio_encoder_int8.onnx",
+    size: 35_325_949,
+    dest: "vibe-embed-v1.2-audio-int8.onnx",
+};
+
+/// The voice program alone, for listening without a voice.
+pub const EAR_ENGINE: Part = TTS_PROGRAM;
+
 /// The voice id that means the studio voice.
 pub const STUDIO_VOICE: &str = "maya";
 
@@ -291,6 +304,12 @@ impl Layout {
     /// The Kokoro folder (the one holding model.onnx).
     pub fn kokoro_dir(&self) -> Option<PathBuf> {
         find_file(&self.root.join("kokoro"), "model.onnx").and_then(|p| p.parent().map(Path::to_path_buf))
+    }
+    /// The engine the listening model runs on (ONNX Runtime), out of the
+    /// voice program.
+    pub fn ear_engine(&self) -> Option<PathBuf> {
+        let fits = |n: &str| if cfg!(windows) { n == "onnxruntime.dll" } else if cfg!(target_os = "macos") { n.starts_with("libonnxruntime.") && n.ends_with(".dylib") } else { n.starts_with("libonnxruntime.so") };
+        walkdir::WalkDir::new(self.root.join("sherpa")).max_depth(5).sort_by_file_name().into_iter().flatten().find(|e| e.path().is_file() && fits(&e.file_name().to_string_lossy().to_lowercase())).map(|e| e.into_path())
     }
     pub fn llm_server(&self) -> Option<PathBuf> {
         let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };

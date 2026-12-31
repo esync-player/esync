@@ -30,6 +30,7 @@
 //! last two weeks rests; every skip in the last year halves its chances.
 //! Songs can also be banned outright. Songs under a minute are left out.
 
+use crate::dj_feel::Heard;
 use crate::star_sign::Sign;
 use crate::library::{fold, Track};
 use serde::{Deserialize, Serialize};
@@ -259,6 +260,7 @@ fn theme_rest_days(theme: &str) -> i64 {
         "news" => 3,
         // Moods are always welcome; their songs still rest.
         "mood" => 1,
+        "lane" => 1,
         // The sign set comes every day, so it never rests (its songs do).
         "sign" | "scorpio" => 0,
         "forgotten" | "fresh" => 3,
@@ -409,6 +411,8 @@ pub struct Profile<'a> {
     /// Play count at the 90th percentile of played songs.
     pub plays_p90: u32,
     pub now: i64,
+    /// What the listener has told the DJ (set by whoever makes the profile).
+    pub taste: crate::dj_taste::Taste,
 }
 
 /// "Various Artists" and friends: not an artist to build a set around.
@@ -471,7 +475,7 @@ impl<'a> Profile<'a> {
         let mut counts: Vec<u32> = songs.iter().map(|s| s.plays).filter(|&p| p > 0).collect();
         counts.sort_unstable();
         let plays_p90 = counts.get(counts.len() * 9 / 10).copied().unwrap_or(0).max(3);
-        Profile { songs, status, artists, favorites, seldom, plays_p90, now }
+        Profile { songs, status, artists, favorites, seldom, plays_p90, now, taste: Default::default() }
     }
 
     pub fn usable(&self, i: usize) -> bool {
@@ -767,6 +771,8 @@ pub fn station(p: &Profile, id: StationId, len: usize, rng: &mut Rng) -> Station
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Kind {
+    /// One of the listener's own lanes.
+    Lane,
     Heavy,
     /// Heavy rotation before there are enough plays: your top-rated songs.
     TopRated,
@@ -850,6 +856,7 @@ impl Kind {
             Kind::Hopeful => "mood_hopeful",
             Kind::SignMood => "sign_mood",
             Kind::SignBorn => "sign_born",
+            Kind::Lane => "lane",
             Kind::BornToday => "event_born",
             Kind::Remembering => "event_remembering",
             Kind::Anniversary => "event_anniversary",
@@ -861,8 +868,8 @@ impl Kind {
 
 /// Familiar, then something to rediscover, then a wildcard; repeat.
 const SLOTS: [&[(Kind, f64)]; 3] = [
-    &[(Kind::Heavy, 1.0), (Kind::DeepCuts, 1.5), (Kind::Forgotten, 1.5), (Kind::Because, 1.2), (Kind::FeelGood, 0.7), (Kind::Calm, 0.7)],
-    &[(Kind::Rediscover, 1.5), (Kind::Fresh, 1.0), (Kind::AlbumRun, 1.0), (Kind::Feelings, 0.8), (Kind::DarkIntense, 0.8)],
+    &[(Kind::Lane, 3.0), (Kind::Heavy, 1.0), (Kind::DeepCuts, 1.5), (Kind::Forgotten, 1.5), (Kind::Because, 1.2), (Kind::FeelGood, 0.7), (Kind::Calm, 0.7)],
+    &[(Kind::Lane, 1.5), (Kind::Rediscover, 1.5), (Kind::Fresh, 1.0), (Kind::AlbumRun, 1.0), (Kind::Feelings, 0.8), (Kind::DarkIntense, 0.8)],
     &[
         (Kind::Year, 1.0),
         (Kind::Decade, 0.8),
@@ -898,6 +905,9 @@ pub struct Sound {
     /// The key's tonic, 0 = C.
     pub key: u8,
     pub build_db: f32,
+    /// What the listening model heard, once it has been here.
+    #[serde(deserialize_with = "crate::dj_feel::read", skip_serializing_if = "Option::is_none")]
+    pub feel: Option<crate::dj_feel::Feel>,
 }
 
 /// Where songs sit on a mood map, compared with the rest of the library:
@@ -981,6 +991,11 @@ pub(crate) struct Builder<'p, 'a> {
     news: &'p crate::dj_news::NewsCache,
     pub(crate) mood: Vec<Option<(f64, f64)>>,
     pub(crate) styles: Vec<crate::dj_style::Styles>,
+    pub(crate) heard: Heard,
+    /// Lower for demos, remixes, live takes and Christmas songs out of season.
+    proper: Vec<f64>,
+    /// Named in one of the listener's lanes, so never one to go easy on.
+    lane_artists: HashSet<String>,
     sounds: &'p HashMap<String, Sound>,
     sign: Option<Sign>,
 }
@@ -1029,6 +1044,13 @@ impl<'p, 'a> Builder<'p, 'a> {
             news: &opts.news,
             mood: mood_map(p, &opts.sounds, &styles),
             styles,
+            lane_artists: p.taste.lanes.iter().flat_map(|l| &l.artists).map(|a| fold(a)).collect(),
+            proper: {
+                // After Christmas Day, its songs rest until next year.
+                let (_, month, day) = civil(p.now.div_euclid(DAY));
+                p.songs.iter().map(|s| crate::dj_ask::version(s.track, month == 12 && day < 26, false)).collect()
+            },
+            heard: Heard::new(p.songs.iter().map(|s| opts.sounds.get(&s.track.rel.to_lowercase()).and_then(|x| x.feel)).collect()),
             sounds: &opts.sounds,
             sign: opts.sign,
         }
@@ -1052,7 +1074,7 @@ impl<'p, 'a> Builder<'p, 'a> {
         while !v.is_empty() {
             let prev = out.last().copied().or(last);
             let at = prev.map_or(0, |a| {
-                let cost = |i: usize| crate::dj_ask::jump(of(a), of(i)) + if self.p.artist_of(a) == self.p.artist_of(i) { 5.0 } else { 0.0 };
+                let cost = |i: usize| crate::dj_ask::jump(of(a), of(i)) + self.heard.alike(a, i).map_or(0.0, |x| 1.0 - x) + if self.p.artist_of(a) == self.p.artist_of(i) { 5.0 } else { 0.0 };
                 (0..v.len()).min_by(|&x, &y| cost(v[x]).total_cmp(&cost(v[y]))).unwrap_or(0)
             });
             out.push(v.remove(at));
@@ -1086,7 +1108,12 @@ impl<'p, 'a> Builder<'p, 'a> {
     }
 
     /// Artists heard in the last few days come up less.
+    /// So do songs of a kind the listener wants less of, unless they've said
+    /// they love that one.
     pub(crate) fn lately(&self, i: usize, w: f64) -> f64 {
+        let s = &self.p.songs[i];
+        let less = s.rating < 4 && !s.liked && !self.lane_artists.contains(&self.p.artist_of(i)) && self.p.taste.avoid.iter().any(|a| self.heard.place(&format!("avoid/{a}"), i).is_some_and(|x| x > 0.97));
+        let w = if less { w * 0.08 } else { w };
         if self.memory.artists_lately.contains(&self.p.artist_of(i)) {
             w * 0.35
         } else {
@@ -1096,14 +1123,73 @@ impl<'p, 'a> Builder<'p, 'a> {
 
     /// Pick `n` songs from `cand`, weighted, by different artists.
     fn varied(&mut self, cand: Vec<(usize, f64)>, n: usize) -> Option<Vec<usize>> {
-        let cand: Vec<(usize, f64)> = cand.into_iter().filter(|(i, _)| self.open(*i, false)).map(|(i, w)| (i, self.lately(i, w))).collect();
+        let cand: Vec<(usize, f64)> = cand.into_iter().filter(|(i, _)| self.open(*i, false) && !self.heard.not_music(*i)).map(|(i, w)| (i, self.lately(i, w) * self.proper[i])).collect();
         let order = self.rng.weighted_order(cand);
         let v = cap_per_artist(self.p, order, n, 1);
         (v.len() == n).then_some(v)
     }
 
+    /// Like `varied`, for songs that have a year or a rating in common but
+    /// not a sound: the draw picks the first one, and the others are the ones
+    /// from the draw that sound most like they belong with it.
+    fn matching(&mut self, cand: Vec<(usize, f64)>, n: usize) -> Option<Vec<usize>> {
+        if !self.heard.ready() {
+            return self.varied(cand, n);
+        }
+        let artists = cand.iter().filter(|(i, _)| self.open(*i, false)).map(|(i, _)| self.p.artist_of(*i)).collect::<HashSet<_>>().len();
+        let many = (n * 12).min(artists);
+        let mut draw = (n..=many).rev().find_map(|k| self.varied(cand.clone(), k))?;
+        let mut v = vec![draw.remove(0)];
+        while v.len() < n {
+            let fit = |i: usize| v.iter().map(|&j| self.heard.alike(i, j).unwrap_or(-0.2)).sum::<f64>();
+            let best = (0..draw.len()).max_by(|&a, &b| fit(draw[a]).total_cmp(&fit(draw[b])))?;
+            v.push(draw.remove(best));
+        }
+        Some(v)
+    }
+
+    /// The best songs for a description, by how much you like them: those in
+    /// the library's top `part` for it, or a smaller part of a big library:
+    /// a few hundred songs are plenty to choose from.
+    fn fitting(&self, feel: &str, part: f64) -> Vec<(usize, f64)> {
+        let part = part * self.heard.narrower();
+        (0..self.p.songs.len())
+            .filter_map(|i| {
+                let off = (1.0 - self.heard.place(feel, i)?) / part;
+                (off < 1.0).then(|| (i, self.p.quality(i).powf(0.7) * (-(1.6 * off).powi(2)).exp()))
+            })
+            .collect()
+    }
+
+    /// The side of the sign that's been waiting longest, give or take.
+    fn next_side(&mut self, sign: Sign) -> crate::dj_sides::Side {
+        let mut v: Vec<(i64, crate::dj_sides::Side)> = crate::dj_sides::sides(sign).iter().filter(|s| !self.themes.contains(&side_theme(sign, s))).map(|s| (self.memory.theme_at.get(&side_theme(sign, s)).copied().unwrap_or(0), *s)).collect();
+        if v.is_empty() {
+            v = crate::dj_sides::sides(sign).iter().map(|s| (0, *s)).collect();
+        }
+        // The ones never heard come first, then the oldest half.
+        v.sort_by_key(|(t, _)| *t);
+        let never = v.iter().filter(|(t, _)| *t == 0).count();
+        let k = if never > 0 { never } else { v.len().div_ceil(2) };
+        v[self.rng.below(k)].1
+    }
+
     fn set_len(&mut self) -> usize {
         3 + usize::from(self.rng.below(3) == 0)
+    }
+
+    /// One side of the listener's sign.
+    fn side_set(&mut self, n: usize) -> Option<(crate::dj_sides::Side, Vec<usize>)> {
+        let sign = self.sign?;
+        for _ in 0..3 {
+            let side = self.next_side(sign);
+            let cand = self.fitting(&side.feel(sign), 0.06);
+            if let Some(v) = self.varied(cand, n) {
+                return Some((side, self.flow(None, v, None)));
+            }
+            self.themes.insert(side_theme(sign, &side));
+        }
+        None
     }
 
     fn build(&mut self, mut kind: Kind) -> Option<DjSet> {
@@ -1116,7 +1202,7 @@ impl<'p, 'a> Builder<'p, 'a> {
                 top.sort_by(|a, b| p.heat(*b).partial_cmp(&p.heat(*a)).unwrap_or(std::cmp::Ordering::Equal));
                 top.truncate(150);
                 let cand = top.into_iter().map(|i| (i, p.heat(i))).collect();
-                let v = self.varied(cand, n)?;
+                let v = self.matching(cand, n)?;
                 // Until there's play history, these are your top-rated songs.
                 if v.iter().filter(|&&i| p.songs[i].plays >= 3).count() * 2 < v.len() {
                     kind = Kind::TopRated;
@@ -1134,7 +1220,7 @@ impl<'p, 'a> Builder<'p, 'a> {
                     .collect();
                 let mut found = None;
                 for key in self.rng.weighted_order(favs) {
-                    let cand: Vec<(usize, f64)> = p.deep_cuts_of(&key).into_iter().filter(|&i| self.open(i, true)).map(|i| (i, p.quality(i))).collect();
+                    let cand: Vec<(usize, f64)> = p.deep_cuts_of(&key).into_iter().filter(|&i| self.open(i, true)).map(|i| (i, p.quality(i) * self.proper[i])).collect();
                     if cand.len() >= 3 {
                         let v: Vec<usize> = self.rng.weighted_order(cand).into_iter().take(n.min(4)).collect();
                         found = Some((key, v));
@@ -1148,7 +1234,7 @@ impl<'p, 'a> Builder<'p, 'a> {
             }
             Kind::Forgotten => {
                 let cand = (0..p.songs.len()).filter(|&i| p.forgotten(i)).map(|i| (i, p.quality(i))).collect();
-                let v = self.varied(cand, n)?;
+                let v = self.matching(cand, n)?;
                 let oldest = v.iter().filter_map(|&i| p.songs[i].last_played).max()?;
                 ("forgotten".into(), "Forgotten favorites".into(), v, "Forgotten favorite".into(), vec![("since", month_year(oldest))])
             }
@@ -1171,7 +1257,7 @@ impl<'p, 'a> Builder<'p, 'a> {
                     })
                     .map(|i| (i, p.quality(i)))
                     .collect();
-                let v = self.varied(cand, n)?;
+                let v = self.matching(cand, n)?;
                 let name = p.display_artist(&seed_artist);
                 (format!("because:{seed_artist}"), format!("Because you played {name}"), v, format!("Like {name}"), vec![("artist", name)])
             }
@@ -1206,7 +1292,7 @@ impl<'p, 'a> Builder<'p, 'a> {
             }
             Kind::Fresh => {
                 let cand = (0..p.songs.len()).filter(|&i| p.fresh(i)).map(|i| (i, 1.0)).collect();
-                let v = self.varied(cand, n)?;
+                let v = self.matching(cand, n)?;
                 ("fresh".into(), "Fresh in the library".into(), v, "New to your library".into(), vec![])
             }
             Kind::AlbumRun => {
@@ -1267,7 +1353,7 @@ impl<'p, 'a> Builder<'p, 'a> {
                 let mut found = None;
                 for y in self.rng.weighted_order(cand).into_iter().take(10) {
                     let c = groups[&y].iter().map(|&i| (i, p.quality(i))).collect();
-                    if let Some(v) = self.varied(c, n) {
+                    if let Some(v) = self.matching(c, n) {
                         found = Some((y, v));
                         break;
                     }
@@ -1300,7 +1386,7 @@ impl<'p, 'a> Builder<'p, 'a> {
                 let mut found = None;
                 for k in self.rng.weighted_order(cand).into_iter().take(10) {
                     let c = groups[&k].1.iter().map(|&i| (i, p.quality(i))).collect();
-                    if let Some(v) = self.varied(c, n) {
+                    if let Some(v) = self.matching(c, n) {
                         found = Some((k, v));
                         break;
                     }
@@ -1448,7 +1534,7 @@ impl<'p, 'a> Builder<'p, 'a> {
                 let mut found = None;
                 for k in self.rng.weighted_order(sorted(cand)).into_iter().take(10) {
                     let c = groups[&k].1.iter().map(|&i| (i, p.quality(i))).collect();
-                    if let Some(v) = self.varied(c, n) {
+                    if let Some(v) = self.matching(c, n) {
                         found = Some((k, v));
                         break;
                     }
@@ -1527,6 +1613,48 @@ impl<'p, 'a> Builder<'p, 'a> {
                 let head = &self.news.headlines[h];
                 let name = p.display_artist(&k);
                 (format!("news:head:{k}"), format!("{name}, in the news"), v, format!("In the news · {}", head.source), vec![("artist", name), ("headline", head.title.trim_end_matches(['.', '!', '?']).to_string()), ("source", head.source.clone()), ("summary", if head.summary.is_empty() { String::new() } else { format!(" The story: {}", head.summary) })])
+            }
+            Kind::Lane => {
+                // The lane that's been waiting longest.
+                let mut lanes: Vec<(i64, usize)> = p.taste.lanes.iter().enumerate().map(|(k, l)| (self.memory.theme_at.get(&lane_theme(l)).copied().unwrap_or(0), k)).filter(|(_, k)| !self.theme_taken(&lane_theme(&p.taste.lanes[*k]))).collect();
+                lanes.sort_unstable();
+                let half = lanes.len().div_ceil(2);
+                let (_, k) = *self.rng.pick(&lanes[..half])?;
+                let lane = &p.taste.lanes[k];
+                let keys: Vec<String> = lane.artists.iter().filter_map(|a| self.lib_key(a)).collect();
+                let groups: Vec<Vec<usize>> = keys.iter().map(|k| p.artists[k].songs.clone()).collect();
+                let near = self.heard.near(&groups);
+                let cand: Vec<(usize, f64)> = (0..p.songs.len())
+                    .filter_map(|i| {
+                        // Before enough is heard, the artists themselves.
+                        let part = if self.heard.ready() { (1.0 - near[i]) / (0.05 * self.heard.narrower()) } else if keys.contains(&p.artist_of(i)) { 0.0 } else { 2.0 };
+                        (part < 1.0).then(|| (i, p.quality(i).powf(0.7) * (-(1.6 * part).powi(2)).exp()))
+                    })
+                    .collect();
+                let v = self.varied(cand, n)?;
+                (lane_theme(lane), lane.name.clone(), v, format!("Your lane: {}", lane.name), vec![("lane", lane.name.clone()), ("say", lane.say.clone())])
+            }
+            Kind::SignMood if self.heard.ready() => {
+                let sign = self.sign?;
+                let (side, v) = self.side_set(n)?;
+                let mut vars = sign_vars(Some(sign), p.now);
+                vars.push(("side", side.name.to_string()));
+                vars.push(("side_mid", lower_the(side.name)));
+                vars.push(("say", side.say.to_string()));
+                (side_theme(sign, &side), format!("{}: {}", sign.name(), side.name), v, side.name.to_string(), vars)
+            }
+            Kind::FeelGood | Kind::Calm | Kind::Feelings | Kind::DarkIntense if self.heard.ready() => {
+                let (feel, theme, title, lead, order) = match kind {
+                    Kind::FeelGood => ("mood/feel_good", "mood:feel_good", "Feel-good", "Bright and lively", 1.0),
+                    Kind::Calm => ("mood/calm", "mood:calm", "Calm and warm", "Warm and calm", -1.0),
+                    Kind::Feelings => ("mood/feelings", "mood:feelings", "In your feelings", "Slow and heavy-hearted", -1.0),
+                    _ => ("mood/dark", "mood:dark", "Dark and intense", "Dark and driving", 1.0),
+                };
+                let cand = self.fitting(feel, 0.08);
+                let mut v = self.varied(cand, n)?;
+                // Calm and sad sets settle down as they go; lively ones lift.
+                v.sort_by(|&a, &b| (order * self.mood[a].map_or(0.0, |m| m.1)).total_cmp(&(order * self.mood[b].map_or(0.0, |m| m.1))));
+                (theme.into(), title.into(), v, lead.into(), vec![])
             }
             Kind::FeelGood | Kind::Calm | Kind::Feelings | Kind::DarkIntense | Kind::SignMood => {
                 let sign = if kind == Kind::SignMood { Some(self.sign?) } else { None };
@@ -1812,10 +1940,54 @@ impl<'p, 'a> Builder<'p, 'a> {
         let lines: Vec<(usize, &str)> = intros(kind).iter().copied().enumerate().collect();
         let unused: Vec<(usize, &str)> = lines.iter().copied().filter(|(k, _)| !self.memory.lines.contains(&format!("{}#{k}", kind.id()))).collect();
         let (k, line) = self.rng.pick(if unused.is_empty() { &lines } else { &unused }).copied().unwrap_or((0, "{first}, by {first_artist}."));
-        let intro = squeeze(&fill(line, &all));
-        let why = squeeze(&fill(why_template(kind), &all));
-        Some(DjSet { kind: kind.id().into(), title, intro, why, picks: picks.into_iter().map(|i| p.pick(i, &lead)).collect(), theme, line: format!("{}#{k}", kind.id()) })
+        let heard_side = kind == Kind::SignMood && self.heard.ready();
+        let line = if heard_side { SIDE_LINES[k % SIDE_LINES.len()] } else { line };
+        let mut intro = squeeze(&fill(line, &all));
+        let mut why = squeeze(&fill(if heard_side { SIDE_WHY } else { why_template(kind) }, &all));
+        // What they have in common to the ear, said out loud.
+        let shared = self.heard.shared(&picks, 2).join(" and ");
+        if !shared.is_empty() && !one_artist(p, &picks) {
+            intro = format!("{intro} {}", TIES[self.rng.below(TIES.len())].replace("{shared}", &shared));
+            why = format!("{why} What ties them together, from listening to every one: they all sound {shared}. Say so.");
+        }
+        // Sets picked by ear say what was heard in each song.
+        let by_ear = matches!(kind, Kind::Lane | Kind::SignMood | Kind::FeelGood | Kind::Calm | Kind::Feelings | Kind::DarkIntense);
+        let lead_of = |i: usize| match self.heard.shared(&[i], 2).join(", ") {
+            x if x.is_empty() || !by_ear => lead.clone(),
+            x => format!("{lead} · {}", cap(&x)),
+        };
+        Some(DjSet { kind: kind.id().into(), title, intro, why, picks: picks.iter().map(|&i| p.pick(i, &lead_of(i))).collect(), theme, line: format!("{}#{k}", kind.id()) })
     }
+}
+
+/// What the DJ says about a side of the listener's sign.
+const SIDE_LINES: [&str; 4] = [
+    "There's more than one side to a {sign}. This is {side_mid}. {say} First, {first} by {first_artist}.",
+    "{season}, and today it's {side_mid}. {say} Here's {first}, by {first_artist}.",
+    "One for {side_mid} in you. {say} Starting with {first}, by {first_artist}.",
+    "Every {sign} has this side: {side_mid}. {say} Here's {first_artist}, with {first}.",
+];
+
+const SIDE_WHY: &str = "The listener is a {sign}, and a {sign} has many sides. This set is one of them: {side}. {say} Picked by listening to how each song sounds, not by its words, so don't claim to know what the songs say. Name the side, and tell the listener why these songs belong to it.";
+
+/// What a set's songs have in common to the ear.
+const TIES: [&str; 3] = ["Listen for what ties them together: they're all {shared}.", "The thread here? They're all {shared}.", "And they belong together: every one of them is {shared}."];
+
+fn lane_theme(l: &crate::dj_taste::Lane) -> String {
+    format!("lane:{}", fold(&l.name))
+}
+
+fn side_theme(sign: Sign, side: &crate::dj_sides::Side) -> String {
+    format!("sign:{}/{}", sign.id(), side.id)
+}
+
+/// "The Velvet Devotee" in the middle of a sentence.
+fn lower_the(name: &str) -> String {
+    name.strip_prefix("The ").map_or_else(|| name.to_string(), |x| format!("the {x}"))
+}
+
+fn one_artist(p: &Profile, picks: &[usize]) -> bool {
+    picks.windows(2).all(|w| p.artist_of(w[0]) == p.artist_of(w[1]))
 }
 
 /// Candidates gathered from a HashMap, in a fixed order so a seed always
@@ -1863,6 +2035,7 @@ fn why_template(kind: Kind) -> &'static str {
         Kind::DarkIntense => "Picked by listening to the audio: these sound dark and driving (mostly minor key, loud and busy), building in energy.",
         Kind::Hopeful => "Picked by listening to the audio: four songs in order from the heaviest, darkest-sounding to the most hopeful and bright, an emotional arc.",
         Kind::SignMood => "The listener is a {sign} and loves music that is {sign_loves}. Picked by listening to the audio: these sound {sign_words}.{build_note} {season}.",
+        Kind::Lane => "The listener has a favorite lane of music they call {lane}. In their words: {say} Picked by listening for songs that sound like it.",
         Kind::SignBorn => "The listener is a {sign}. {names} were all born under {sign} ({sign_dates}). {season}.",
         Kind::BornToday => "{artist} was born {when}, {years} years ago. {wish} These are {artist} songs from the listener's library.",
         Kind::Remembering => "{artist} died {when}, {years} years ago. A respectful, warm tribute: these are {artist} songs from the listener's library.",
@@ -1981,6 +2154,11 @@ fn intros(kind: Kind) -> &'static [&'static str] {
             "{season}. {sign_words_cap}, starting with {first} by {first_artist}.{build_note}",
             "{season}. These are {sign_words}. First, {first}.",
         ],
+        Kind::Lane => &[
+            "One of your own lanes: {lane}. {say} First, {first} by {first_artist}.",
+            "Right up your street, this one. {lane}, starting with {first} by {first_artist}.",
+            "{lane}. {say} Here's {first_artist}, with {first}.",
+        ],
         Kind::SignBorn => &[
             "{season}. {names} were all born under {sign}. Let's hear from them, starting with {first}.",
             "Born under {sign}, all of them: {names}. Here's {first} by {first_artist}.",
@@ -2046,6 +2224,9 @@ fn opener(p: &Profile, rng: &mut Rng) -> String {
 pub fn sign_daily(p: &Profile, opts: &ShowOptions, n: usize) -> Vec<Pick> {
     let Some(sign) = opts.sign else { return Vec::new() };
     let mut b = Builder::new(p, opts);
+    if b.heard.ready() {
+        return sides_daily(&mut b, sign, n);
+    }
     let born: HashSet<&String> = opts.news.born.iter().filter(|(_, d)| d.is_some_and(|md| sign.contains(md))).map(|(k, _)| k).collect();
     let minor_only = sign.mood().minor_only;
     let cand: Vec<(usize, f64)> = (0..p.songs.len())
@@ -2065,6 +2246,27 @@ pub fn sign_daily(p: &Profile, opts: &ShowOptions, n: usize) -> Vec<Pick> {
     let v = spread_artists(p, cap_per_artist(p, order, n, 2));
     let (daily_born, daily_mood) = (format!("{} daily · Born under {}", sign.name(), sign.name()), format!("{} daily · {}", sign.name(), cap(sign.mood().short)));
     v.into_iter().map(|i| p.pick(i, if born.contains(&p.artist_of(i)) { &daily_born } else { &daily_mood })).collect()
+}
+
+/// A daily mix that goes through the sign's sides, a song or two from each.
+fn sides_daily(b: &mut Builder, sign: Sign, n: usize) -> Vec<Pick> {
+    let p = b.p;
+    let sides = crate::dj_sides::sides(sign);
+    let from = b.rng.below(sides.len());
+    let (mut out, mut artists): (Vec<Pick>, HashSet<String>) = (Vec::new(), HashSet::new());
+    for k in 0..sides.len() * 3 {
+        if out.len() >= n {
+            break;
+        }
+        let side = &sides[(from + k) % sides.len()];
+        let cand = b.fitting(&side.feel(sign), 0.04).into_iter().filter(|(i, _)| b.open(*i, true) && !b.heard.not_music(*i) && !artists.contains(&p.artist_of(*i))).map(|(i, w)| (i, b.lately(i, w) * b.proper[i])).collect();
+        if let Some(i) = b.rng.weighted_order(cand).into_iter().next() {
+            b.used.insert(i);
+            artists.insert(p.artist_of(i));
+            out.push(p.pick(i, &format!("{} daily · {}", sign.name(), side.name)));
+        }
+    }
+    out
 }
 
 /// Build a show: themed sets until it's about `minutes` long.
@@ -2094,7 +2296,7 @@ pub fn show(p: &Profile, opts: &ShowOptions) -> Show {
     let window = if opts.ipod { 15 * 60 } else { 12 * 3600 };
     let had_today = opts.history.shows.iter().any(|sh| sh.ipod == opts.ipod && p.now - sh.at < window && sh.sets.iter().any(|s| s.kind.starts_with("sign_") || s.kind.starts_with("scorpio")));
     if !had_today && opts.sign.is_some() {
-        let mut order = [Kind::SignMood, Kind::SignBorn];
+        let mut order = [Kind::SignMood, Kind::SignBorn, Kind::Lane];
         if b.rng.below(3) == 0 {
             order.reverse();
         }
@@ -2112,7 +2314,7 @@ pub fn show(p: &Profile, opts: &ShowOptions) -> Show {
         // Try this slot's kinds (not the last two used), then the others.
         let mut tries: Vec<Kind> = Vec::new();
         for s in 0..3 {
-            let choices: Vec<(Kind, f64)> = SLOTS[(slot + s) % 3].iter().filter(|(k, _)| !last_kinds.iter().rev().take(2).any(|l| l == k) && last_kinds.iter().filter(|l| *l == k).count() < 2)
+            let choices: Vec<(Kind, f64)> = SLOTS[(slot + s) % 3].iter().filter(|(k, _)| (*k != Kind::Lane || !p.taste.lanes.is_empty()) && !last_kinds.iter().rev().take(2).any(|l| l == k) && last_kinds.iter().filter(|l| *l == k).count() < 2)
                 // Kinds of set the last show had come up less.
                 .map(|&(k, w)| (k, if b.memory.last_kinds.contains(k.id()) { w * 0.5 } else { w }))
                 // Sign sets come up three times as often in the sign's season.
@@ -2498,7 +2700,7 @@ mod tests {
             let bright = a % 2 == 0;
             sounds.insert(
                 t.rel.to_lowercase(),
-                Sound { key: 0, loudness_db: -30.0 + 3.0 * s as f32, onset_rate: 1.0 + s as f32 * 0.5, tempo: if bright { 128.0 } else { 80.0 }, beat_strength: 0.5, brightness: if bright { 1800.0 } else { 900.0 } + 200.0 * s as f32, mode: if bright { 0.4 } else { -0.4 } + (a as f32) * 0.01, build_db: if s == 7 { 8.0 } else { 0.0 }, dynamics_db: 10.0 },
+                Sound { key: 0, loudness_db: -30.0 + 3.0 * s as f32, onset_rate: 1.0 + s as f32 * 0.5, tempo: if bright { 128.0 } else { 80.0 }, beat_strength: 0.5, brightness: if bright { 1800.0 } else { 900.0 } + 200.0 * s as f32, mode: if bright { 0.4 } else { -0.4 } + (a as f32) * 0.01, build_db: if s == 7 { 8.0 } else { 0.0 }, dynamics_db: 10.0, feel: None },
             );
         }
         let mood = mood_map(&p, &sounds, &crate::dj_style::of_songs(&p));
@@ -2574,6 +2776,58 @@ mod tests {
             .find(|s| s.kind == "sign_mood")
             .expect("a Leo set");
         assert!(fire.title.starts_with("Leo:") && fire.why.contains("Leo") && !fire.why.contains("Scorpio") && !fire.intro.contains('{'), "{fire:?}");
+    }
+
+    #[test]
+    fn sets_go_by_feel_once_songs_have_been_heard() {
+        use crate::dj_feel::tests::like;
+        use crate::dj_news::NewsCache;
+        let lib: Vec<Track> = (0..400).map(|i| track(&format!("A{}/{i}.mp3", i % 50), &format!("Artist {}", i % 50), &format!("Song {i}"), 1, 1990 + (i / 50) as u32, "Rock")).collect();
+        let p = Profile::new(songs(&lib), NOW);
+        // Every ten artists share a sound, whatever the year.
+        let feels = ["sign/scorpio/velvet", "sign/scorpio/shadow", "tone/funky", "tone/joyful", "tone/stately"];
+        let group = |rel: &str| rel[1..].split('/').next().unwrap().parse::<usize>().unwrap() % 5;
+        let sounds: HashMap<String, Sound> = lib.iter().map(|t| (t.rel.to_lowercase(), Sound { loudness_db: -20.0, feel: Some(like(feels[group(&t.rel)])), ..Default::default() })).collect();
+        let opts = |seed: u64, history: History| ShowOptions { sign: Some(Sign::Scorpio), minutes: 120, seed, history, news: NewsCache::default(), sounds: sounds.clone(), ipod: false };
+        let (mut sides, mut same, mut all) = (HashSet::new(), 0, 0);
+        for seed in 0..30 {
+            for set in show(&p, &opts(seed, History::default())).sets {
+                assert!(!set.intro.contains('{') && !set.why.contains('{'), "{set:?}");
+                if set.kind == "sign_mood" {
+                    let name = set.title.strip_prefix("Scorpio: ").expect("a side in the title").to_string();
+                    assert!(set.intro.contains(&lower_the(&name)) && set.why.contains(&name), "{set:?}");
+                    if name == "The Velvet Devotee" {
+                        assert!(set.picks.iter().all(|k| group(&k.rel) == 0), "{set:?}");
+                    }
+                    sides.insert(name);
+                } else if set.kind == "year" {
+                    all += 1;
+                    same += usize::from(set.picks.iter().all(|k| group(&k.rel) == group(&set.picks[0].rel)));
+                }
+            }
+        }
+        assert!(sides.len() >= 7, "{sides:?}");
+        assert!(all > 0 && same * 10 >= all * 9, "{same} of {all} year sets hold together");
+        // The next days bring other sides.
+        let mut h = History::default();
+        let mut seen = Vec::new();
+        for day in 0..8 {
+            let sh = show(&p, &opts(99 + day, h.clone()));
+            if let Some(s) = sh.sets.iter().find(|s| s.kind == "sign_mood") {
+                assert!(day > 3 || !seen.contains(&s.theme), "{} again after {seen:?}", s.theme);
+                seen.push(s.theme.clone());
+            }
+            h.record(&sh, NOW - (8 - day as i64) * DAY);
+        }
+        assert!(seen.len() >= 4, "{seen:?}");
+        // The listener's own lanes, and less of what they avoid.
+        let mut mine = Profile::new(songs(&lib), NOW);
+        mine.taste.lanes = vec![crate::dj_taste::Lane { name: "Big rooms".into(), artists: vec!["Artist 4".into(), "Nobody here".into()], say: "Strings and all.".into() }];
+        mine.taste.avoid = vec!["club".into()];
+        let lane = (0..20).flat_map(|s| show(&mine, &opts(s, History::default())).sets).find(|s| s.kind == "lane").expect("a lane set");
+        assert!(lane.title == "Big rooms" && lane.picks.iter().all(|k| group(&k.rel) == 4) && !lane.intro.contains('{'), "{lane:?}");
+        let daily = sign_daily(&p, &opts(1, History::default()), 15);
+        assert!(daily.len() >= 10 && daily[0].why.starts_with("Scorpio daily · The "), "{daily:?}");
     }
 
     #[test]

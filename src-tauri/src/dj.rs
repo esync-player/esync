@@ -4,6 +4,7 @@
 use crate::player::{library_db, library_root, views, PlayerState, TrackView};
 use crate::{err, load_settings, playlists, CmdResult};
 use rbsync_core::dj::{self, Profile, ShowOptions, SkipStats, Song, Station, StationId, Status};
+use rbsync_core::dj_taste::{Taste, AVOID};
 use rbsync_core::pathmap::{from_rockbox_abs, PathMap};
 use rbsync_core::smart;
 use serde::{Deserialize, Serialize};
@@ -169,6 +170,7 @@ struct Inputs {
     liked: HashSet<String>,
     bans: HashSet<String>,
     now: i64,
+    taste: Taste,
 }
 
 fn inputs(app: &AppHandle, st: &PlayerState) -> CmdResult<Inputs> {
@@ -185,6 +187,7 @@ fn inputs(app: &AppHandle, st: &PlayerState) -> CmdResult<Inputs> {
         liked: liked(app),
         bans: db.dj_bans().map_err(err)?.into_iter().map(|r| r.to_lowercase()).collect(),
         now: now(),
+        taste: db.taste().map_err(err)?,
     })
 }
 
@@ -202,12 +205,34 @@ impl Inputs {
                 Song { track: &v.track, rating: v.rating, plays, last_played: last_full, liked: self.liked.contains(&k), skips, banned: self.bans.contains(&k) }
             })
             .collect();
-        Profile::new(songs, self.now)
+        let mut p = Profile::new(songs, self.now);
+        p.taste = self.taste.clone();
+        p
     }
 }
 
 fn seed() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64 & ((1 << 53) - 1)).unwrap_or(1)
+}
+
+#[derive(Serialize)]
+pub struct TasteView {
+    taste: Taste,
+    /// What can be avoided: (id, as shown).
+    avoidable: Vec<(&'static str, &'static str)>,
+}
+
+/// What the listener has told the DJ about their taste.
+#[tauri::command]
+pub fn dj_taste(app: AppHandle) -> CmdResult<TasteView> {
+    Ok(TasteView { taste: library_db(&app)?.taste().map_err(err)?, avoidable: AVOID.to_vec() })
+}
+
+#[tauri::command]
+pub fn dj_set_taste(app: AppHandle, taste: Taste) -> CmdResult<Taste> {
+    let taste = Taste { at: now(), ..taste }.tidy();
+    library_db(&app)?.set_taste(&taste).map_err(err)?;
+    Ok(taste)
 }
 
 #[tauri::command]

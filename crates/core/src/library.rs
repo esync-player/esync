@@ -539,11 +539,15 @@ impl LibraryDb {
 
     /// Something that changes whenever ratings, plays, listens, bans or the
     /// song index change, to tell whether a new snapshot is worth sharing.
+    /// While the DJ is working through the library, what it has heard counts
+    /// now and then, and once more when it's done.
     pub fn fingerprint(&self) -> Result<String> {
         let q = "SELECT (SELECT count(*) || ':' || ifnull(max(updated), 0) || ':' || ifnull(sum(stars), 0) FROM ratings) || '|' ||
                         (SELECT count(*) || ':' || ifnull(sum(count), 0) FROM plays) || '|' ||
                         (SELECT count(*) FROM listens) || '|' || (SELECT count(*) FROM dj_bans) || '|' ||
                         (SELECT count(*) || ':' || ifnull(max(at), 0) || ':' || ifnull(sum(is_on), 0) FROM sleep_folders) || '|' ||
+                        ifnull((SELECT v FROM meta WHERE k = 'dj_taste'), '') || '|' ||
+                        (SELECT ifnull(CASE WHEN sum(version < 100) > 0 THEN sum(version >= 100) / 2500 ELSE sum(version >= 100) END, 0) FROM sounds WHERE json <> '{}') || '|' ||
                         (SELECT count(*) || ':' || ifnull(max(mtime), 0) FROM tracks)";
         Ok(self.conn.query_row(q, [], |r| r.get(0))?)
     }
@@ -623,6 +627,10 @@ impl LibraryDb {
             .collect();
         let changed: Vec<(String, u8)> = newer.iter().map(|(rel, stars, _)| (rel.clone(), *stars)).collect();
         self.set_ratings(&newer)?;
+        let theirs = other.taste()?;
+        if theirs.at > self.taste()?.at {
+            self.set_taste(&theirs)?;
+        }
         // Before the plays: sleep sounds' plays don't come across. The later
         // choice counts.
         {

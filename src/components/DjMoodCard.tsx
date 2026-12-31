@@ -1,8 +1,8 @@
 // Mood sets need the DJ to have listened to your songs: progress, and a switch.
 import { useEffect, useState } from "react";
-import { Box, FormControlLabel, LinearProgress, MenuItem, Stack, Switch, TextField, Typography } from "@mui/material";
+import { Box, Button, FormControlLabel, LinearProgress, MenuItem, Stack, Switch, TextField, Typography } from "@mui/material";
 import FavoriteIcon from "@mui/icons-material/Favorite";
-import { api, DjSettings } from "../api";
+import { AnalysisStatus, api, DjSettings } from "../api";
 
 const SIGNS: [string, string, string][] = [
   ["aries", "Aries", "Mar 21 - Apr 19"],
@@ -20,7 +20,7 @@ const SIGNS: [string, string, string][] = [
 ];
 
 export default function DjMoodCard({ settings, onSettings }: { settings: DjSettings; onSettings: (s: DjSettings) => void }) {
-  const [st, setSt] = useState<{ done: number; total: number; running: boolean } | null>(null);
+  const [st, setSt] = useState<AnalysisStatus | null>(null);
   useEffect(() => {
     const load = () => api.djAnalysisStatus().then(setSt).catch(() => {});
     load();
@@ -37,9 +37,9 @@ export default function DjMoodCard({ settings, onSettings }: { settings: DjSetti
         <Typography variant="h6" sx={{ fontWeight: 700 }}>Moods</Typography>
       </Stack>
       <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-        The DJ listens to each song once, on your PC, to tell bright from dark and calm from intense. That gives feel-good,
-        calm, in-your-feelings, dark and intense, and heavy-to-hopeful sets. Pick your star sign for a daily set in its mood, plus artists
-        born under it (more of them in your sign's season).
+        The DJ listens to each song once, on your PC, to learn how it feels: tender, funky, brooding, wistful and more. It
+        uses that to put songs together that belong together, and tells you what they share. Pick your star sign for a daily set that
+        shows a different side of it each time, plus artists born under it (more of them in your sign's season).
       </Typography>
       <TextField select size="small" label="Your star sign" value={settings.star_sign ?? ""} sx={{ mt: 1.5, width: 260 }}
         onChange={(e) => onSettings({ ...settings, star_sign: e.target.value })}>
@@ -51,9 +51,24 @@ export default function DjMoodCard({ settings, onSettings }: { settings: DjSetti
       {on && st && st.total > 0 && (
         <Box sx={{ mt: 1 }}>
           <Typography variant="body2">
-            {st.done >= st.total ? `Listened to all ${st.total.toLocaleString()} songs.` : `Listened to ${st.done.toLocaleString()} of ${st.total.toLocaleString()} songs${st.running ? "" : " (paused)"}. Mood sets start once a few dozen are done.`}
+            {st.done >= st.total ? `Listened to all ${st.total.toLocaleString()} songs.` : `Listened to ${st.done.toLocaleString()} of ${st.total.toLocaleString()} songs${st.running ? "" : " (paused)"}.${st.done < 50 ? " Mood sets start once a few dozen are done." : ""}`}
           </Typography>
           {st.done < st.total && <LinearProgress variant="determinate" value={pct} sx={{ mt: 0.5, borderRadius: 1 }} />}
+          {st.to_hear > 0 && (
+            <>
+              <Typography variant="body2" sx={{ mt: 1 }}>
+                {st.heard >= st.to_hear ? "Knows how all of them feel." : `Knows how ${st.heard.toLocaleString()} of ${st.to_hear.toLocaleString()} feel${st.running ? "" : " (paused)"}. This takes a few hours and carries on whenever eSync is open.`}
+              </Typography>
+              {st.heard < st.to_hear && <LinearProgress variant="determinate" value={(st.heard / st.to_hear) * 100} sx={{ mt: 0.5, borderRadius: 1 }} />}
+            </>
+          )}
+          {st.can_get_ear && (
+            <Box sx={{ mt: 1.5 }}>
+              <Typography variant="body2">With a listening model (a 60 MB download), the DJ can hear how your songs feel. It runs on this computer.</Typography>
+              <Button variant="contained" sx={{ mt: 1 }} onClick={() => api.djHear().then(() => api.djAnalysisStatus()).then(setSt).catch(() => {})}>Get the listening model</Button>
+            </Box>
+          )}
+          {st.problem && <Typography variant="body2" color="error" sx={{ mt: 1 }}>The DJ couldn't listen for how songs feel: {st.problem}</Typography>}
         </Box>
       )}
     </Box>

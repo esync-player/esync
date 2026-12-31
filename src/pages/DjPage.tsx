@@ -14,6 +14,7 @@ import { api, DjHeldBack, DjPick, DjSettings, DjShow, DjStation, formatTime, Tra
 import DjVoiceCard from "../components/DjVoiceCard";
 import PhoneVoiceCard from "../components/PhoneVoiceCard";
 import DjNewsCard from "../components/DjNewsCard";
+import DjTasteCard from "../components/DjTasteCard";
 import DjMoodCard from "../components/DjMoodCard";
 import CrossfadeSetting from "../components/CrossfadeSetting";
 import { usePlayer } from "../player/PlayerContext";
@@ -276,6 +277,7 @@ export default function DjPage({ notify }: { notify: Notify }) {
       {settings && <DjNewsCard settings={settings} onSettings={saveSettings} />}
 
       {settings && <DjMoodCard settings={settings} onSettings={saveSettings} />}
+      <DjTasteCard />
 
       <Box sx={{ bgcolor: "background.paper", borderRadius: 4, p: isPhone ? 2 : 3 }}>
         <Typography variant="h6" sx={{ fontWeight: 700, mb: 1.5 }}>Between songs</Typography>

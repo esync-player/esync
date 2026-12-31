@@ -882,7 +882,7 @@ fn share(p: &Profile, styles: &[Styles], a: &Angle, cand: &mut [(usize, f64)]) {
 
 /// Demos, spoken pieces and karaoke don't belong in a show; remixes and live
 /// takes seldom do. Christmas songs wait for December, or to be asked for.
-fn version(t: &crate::library::Track, december: bool, christmas: bool) -> f64 {
+pub(crate) fn version(t: &crate::library::Track, december: bool, christmas: bool) -> f64 {
     let title = words_of(&t.title);
     let has = |w: &[&str]| title.iter().any(|x| w.contains(&x.as_str()));
     let odd = if has(&["demo", "karaoke", "commentary", "instrumental", "acapella", "acappella", "cappella", "memo", "interview", "outtake", "rehearsal", "reprise", "interlude", "narration", "prayer", "spoken", "speech", "monologue", "dialogue"]) {
@@ -1007,13 +1007,16 @@ pub fn show_judged(p: &Profile, opts: &ShowOptions, ask: &Ask, mut judge: Option
         // metal you have.
         let best = open.iter().filter(|&&i| suits(b.styles[i], &set) > 0.5).map(|&i| off(i)).fold(f64::MAX, f64::min);
         let best = if best == f64::MAX { open.iter().map(|&i| off(i)).fold(f64::MAX, f64::min) } else { best };
+        // How the scene sounds, for songs the DJ has properly listened to.
+        let scene = format!("scene/{}", set.title);
+        let heard = |i: usize| b.heard.place(&scene, i).map_or(1.0, |x| 0.02 + (-((1.0 - x) / 0.18).powi(2)).exp());
         let mut cand: Vec<(usize, f64)> = open
             .iter()
             .map(|&i| {
                 let fit = (-((off(i) - best).max(0.0) / 0.15).powi(2)).exp();
                 let title = words_of(&p.songs[i].track.title);
                 let word = if set.words.iter().any(|w| title.contains(w)) { 2.5 } else { 1.0 };
-                (i, base[&i] * fit * suits(b.styles[i], &set) * word)
+                (i, base[&i] * fit * suits(b.styles[i], &set) * word * heard(i))
             })
             .filter(|(_, w)| *w > 1e-9)
             .collect();

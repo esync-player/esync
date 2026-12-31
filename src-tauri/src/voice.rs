@@ -201,7 +201,7 @@ fn download(url: &str, dest: &Path, expected: u64, cancel: &AtomicBool, progress
 fn install_part(l: &Layout, p: &Part, cancel: &AtomicBool, emit: &dyn Fn(SetupEvent)) -> CmdResult<()> {
     let progress = |done, total| emit(SetupEvent::Progress { part: p.id.into(), label: p.label.into(), done, total });
     // Models are bare files.
-    if p.id == "llm-model" || p.id.starts_with("studio-") {
+    if p.id == "llm-model" || p.id == dv::EAR_MODEL.id || p.id.starts_with("studio-") {
         return download(p.url, &l.llm_model(p.dest), p.size, cancel, &progress);
     }
     let name = p.url.rsplit('/').next().unwrap_or("download");
@@ -218,6 +218,43 @@ fn install_part(l: &Layout, p: &Part, cancel: &AtomicBool, emit: &dyn Fn(SetupEv
     dv::unpack(&archive, &l.root.join(p.dest)).map_err(err)?;
     let _ = std::fs::remove_file(&archive);
     Ok(())
+}
+
+/// What the DJ listens to songs with, if it's here: (engine, model).
+#[cfg(not(mobile))]
+pub(crate) fn ear(app: &AppHandle) -> Option<(PathBuf, PathBuf)> {
+    let l = layout(app).ok()?;
+    let model = l.llm_model(dv::EAR_MODEL.dest);
+    Some((l.ear_engine()?, model)).filter(|(_, m)| m.is_file())
+}
+
+/// Is the DJ's voice program here? Then the listening model is a small
+/// addition to it, and comes by itself.
+#[cfg(not(mobile))]
+pub(crate) fn has_ear_engine(app: &AppHandle) -> bool {
+    layout(app).is_ok_and(|l| l.ear_engine().is_some())
+}
+
+/// Download what listening needs. Waits its turn behind a voice setup.
+#[cfg(not(mobile))]
+pub(crate) fn get_ear(app: &AppHandle) -> CmdResult<(PathBuf, PathBuf)> {
+    let st = app.state::<VoiceState>();
+    while st.setup_running.swap(true, Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    let done = (|| {
+        let l = layout(app)?;
+        let never = AtomicBool::new(false);
+        if l.ear_engine().is_none() {
+            install_part(&l, &dv::EAR_ENGINE, &never, &|_| {})?;
+        }
+        if !l.llm_model(dv::EAR_MODEL.dest).is_file() {
+            install_part(&l, &dv::EAR_MODEL, &never, &|_| {})?;
+        }
+        Ok(())
+    })();
+    st.setup_running.store(false, Ordering::SeqCst);
+    done.and_then(|()| ear(app).ok_or_else(|| "The listening model isn't there after downloading it.".into()))
 }
 
 /// Download and unpack whatever the voice is missing, in the background.

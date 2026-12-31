@@ -17,6 +17,8 @@ pub mod blend;
 pub mod decode;
 pub mod dsp;
 pub mod engine;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod listen;
 pub mod output;
 pub mod pipe;
 pub mod queue;

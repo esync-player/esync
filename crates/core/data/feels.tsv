@@ -1,0 +1,267 @@
+# What the DJ listens for: a name, then descriptions (split by ";") that
+# scripts/make-feels.py turns into feels.bin with the listening model.
+sign/scorpio/velvet	warm, tender, devoted slow love song with rich bass and close, intimate vocals;slow-burning neo-soul ballad, lush and safe
+sign/scorpio/wit	cheeky, sarcastic, witty song with a crisp bouncy groove and attitude;swaggering, theatrical, funny and sharp-tongued
+sign/scorpio/phoenix	soaring anthem of survival that builds from tension into a huge uplifting release;triumphant, cathartic, powerful vocals, rising up again
+sign/scorpio/strategist	sleek, hypnotic, controlled mid-tempo groove, nocturnal and minimal;cool, composed trip-hop with a steady pulse
+sign/scorpio/hedonist	sultry funky late-night groove with rubbery bass, confident and flirtatious;sexy, glossy club R&B made for moving hips
+sign/scorpio/truth	lyric-driven storytelling song with a serious message, soulful and honest;thoughtful protest song, folk or conscious hip-hop
+sign/scorpio/recluse	warm, peaceful, unhurried music for being happily alone at home;soft acoustic guitar and mellow gentle soul
+sign/scorpio/protector	resolute, stomping, powerhouse song about standing your ground;sturdy classic rock or soul with backbone and conviction
+sign/scorpio/shadow	dark, raw, brooding and intense with distorted guitars and industrial grit;haunting whisper that turns into a wall of sound, anguish and catharsis
+sign/scorpio/nostalgic	wistful, bittersweet, nostalgic song with aching chords and cinematic warmth;sweeping mid-tempo ballad full of memories
+sign/aries/trailblazer	adrenaline-fuelled driving rock with punchy drums and raw guitars
+sign/aries/optimist	bright, bouncy, joyful upbeat pop
+sign/aries/warrior	stripped-down, vulnerable, heart-on-sleeve confession
+sign/aries/spark	fast, kinetic, high-energy music for moving your body
+sign/taurus/epicurean	luxurious slow soul with rich analog bass, warm and sensual
+sign/taurus/anchor	steady, grounded, earthy groove that never rushes
+sign/taurus/romantic	warm, patient, tender love song with acoustic textures
+sign/taurus/storm	powerful, stormy, belting vocals over a stomping beat
+sign/gemini/talker	fast-talking, witty wordplay over a bouncy beat
+sign/gemini/polymath	genre-blending, quirky, colourful and always changing
+sign/gemini/overthinker	restless, anxious, introspective late-night song
+sign/gemini/trickster	playful, campy, ironic bright synth-pop
+sign/cancer/hearth	warm vocal harmonies, comforting and friendly, like home
+sign/cancer/archivist	nostalgic, sentimental song full of old memories
+sign/cancer/shell	tough, punchy pop with attitude and a guarded heart
+sign/cancer/intuitive	intimate, delicate, emotional and dreamy
+sign/leo/host	warm, generous, celebratory disco with strings and brass
+sign/leo/star	glamorous, dramatic, showstopping pop with huge vocals
+sign/leo/tender	grand, sincere, romantic ballad
+sign/leo/champion	stadium-sized triumphant singalong anthem
+sign/virgo/craft	immaculate, precise, tight studio musicianship with a crisp groove
+sign/virgo/caretaker	gentle, tender, understated acoustic song
+sign/virgo/critic	clever, observant, dry-humoured storytelling song
+sign/virgo/sensualist	velvety, smooth, sensual R&B groove
+sign/libra/curator	elegant, polished, beautiful pop with lush harmonies
+sign/libra/charmer	smooth, charming, breezy feel-good groove
+sign/libra/velvet	graceful but defiant song, controlled strength
+sign/libra/torn	dreamy, romantic, yearning indie pop
+sign/sagittarius/road	driving open-road rock song about freedom
+sign/sagittarius/philosopher	honest, wry, meaningful song about life
+sign/sagittarius/chaos	wild, rowdy, upbeat party song
+sign/sagittarius/seeker	expansive, restless, longing song that opens up wide
+sign/capricorn/architect	determined, steady, resilient song with timeless production
+sign/capricorn/realist	dry, dark-humoured, plain-spoken song
+sign/capricorn/softie	quiet, melancholy, tender and restrained
+sign/capricorn/unwinder	moody, stylish late-night groove, dark and glamorous
+sign/aquarius/visionary	futuristic, experimental electronic music with crisp beats
+sign/aquarius/rebel	rebellious, communal, hopeful protest song
+sign/aquarius/analyst	cool, detached, precise synth-pop
+sign/aquarius/offbeat	quirky, unusual, affectionate love song
+sign/pisces/dreamer	washed-out, dreamy, reverb-soaked shoegaze and ethereal pop
+sign/pisces/empath	compassionate, aching, healing slow song
+sign/pisces/trickster	whimsical, psychedelic, surreal and playful
+sign/pisces/mystic	hypnotic, floating, spiritual and mysterious
+tone/brooding	dark, brooding, menacing
+tone/haunting	haunting, mysterious, eerie
+tone/heavy	heavy, aggressive, distorted guitars
+tone/raw	raw, gritty, unpolished
+tone/aching	sad, heartbroken, aching
+tone/tender	tender, gentle, loving
+tone/warm	warm, cozy, comforting
+tone/dreamy	dreamy, floating, ethereal
+tone/hushed	quiet, sparse, hushed and intimate
+tone/hypnotic	hypnotic, repetitive, trance-like pulse
+tone/sultry	sultry, sensual, slow late-night groove
+tone/funky	funky, bass-driven groove that makes you dance
+tone/swaggering	confident, swaggering, cocky
+tone/defiant	defiant, rebellious, fighting back
+tone/soaring	soaring, triumphant, anthemic and epic
+tone/joyful	joyful, uplifting, feel-good
+tone/sunny	sunny, breezy, carefree
+tone/wistful	wistful, nostalgic, bittersweet
+tone/dramatic	dramatic, theatrical, powerhouse vocals
+tone/euphoric	euphoric club dance music
+tone/sleek	sleek, polished, nocturnal synths
+tone/rootsy	rootsy, acoustic, earthy storytelling
+tone/soulful	soulful, heartfelt soul singing
+tone/restless	restless, anxious, tense
+tone/playful	playful, quirky, funny
+tone/stately	orchestral, grand, cinematic
+mood/feel_good	joyful, uplifting, feel-good song;happy, bright and lively
+mood/calm	calm, peaceful, dreamy;warm, gentle and relaxed
+mood/feelings	sad, heartbroken, lonely song;slow, aching and emotional ballad
+mood/dark	dark, brooding, menacing;deep, dark and intense
+skip/filler	spoken word, interlude or skit;silence, noise or sound effects
+scene/Snow coming down	very calm, warm ambient, classical, dream pop, folk music for a snowy mood. The snow's coming down and everything has gone quiet.
+scene/Frost on the window	gentle, warm dream pop, trip hop, indie, electronic music for a snowy mood. Look out through the frost for a while.
+scene/Footprints in the snow	gentle, warm folk, indie, singer-songwriter, country music for a snowy mood. A slow walk through fresh snow.
+scene/By the fire	gentle, warm folk, singer-songwriter, jazz, country music for a cozy mood. Pull a chair up to the fire.
+scene/Blankets and old records	gentle, happy soul, jazz, standards, blues music for a cozy mood. A blanket, a warm drink and some old records.
+scene/Lamps down low	gentle, warm r&b, soul, trip hop, jazz music for a cozy mood. Turn the big light off. The lamps will do.
+scene/Nowhere to be	gentle, happy singer-songwriter, folk, classic rock, soul music for a cozy mood. There's nowhere you need to be.
+scene/Rain on the glass	very calm, wistful jazz, ambient, trip hop, classical music for a rainy day mood. Rain on the glass, and no hurry.
+scene/Grey skies	gentle, wistful indie, dream pop, post-punk, singer-songwriter music for a rainy day mood. Grey skies suit some songs better than blue ones do.
+scene/Under one umbrella	gentle, warm soul, r&b, standards, folk music for a rainy day mood. Two people, one umbrella.
+scene/Puddles and streetlights	gentle, wistful trip hop, electronic, synth-pop, r&b music for a rainy day mood. Streetlights in every puddle.
+scene/After midnight	gentle, wistful r&b, soul, trip hop, jazz music for a late night mood. It's after midnight, and the good songs come out.
+scene/City lights	mid-tempo, warm synth-pop, electronic, r&b, new wave music for a late night mood. The city's still awake, just quieter.
+scene/Last one awake	very calm, wistful dream pop, ambient, singer-songwriter, trip hop music for a late night mood. Everyone else has gone to bed.
+scene/Smoke and piano	gentle, warm jazz, blues, standards, soul music for a late night mood. A small bar, a piano, last orders.
+scene/Pulling away	mid-tempo, wistful synth-pop, electronic, new wave, dream pop music for a night drive mood. Engine on, lights on, nobody else about.
+scene/Neon in the mirror	mid-tempo, warm synth-pop, electronic, post-punk, house music for a night drive mood. Neon in the mirror and an open lane ahead.
+scene/Empty highway	mid-tempo, wistful alternative rock, indie, classic rock, trip hop music for a night drive mood. Nothing but white lines now.
+scene/Nearly home	gentle, warm r&b, soul, dream pop, electronic music for a night drive mood. Nearly home. Take the long way.
+scene/Feet up	gentle, happy soul, folk, singer-songwriter, classic rock music for a mellow mood. Feet up. Nothing needs doing.
+scene/Slow and smooth	gentle, warm r&b, soul, jazz, trip hop music for a mellow mood. Smooth ones now, nice and slow.
+scene/Drifting	very calm, warm dream pop, ambient, electronic, indie music for a mellow mood. Let these drift past.
+scene/Sun through the curtains	gentle, happy indie, folk, reggae, singer-songwriter music for a mellow mood. A lazy one, with the sun through the curtains.
+scene/Breathe out	very calm, warm ambient, classical, folk, jazz music for a calm mood. Breathe out. That's all you have to do.
+scene/Still water	very calm, warm singer-songwriter, folk, dream pop, classical music for a calm mood. Quiet songs, like still water.
+scene/Soft voices	gentle, warm soul, jazz, standards, singer-songwriter music for a calm mood. Soft voices and not much else.
+scene/Put it down	gentle, warm soul, r&b, singer-songwriter, trip hop music for a unwinding mood. Whatever today was, put it down now.
+scene/Shoulders down	very calm, warm ambient, folk, jazz, dream pop music for a unwinding mood. Shoulders down. Slower ones from here.
+scene/Better already	gentle, happy soul, folk, reggae, classic rock music for a unwinding mood. See, that's better already.
+scene/Lights out	very calm, warm ambient, classical, folk, dream pop music for a sleepy mood. Lights out. Stay as long as you like.
+scene/Almost asleep	very calm, warm ambient, classical, jazz, singer-songwriter music for a sleepy mood. Quieter still.
+scene/Take it easy	gentle, warm soul, folk, singer-songwriter, jazz music for a easy mood. You've done enough. These ones do the work.
+scene/Eyes half shut	very calm, warm ambient, dream pop, trip hop, classical music for a easy mood. No need to do anything but listen.
+scene/Let it out	gentle, sad singer-songwriter, soul, folk, pop music for a sad mood. Sometimes you just need to let it out.
+scene/The empty room	very calm, sad classical, dream pop, trip hop, folk music for a sad mood. It gets quiet in here.
+scene/Sad guitars	gentle, sad alternative rock, indie, country, blues music for a sad mood. Nobody does sad like a guitar does.
+scene/A little light	gentle, warm soul, indie, singer-songwriter, folk music for a sad mood. A little light coming in, right at the end.
+scene/The day it ended	gentle, sad singer-songwriter, soul, r&b, country music for a heartbroken mood. It still hurts. These people know.
+scene/Nobody picks up	gentle, sad r&b, pop, indie, alternative rock music for a heartbroken mood. Don't call them. Play this instead.
+scene/Better off	lively, warm pop, soul, hip hop, alternative rock music for a heartbroken mood. And here's the bit where you're better off.
+scene/An empty chair	gentle, wistful singer-songwriter, folk, soul, country music for a missing someone mood. Some people leave an empty chair wherever you go.
+scene/Miles away	gentle, wistful indie, dream pop, r&b, alternative rock music for a missing someone mood. Miles away, and still the first person you'd tell.
+scene/Old photographs	gentle, warm classic rock, soul, new wave, folk music for a missing someone mood. You kept the photographs. Of course you did.
+scene/When you're back	mid-tempo, warm soul, pop, indie, singer-songwriter music for a missing someone mood. Until next time, then.
+scene/Half a smile	gentle, wistful indie, singer-songwriter, folk, new wave music for a bittersweet mood. Happy and sad, at the same time.
+scene/Last day of summer	gentle, warm dream pop, synth-pop, indie, classic rock music for a bittersweet mood. Like the last day of summer.
+scene/What could've been	gentle, wistful soul, r&b, trip hop, singer-songwriter music for a bittersweet mood. Think about it for a minute, then let it go.
+scene/Table for one	gentle, sad jazz, blues, singer-songwriter, standards music for a lonely mood. Table for one.
+scene/Talking to the walls	gentle, sad indie, dream pop, post-punk, trip hop music for a lonely mood. Good company, these songs.
+scene/Someone's out there	gentle, warm soul, folk, synth-pop, indie music for a lonely mood. Somebody out there is playing this one too.
+scene/Low clouds	gentle, sad post-punk, trip hop, dream pop, singer-songwriter music for a gloomy mood. Low clouds, and they're staying.
+scene/Heavy air	mid-tempo, sad post-punk, alternative rock, industrial, electronic music for a gloomy mood. Heavier air now.
+scene/Straight from the heart	gentle, wistful soul, singer-songwriter, r&b, blues music for a emotional mood. No tricks in these, just feeling.
+scene/Big quiet songs	gentle, wistful folk, classical, indie, singer-songwriter music for a emotional mood. Quiet songs about big things.
+scene/Let it swell	mid-tempo, warm alternative rock, film score, indie, soul music for a emotional mood. And let this one swell.
+scene/Shadows	gentle, wistful trip hop, post-punk, dream pop, electronic music for a moody mood. Shadows on the wall.
+scene/Slow burn	mid-tempo, wistful r&b, alternative rock, trip hop, synth-pop music for a moody mood. A slow burn, this set.
+scene/Low and cinematic	gentle, wistful film score, ambient, electronic, dream pop music for a moody mood. Close your eyes and there's a film in it.
+scene/Lights go out	mid-tempo, sad post-punk, trip hop, film score, ambient music for a dark mood. Lights out. Don't look behind you.
+scene/Something in the walls	lively, sad industrial, electronic, post-punk, synth-pop music for a dark mood. There's something in the walls.
+scene/Black leather	lively, sad post-punk, industrial, metal, alternative rock music for a dark mood. Boots on, collar up.
+scene/Old mixtapes	mid-tempo, warm new wave, pop, alternative rock, r&b music for a nostalgic mood. Somebody made you a tape with these on it.
+scene/The back seat	mid-tempo, warm classic rock, soul, country, singer-songwriter music for a nostalgic mood. Back seat, windows down, someone else's radio.
+scene/School disco	lively, happy pop, dance-pop, disco, synth-pop music for a nostalgic mood. You knew all the words then. You still do.
+scene/Half asleep	very calm, warm dream pop, ambient, classical, electronic music for a dreamy mood. Half asleep and halfway up.
+scene/Floating	gentle, warm dream pop, electronic, indie, trip hop music for a dreamy mood. Feet off the floor.
+scene/Another planet	gentle, warm synth-pop, electronic, ambient, classic rock music for a dreamy mood. Further out now.
+scene/Leaving the ground	mid-tempo, warm electronic, synth-pop, film score, classic rock music for a space mood. Three, two, one.
+scene/Weightless	very calm, warm ambient, classical, dream pop, electronic music for a space mood. Nothing weighs anything up here.
+scene/Far side of the moon	gentle, wistful trip hop, electronic, classic rock, ambient music for a space mood. No signal on this side.
+scene/Neon and rain	mid-tempo, wistful synth-pop, trip hop, electronic, film score music for a neon city mood. Neon signs, wet streets, no names.
+scene/Machines awake	lively, wistful industrial, electronic, house, synth-pop music for a neon city mood. The machines are up all night too.
+scene/Rooftop, 3 a.m.	gentle, wistful ambient, dream pop, trip hop, electronic music for a neon city mood. Up on the roof it's almost peaceful.
+scene/Chase scene	high-energy, wistful electronic, industrial, house, alternative rock music for a neon city mood. Don't stop now, they've seen you.
+scene/Candles	gentle, warm soul, jazz, standards, r&b music for a romantic mood. Light the candles.
+scene/Slow dance	gentle, happy soul, standards, country, singer-songwriter music for a romantic mood. There's room to dance in here, if you're slow about it.
+scene/Hands across the table	gentle, happy folk, indie, classic rock, singer-songwriter music for a romantic mood. Hands across the table.
+scene/Stay a while	gentle, warm r&b, trip hop, soul, dream pop music for a romantic mood. Nobody's leaving yet.
+scene/Closer	gentle, warm r&b, soul, trip hop, funk music for a sultry mood. Come a little closer.
+scene/Dim the lights	gentle, warm r&b, trip hop, jazz, soul music for a sultry mood. Dim the lights.
+scene/Turn it up a little	mid-tempo, warm funk, r&b, latin, disco music for a sultry mood. A bit more hips in this one.
+scene/Settle in	gentle, warm ambient, classical, electronic, jazz music for a focused mood. Settle in. These won't get in your way.
+scene/Steady hands	gentle, warm electronic, trip hop, house, film score music for a focused mood. A steady pulse to work to.
+scene/Second wind	mid-tempo, warm electronic, funk, indie, jazz music for a focused mood. A little lift to keep you going.
+scene/Something in the pan	mid-tempo, happy soul, funk, jazz, latin music for a easygoing mood. Something good in the pan.
+scene/Pour another	gentle, happy jazz, standards, soul, r&b music for a easygoing mood. Pour another, there's time.
+scene/Good company	mid-tempo, happy folk, classic rock, singer-songwriter, reggae music for a easygoing mood. Good company and no hurry.
+scene/The plates can wait	gentle, happy r&b, trip hop, soul, jazz music for a easygoing mood. Leave the plates.
+scene/First light	gentle, happy folk, classical, singer-songwriter, ambient music for a morning mood. First light. Easy does it.
+scene/Kettle on	mid-tempo, happy soul, indie, folk, jazz music for a morning mood. Kettle on.
+scene/Out the door	mid-tempo, happy pop, new wave, funk, indie music for a morning mood. Shoes on, out the door.
+scene/Eyes open	lively, happy new wave, alternative rock, funk, pop music for a wide-awake mood. Eyes open. Here we go.
+scene/Sing it out loud	lively, happy classic rock, pop, hard rock, soul music for a wide-awake mood. You know the words, so sing.
+scene/No slowing down	high-energy, happy house, hip hop, punk, electronic music for a wide-awake mood. No slowing down yet.
+scene/Window down	high-energy, happy alternative rock, punk, dance-pop, hard rock music for a wide-awake mood. Window down, cold air, loud chorus.
+scene/Clouds breaking up	mid-tempo, happy indie, folk, soul, singer-songwriter music for a hopeful mood. The clouds are breaking up.
+scene/Head up	mid-tempo, happy soul, pop, classic rock, indie music for a hopeful mood. Head up. You've got this.
+scene/Wide open	lively, happy indie, alternative rock, electronic, new wave music for a hopeful mood. Wide open from here.
+scene/Big grin	lively, happy pop, soul, funk, new wave music for a happy mood. Try not to smile at this one.
+scene/Clap along	lively, happy soul, disco, funk, classic rock music for a happy mood. Clap along if you like.
+scene/Skipping down the street	mid-tempo, happy indie, pop, reggae, folk music for a happy mood. People may stare.
+scene/Good mood, turned up	lively, happy pop, funk, soul, disco music for a feel-good mood. Good mood, turned up.
+scene/Air guitar	lively, happy classic rock, new wave, alternative rock, hard rock music for a feel-good mood. Air guitar is allowed.
+scene/One more chorus	lively, happy dance-pop, pop, synth-pop, indie music for a feel-good mood. One more big chorus.
+scene/The bassline	mid-tempo, happy funk, soul, disco, r&b music for a groovy mood. It's all about the bassline.
+scene/Strut	lively, happy funk, hip hop, disco, new wave music for a groovy mood. Walk like you mean it.
+scene/Late in the groove	mid-tempo, warm house, jazz, soul, reggae music for a groovy mood. Deeper in.
+scene/Windows open	mid-tempo, happy indie, pop, reggae, soul music for a sunny mood. Every window open.
+scene/Sand and salt	lively, happy reggae, latin, classic rock, pop music for a sunny mood. Sand in everything.
+scene/Golden hour	mid-tempo, happy soul, dream pop, folk, electronic music for a sunny mood. The light's going gold.
+scene/Garden party	lively, happy funk, disco, hip hop, soul music for a sunny mood. Somebody lit the grill.
+scene/Tide coming in	gentle, warm ambient, dream pop, folk, classical music for a seaside mood. Listen to the tide for a bit.
+scene/Harbor lights	gentle, warm jazz, soul, folk, singer-songwriter music for a seaside mood. Lights coming on along the harbor.
+scene/Salt in the air	mid-tempo, happy reggae, latin, indie, classic rock music for a seaside mood. Salt in the air and sun on the water.
+scene/Into the trees	gentle, warm folk, ambient, classical, indie music for a outdoors mood. Into the trees.
+scene/Long trail	mid-tempo, happy folk, country, classic rock, indie music for a outdoors mood. One foot, then the other.
+scene/Around the campfire	gentle, happy folk, country, singer-songwriter, blues music for a outdoors mood. Somebody always brings a guitar.
+scene/Door closing behind you	lively, happy soul, indie, classic rock, funk music for a freedom mood. Hear that? That's the door closing behind you.
+scene/Nobody's clock	mid-tempo, happy soul, folk, reggae, singer-songwriter music for a freedom mood. No alarm tomorrow.
+scene/Loud in the car	lively, happy pop, alternative rock, new wave, dance-pop music for a freedom mood. Windows up, volume up, sing.
+scene/What's next	lively, happy indie, electronic, synth-pop, soul music for a freedom mood. Anything you like, from here.
+scene/Leaves turning	gentle, warm folk, jazz, singer-songwriter, classical music for a autumn mood. The leaves are turning.
+scene/Coat weather	gentle, warm indie, trip hop, soul, new wave music for a autumn mood. Coat weather at last.
+scene/Early dark	gentle, wistful dream pop, post-punk, jazz, r&b music for a autumn mood. Dark by five.
+scene/Pulling out of the drive	lively, happy classic rock, indie, new wave, pop music for a road trip mood. Bags in, belts on.
+scene/Open road	lively, happy classic rock, country, alternative rock, hard rock music for a road trip mood. Nothing in front but road.
+scene/Sing with the windows down	lively, happy pop, new wave, soul, dance-pop music for a road trip mood. Everybody knows this one.
+scene/Diner stop	mid-tempo, happy soul, country, folk, blues music for a road trip mood. Time for a coffee and a slice of pie.
+scene/Sleeves up	lively, happy funk, soul, pop, new wave music for a get-it-done mood. Sleeves up. It'll be done in no time.
+scene/Broom for a microphone	lively, happy disco, dance-pop, pop, classic rock music for a get-it-done mood. The broom makes a good microphone.
+scene/Shining	lively, happy house, synth-pop, funk, hip hop music for a get-it-done mood. Nearly there, and look at it shine.
+scene/Chopping board	mid-tempo, happy funk, soul, latin, jazz music for a cooking mood. Knives out, music up.
+scene/On a low heat	gentle, happy jazz, r&b, soul, reggae music for a cooking mood. Turn it down and let it cook.
+scene/Taste this	lively, happy disco, indie, pop, latin music for a cooking mood. Here, taste this.
+scene/Doors open	lively, happy funk, disco, hip hop, pop music for a party mood. Doors are open, coats on the bed.
+scene/Floor's filling up	high-energy, happy dance-pop, house, disco, hip hop music for a party mood. The floor's filling up.
+scene/Peak	high-energy, happy house, dance-pop, electronic, hip hop music for a party mood. This is the one they came for.
+scene/Everybody sings	high-energy, happy pop, classic rock, new wave, dance-pop music for a party mood. Everybody sings, nobody's in tune.
+scene/Mirror ball	lively, happy disco, funk, soul, pop music for a dancing mood. Mirror ball on.
+scene/Hands up	high-energy, happy house, electronic, dance-pop, k-pop music for a dancing mood. Hands up.
+scene/Dirty dancing	lively, warm latin, r&b, hip hop, reggae music for a dancing mood. Lower, and slower.
+scene/Left turn	lively, happy new wave, electronic, funk, latin music for a exciting mood. You didn't see this one coming.
+scene/Off the leash	high-energy, happy punk, house, hip hop, alternative rock music for a exciting mood. Off the leash now.
+scene/Walk out music	high-energy, warm hard rock, hip hop, classic rock, alternative rock music for a anthemic mood. This is what you walk out to.
+scene/Fists in the air	high-energy, happy hard rock, classic rock, punk, pop music for a anthemic mood. Fists in the air.
+scene/The whole stadium	high-energy, happy alternative rock, pop, indie, new wave music for a anthemic mood. Picture the whole stadium singing it.
+scene/Kick the door in	high-energy, warm alternative rock, hard rock, electronic, punk music for a high-energy mood. Straight in, no warm-up.
+scene/Faster	high-energy, warm punk, house, metal, electronic music for a high-energy mood. Faster.
+scene/All the way up	high-energy, happy hip hop, dance-pop, house, hard rock music for a high-energy mood. All the way up.
+scene/Warm-up	lively, warm hip hop, funk, electronic, pop music for a workout mood. Get the blood moving.
+scene/Heavy sets	high-energy, warm metal, hard rock, hip hop, industrial music for a workout mood. Heavy ones. Don't drop it.
+scene/Last mile	high-energy, warm house, electronic, punk, dance-pop music for a workout mood. Last mile. Don't you dare stop.
+scene/Get up	lively, warm hip hop, soul, alternative rock, funk music for a motivating mood. Get up. It's time.
+scene/Watch me	high-energy, warm hip hop, hard rock, dance-pop, electronic music for a motivating mood. Let them watch.
+scene/Finish it	high-energy, happy classic rock, house, pop, punk music for a motivating mood. Finish what you started.
+scene/Teeth clenched	high-energy, wistful alternative rock, industrial, metal, post-punk music for a intense mood. Jaw tight. Here it comes.
+scene/No way back	high-energy, wistful metal, electronic, industrial, hard rock music for a intense mood. No way back from here.
+scene/Bare nerves	lively, wistful hip hop, punk, alternative rock, blues music for a intense mood. Raw, this one.
+scene/Break something	high-energy, sad metal, industrial, punk, hard rock music for a angry mood. Break something. Not the speakers.
+scene/Say it louder	high-energy, sad hip hop, punk, metal, alternative rock music for a angry mood. Say it louder.
+scene/Cold fury	lively, sad industrial, post-punk, electronic, alternative rock music for a angry mood. Quieter. Not calmer.
+scene/Riffs	high-energy, wistful metal, hard rock, classic rock, alternative rock music for a heavy mood. Riffs, then more riffs.
+scene/Steel and sparks	high-energy, sad industrial, metal, electronic music for a heavy mood. Steel and sparks.
+scene/Slow and crushing	lively, sad metal, industrial, alternative rock music for a heavy mood. Slower. Much, much heavier.
+scene/Just a voice and a guitar	very calm, warm folk, singer-songwriter, country, blues music for a slow mood. Just a voice and a guitar.
+scene/The ballads	gentle, warm soul, pop, r&b, classic rock music for a slow mood. The big slow ones.
+scene/Piano, mostly	very calm, warm classical, jazz, standards, singer-songwriter music for a slow mood. Piano, mostly.
+scene/Easing in	very calm, warm folk, ambient, singer-songwriter, jazz music for a steady mood. Easing in, nice and slow.
+scene/Finding a rhythm	gentle, warm soul, indie, trip hop, r&b music for a steady mood. Finding a rhythm now.
+scene/Halfway	mid-tempo, warm new wave, indie, funk, electronic music for a steady mood. Somewhere in the middle.
+scene/Picking up speed	lively, warm alternative rock, pop, synth-pop, hip hop music for a steady mood. And here's where it changes gear.
+scene/Full power	high-energy, warm hard rock, house, hip hop, electronic, punk music for a steady mood. This is where we were going.
+avoid/coffeehouse	airy, polite, breezy coffeehouse indie;inoffensive light acoustic background music
+avoid/motivational	generic, shiny, corporate motivational pop
+avoid/whiny	whiny, helpless, self-pitying ballad
+avoid/detached	detached, apathetic, emotionally distant party song
+avoid/flat	flat, sterile, over-compressed generic pop
+avoid/screaming	screamed vocals, extreme metal
+avoid/ballads	slow, sentimental power ballad
+avoid/club	pounding, repetitive club techno
