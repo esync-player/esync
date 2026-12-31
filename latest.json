@@ -1,0 +1,27 @@
+{
+  "version": "1.0.77",
+  "notes": "The DJ hears how songs feel, and says why it picked a set",
+  "pub_date": "2026-12-31T03:44:09Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRMGpyNmM2Q1dDUVdUNkpJM0tQOXpSWWFHVDdwME4wZ0JZU3FkNnJ5alN3eWtCQnVZV0VFYmpGZ3JOcGNMc0Z6dnE3TTRSMUlPS0d6Z2RJUzlZbm4xOWsrSWVzN0NoZndZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Njg4MjE1CWZpbGU6ZVN5bmNfMS4wLjc3X3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjAuNzcKOEEwZXBzMEppakVic1ZFM1haT2hHdU9saVlBVjdUNFZkV3pWOG1BbFdRRGNkdmdqVDRkRDUyaXJSdFcvVVpXNERnL1MwamFjc1NDYkVWWUpsZWVMQUE9PQo=",
+      "url": "https://github.com/esync-player/esync/releases/download/v1.0.77/eSync-1.0.77-setup.exe"
+    },
+    "darwin-aarch64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRMGpyNmM2Q1dDUVJwNVFkVitHNmJ5SVNnNWNnVEpudU9rQjlkVXhBNDdHcUpWb3Eyb1p0OWNWbXJRWkZscytjbS9GU0M0bnc5TEY0aEJtS0lmemNuWmxVWXNuQUlFS1FRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Njg4MzYyCWZpbGU6ZVN5bmMuYXBwLnRhci5negl2ZXJzaW9uOjEuMC43NwpaczRJSGJTZVN1SldibTU4RHoxZWVVbzZ6UDIyR1RDek1YNk14OUF1MmlESUtBSmVnb0VpbDZhZno2OUtSZU1YRkRjeXpFSFFtUGJWdlV2enVHYmFDQT09Cg==",
+      "url": "https://api.github.com/repos/esync-player/esync/contents/rockbox-sync-mac.app.tar.gz?ref=app-updates"
+    },
+    "linux-x86_64-rpm": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRMGpyNmM2Q1dDUVE4Qy93SDMzbEVWL1p5aE1YUGVnVlFyU1dhLzgrK1ZaRHdDMW0vdVF0Z04yaHRyWUZrZFlWRHZ3NEU1MVEycHE5YUl3emFiZUlrOWJWTGFhd3BEUVFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Njg4MTI3CWZpbGU6ZVN5bmMtMS4wLjc3LTEueDg2XzY0LnJwbQl2ZXJzaW9uOjEuMC43NwpLNFp4WEkxMVJtN2diUTBZbjZtL0JlZmZMRnliNTVqb29GbUEvV29MTks1Z2FKOWN4SlNTa0hjT0hwb1QyenRUZ2ZEZVJGYm5pT0xTWWJGcW9WbW1CUT09Cg==",
+      "url": "https://github.com/esync-player/esync/releases/download/v1.0.77/eSync-1.0.77-fedora.rpm"
+    }
+  },
+  "android": {
+    "version": "1.0.77",
+    "url": "https://github.com/esync-player/esync/releases/download/v1.0.77/eSync-1.0.77.apk"
+  },
+  "ios": {
+    "version": "1.0.77",
+    "url": "https://github.com/esync-player/esync/releases/download/v1.0.77/eSync-1.0.77.ipa"
+  }
+}
